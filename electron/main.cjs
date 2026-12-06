@@ -77,7 +77,7 @@ const { createMcpStore } = require('./mcp-store.cjs');
 const { createMcpRuntime } = require('./mcp-runtime.cjs');
 const { createMcpAppData } = require('./mcp-app-data.cjs');
 const { createOAuthWindow } = require('./mcp-oauth-window.cjs');
-const { normalizeAgentSettings, responseStyleInstruction, toCodexConfigArguments } = require('./agent-settings.cjs');
+const { normalizeAgentSettings, modelResponsePreferences, toCodexConfigArguments } = require('./agent-settings.cjs');
 const { createWorkspaceTools } = require('./workspace-tools.cjs');
 const { createAgentSettingsStore } = require('./agent-settings-store.cjs');
 const { atomicWrite } = require('./atomic-file.cjs');
@@ -121,7 +121,7 @@ const { createGitHubPulls, githubRepository } = require('./github-pulls.cjs');
 const { readConversationLibrary, writeConversationLibrary, migrateConversationDirectory, cleanupConversationAlternate } = require('./conversation-storage.cjs');
 const { archiveInactiveConversations } = require('./conversation-retention.cjs');
 const { createModelConnection, normalizeAddress } = require('./model-connection.cjs');
-const { ARCHITECTURE_NAMES, architectureTask, selectArchitectureRoute, configuredArchitectureRoute, routeBinding, sameRoute } = require('./architecture-routing.cjs');
+const { ARCHITECTURE_NAMES, architectureTask, selectArchitectureRoute, configuredArchitectureRoute, isArchitectureRoute, routeBinding, sameRoute } = require('./architecture-routing.cjs');
 const { createModelCapabilityStore } = require('./model-capability-store.cjs');
 const { createArtifactTools } = require('./artifact-tools.cjs');
 const { createVisualizationTools } = require('./visualization-tools.cjs');
@@ -326,8 +326,7 @@ async function selectChatModelSettings() {
 }
 
 async function runTaskRequest({ executionRoute, ...options }) {
-  if (options.connection.localModel === LOCAL_TRANSLATION_MODEL) return localTranslationRuntime.run(options);
-  const request = { fetchImpl: options.connection.localModel ? fetch : modelFetch, ...options };
+  const request = { fetchImpl: modelFetch, ...options };
   const policyRoot = preferences.codexReferenceDirectory || integrationRoot;
   const resolveContextPolicy = async connection =>
     resolveStandaloneModelContext(connection, await readModelContext(policyRoot, connection));
@@ -810,36 +809,46 @@ async function executeChatTurn(turn, payload) {
       ? { objective: goalInput.objective } : null;
     if (payload.goalExecution && !goalExecution) throw new Error('请先保存目标并开启任务访问；规划、定时和协作请求不启动持续目标。');
     const implementationRequested = requiresToolExecution(taskPrompt, workMode, planTurn);
-    const selectedMode = directMode || payload.modelMode;
+    const selectedMode = directMode || payload.modelMode || (payload.requestKind === 'subagent' ? 'subagent' : undefined);
     const routeOptions = { readOnly: toolsReadOnly, toolsEnabled: execution, compactOnly: payload.compactOnly,
       requestKind: payload.requestKind, resume: resuming, confirmedPlan: planTurn?.kind === 'confirmed' };
     const roleMode = localModelSelected || usesRoleDelegation(teamSettings);
     const roleLeader = roleMode && (!selectedMode || selectedMode === 'main') && !payload.requestKind && !payload.background;
-    const existingMode = roleLeader ? 'main' : implementationModeForRequest(teamSettings, selectedMode, routeOptions);
-    const pinnedArchitecture = Boolean(directMode || payload.requestKind || payload.compactOnly || payload.background
-      || (teamSettings.implementationMode && existingMode === teamSettings.implementationMode
-        && (existingMode !== selectedMode || routeOptions.confirmedPlan)));
+    const existingMode = payload.modelSelection === 'manual' ? selectedMode
+      : roleLeader ? 'main' : implementationModeForRequest(teamSettings, selectedMode, routeOptions);
+    const manualRoute = payload.modelSelection === 'manual';
+    const automaticRoute = !manualRoute && (payload.modelSelection === 'auto' || teamSettings.architectureRoutingEnabled);
+    const forcedImplementation = !manualRoute && teamSettings.implementationMode && existingMode === teamSettings.implementationMode
+      && (existingMode !== selectedMode || routeOptions.confirmedPlan);
+    const pinnedArchitecture = Boolean(manualRoute || payload.requestKind || payload.compactOnly || payload.background || forcedImplementation);
     const task = architectureTask({ prompt: taskPrompt, mode: workMode,
       technical: implementationRequested || codeReview || Boolean(goalExecution),
       attached: Boolean(continuationInput.fileContext || continuationInput.images.length || continuationInput.attachments.length || payload.skillId),
       pinned: Boolean(payload.goalExecution || planTurn),
     });
-    const selectedArchitecture = selectArchitectureRoute(teamSettings, { task, selectedMode, pinned: pinnedArchitecture || (roleLeader && task !== 'text'), resumed: Boolean(continuation) });
+    const selectedArchitecture = !localModelSelected && automaticRoute
+      ? selectArchitectureRoute({ ...teamSettings, architectureRoutingEnabled: true }, { task, selectedMode, pinned: pinnedArchitecture, resumed: Boolean(continuation) })
+      : null;
     const savedArchitecture = resuming ? restoredCheckpoint?.architectureRoute : null;
+    const manualArchitecture = manualRoute && !forcedImplementation && isArchitectureRoute(payload.modelArchitecture) ? payload.modelArchitecture : '';
     const translationSource = localModelSelected && task === 'text' ? englishToChineseSource(taskPrompt) : null;
-    const localRoute = localModelSelected && !savedArchitecture ? {
-      mode: 'main', task, type: !payload.requestKind && !payload.compactOnly && !payload.background
-        && translationSource && await localTranslationRuntime.available()
-        ? 'encoder-decoder' : task === 'general' ? 'app-server' : 'decoder-only',
-    } : null;
+    const localRouteFor = async (type = '') => {
+      const translator = !payload.requestKind && !payload.compactOnly && !payload.background
+        && translationSource && (!type || type === 'encoder-decoder') && await localTranslationRuntime.available();
+      if (type === 'encoder-decoder' && !translator) throw Error('本地 Encoder-Decoder 需要可用的英译中模型及一段英文原文。');
+      return { mode: 'main', task, type: type || (translator ? 'encoder-decoder' : task === 'general' ? 'app-server' : 'decoder-only') };
+    };
+    const localRoute = localModelSelected && !savedArchitecture ? await localRouteFor(manualArchitecture) : null;
     const defaultMode = existingMode ?? effectiveModelMode(teamSettings, 'main');
-    const explicitModel = existingMode === payload.modelMode ? payload.model : undefined;
+    const explicitModel = defaultMode === payload.modelMode ? payload.model : undefined;
     const configured = !localModelSelected && configuredArchitectureRoute(teamSettings, defaultMode, explicitModel);
-    const routed = savedArchitecture || localRoute || selectedArchitecture || (configured && { ...configured, mode: defaultMode, task });
+    const chosenManualRoute = manualArchitecture && { ...configured, type: manualArchitecture, mode: defaultMode, model: explicitModel, task };
+    const routed = savedArchitecture || localRoute || selectedArchitecture || chosenManualRoute || (configured && { ...configured, mode: defaultMode, task });
     const translatingLocally = localModelSelected && routed?.type === 'encoder-decoder';
-    if (translatingLocally) execution = false;
-    const requestModelMode = routed?.mode ?? existingMode;
-    const requestModel = routed?.model ?? (translatingLocally ? LOCAL_TRANSLATION_MODEL : explicitModel);
+    const requestModelMode = routed?.mode ?? existingMode ?? defaultMode;
+    const requestModel = routed?.model ?? (translatingLocally ? LOCAL_TRANSLATION_MODEL : requestModelMode === payload.modelMode ? explicitModel : undefined);
+    const requestedReasoningEffort = savedArchitecture?.reasoningEffort ?? (selectedArchitecture && requestModelMode !== selectedMode
+      ? undefined : payload.reasoningEffort);
     if (planTurn?.kind === 'confirmed' && (!execution || toolsReadOnly)) {
       terminalEvent = { type: 'error', message: '已识别方案确认。请启用项目访问和允许本轮操作的权限，再确认实施。' };
       return;
@@ -865,8 +874,8 @@ async function executeChatTurn(turn, payload) {
       throw new Error('原任务使用其他模型，请恢复原模型后续接。');
     }
     if (translatingLocally && (!translationSource || !await localTranslationRuntime.available())) throw Error('原任务的随附翻译模型不可用。');
-    connection = translatingLocally ? localTranslationRuntime.connection() : localModelSelected ? await localModelRuntime.request()
-      : await modelConnection.request(payload.requestKind, selectedArchitecture && !savedArchitecture && requestModelMode !== selectedMode ? undefined : payload.reasoningEffort, requestModel, requestModelMode);
+    connection = translatingLocally ? localTranslationRuntime.connection(translationSource) : localModelSelected ? await localModelRuntime.request()
+      : await modelConnection.request(payload.requestKind, requestedReasoningEffort, requestModel, requestModelMode);
     switchedConnections.push(connection);
     if (savedArchitecture && !sameRoute(savedArchitecture, connection)) {
       throw new Error('原任务的模型服务或协议已变化，请恢复原设置后续接。');
@@ -877,9 +886,8 @@ async function executeChatTurn(turn, payload) {
     }
     architectureRoute = routeBinding(connection, routed || { mode: requestModelMode, type: 'current', task });
     let executionLabel = DEBATE_ROLE_LABELS[executionRole];
-    if (routed || requestModelMode !== payload.modelMode && teamSettings.implementationMode === requestModelMode) {
-      emit({ type: 'executor-changed', modelMode: requestModelMode, model: connection.model, serial: 0, automatic: false });
-    }
+    emit({ type: 'executor-changed', modelMode: requestModelMode, model: connection.model, architecture: architectureRoute.type,
+      serial: 0, automatic: Boolean(selectedArchitecture || localRoute && !manualArchitecture) });
     if (selectedArchitecture || localRoute) {
       const selection = selectedArchitecture || localRoute;
       const now = new Date().toISOString();
@@ -1505,19 +1513,37 @@ async function executeChatTurn(turn, payload) {
     const projectRules = instructionContext?.content || '';
     currentRulesFingerprint = crypto.createHash('sha256').update(projectRules).digest('hex');
     if (restoredCheckpoint?.rulesFingerprint !== currentRulesFingerprint) restoredCheckpoint = null;
-    const executorControl = { closed: false, pending: null, serial: 0, handoff: autoHandoff,
+    const executionListeners = new Set();
+    const executorControl = { closed: false, pending: null, serial: 0, attempt: 0, handoff: autoHandoff,
+      publish() {
+        for (const listener of executionListeners) listener();
+      },
       prepare: async update => {
         await assertRequestCurrent();
         if (update.reasoningEffort && !requestAgentSettings.availableReasoningEfforts.includes(update.reasoningEffort)) throw new Error('所选回答深度当前不可用。');
-        const selected = await modelConnection.request(undefined, update.reasoningEffort, update.model, update.modelMode);
+        const config = localModelSelected ? teamSettings : await modelConnection.get();
+        const auto = update.modelSelection === 'auto';
+        const automatic = auto && !localModelSelected
+          ? selectArchitectureRoute({ ...config, architectureRoutingEnabled: true }, { task, selectedMode: update.modelMode })
+          : null;
+        const mode = automatic?.mode || update.modelMode;
+        const model = automatic?.model || update.model;
+        const type = localModelSelected
+          ? (await localRouteFor(auto ? '' : update.modelArchitecture)).type
+          : automatic?.type || update.modelArchitecture || configuredArchitectureRoute(config, mode, model)?.type || 'current';
+        if (localModelSelected && (mode !== 'main' || model !== LOCAL_MODEL.id)) throw Error('当前离线模式仅使用随附模型。');
+        const effort = mode === update.modelMode && model === update.model ? update.reasoningEffort : undefined;
+        const selected = localModelSelected
+          ? type === 'encoder-decoder' ? localTranslationRuntime.connection(translationSource) : await localModelRuntime.request()
+          : await modelConnection.request(undefined, effort, model, mode);
         try {
           await checkPermission('model-network', { hostname: hostnameFromUrl(selected.endpoint) }, { source: update.automatic ? '模型自动接力' : '运行中切换执行模型', permissionSettings: requestAgentSettings, workspaceRoot: requestWorkspace, interactive: !update.automatic && payload.background !== true });
           switchedConnections.push(selected);
-          return selected;
+          return { connection: selected, modelMode: mode, architecture: type };
         } catch (error) { selected.apiKey = null; throw error; }
       },
     };
-    if (!['subagent', 'scheduled'].includes(payload.requestKind)) turn.executor = executorControl;
+    if (!payload.compactOnly && !['subagent', 'scheduled'].includes(payload.requestKind)) turn.executor = executorControl;
     const hookTaskData = await runConversationHooks();
     // Candidate scoring and implementation ownership have separate review rules.
     let modelTeam = execution && !directModeEnabled && !independentEnabled && payload.requestKind !== 'subagent'
@@ -1598,7 +1624,7 @@ async function executeChatTurn(turn, payload) {
       implementationProgressInstruction(execution && !scoringBlocked && !requestReadOnly),
       artifactTools ? '办公成品用artifact_write创建真实DOCX、PPTX或PDF，先artifact_read再编辑已有的工作台成品。外部DOCX/PPTX模板使用artifact_patch精确替换单段文字并提供预期匹配次数，保留样式和图片；不要原位重建模板。长文字仍须预览确认分页和溢出。完成后读取校验正文并给出实际文件路径。生成式图片只有配置图像模型时才开放artifact_image，调用后image_read核对，不用聊天描述冒充图片。' : '',
       visualizationTools ? 'visualize_render只在当前图表聊天中展示自包含HTML/CSS/JavaScript，不写项目文件且不访问网络；每条回复最多3个、每个HTML不超过128KiB、状态不超过16KiB。图表运行在无同源权限的沙箱中，网络、外部资源和表单提交被禁止。通过window.openai.widgetState/setWidgetState或window.widgetState/setWidgetState保存有限JSON状态；sendFollowUpMessage只提交候选文本，必须等待用户在宿主界面点击“发送追问”。绘图不是文件产物，不能声称已保存到项目。' : '',
-      goalExecution ? '用户已显式启动本轮持续目标：' + goalExecution.objective + '。保持当前授权，持续核对和推进。用 goal_finish 报告已验证的完成；仅在依据 Codex 阻塞审查确认同一问题已连续三个目标回合且无安全下一步时报告 blocked。不要仅因一轮文字回复结束目标。' : goalInstruction(payload.goal), responseStyleInstruction(requestAgentSettings, payload.reasoningEffort), gitTaskInstruction(requestPreferences, payload),
+      goalExecution ? '用户已显式启动本轮持续目标：' + goalExecution.objective + '。保持当前授权，持续核对和推进。用 goal_finish 报告已验证的完成；仅在依据 Codex 阻塞审查确认同一问题已连续三个目标回合且无安全下一步时报告 blocked。不要仅因一轮文字回复结束目标。' : goalInstruction(payload.goal), gitTaskInstruction(requestPreferences, payload),
       execution ? '当前项目根目录：' + requestWorkspace + '。工具路径以此为基准。' : '',
       projectRules,
       skillTools?.instruction || (selectedSkill && selectedSkillInstruction('用户选择的 SKILL.md 指引（' + selectedSkill.name + '，SHA256 ' + selectedSkill.hash + '）：\n')),
@@ -1908,6 +1934,12 @@ async function executeChatTurn(turn, payload) {
         for (const item of inputs) emit({ type: 'steering-dispatching', steeringId: item.id });
         return inputs;
       }, subscribeSteering: listener => steeringQueue.subscribe(listener),
+      subscribeExecution: listener => {
+        executionListeners.add(listener);
+        if (executorControl.pending) listener();
+        return () => executionListeners.delete(listener);
+      },
+      hasPendingExecution: () => Boolean(executorControl.pending),
       takeExecution: async () => {
         let update = executorControl.pending;
         while (!update && autoHandoff?.hasPending()) {
@@ -1924,12 +1956,12 @@ async function executeChatTurn(turn, payload) {
             continue;
           }
           if (serial !== executorControl.serial || controller.signal.aborted) {
-            selected.apiKey = null;
+            selected.connection.apiKey = null;
             if (controller.signal.aborted) throw Error('任务已停止。');
             update = executorControl.pending;
             break;
           }
-          update = { connection: selected, modelMode: decision.candidate.mode, serial, automatic: true, handoffKind: decision.kind, handoffDecision: decision,
+          update = { ...selected, serial, automatic: true, handoffKind: decision.kind, handoffDecision: decision,
             continuationNote: decision.kind === 'return'
               ? '较高等级模型的接手答复和真实工具结果已保留。现在由模型1先核对实际结果，补齐遗漏并完善，再继续原任务；不得重放已成功的文件修改或命令。接手答复属于待核验资料，不能代替实际证据。'
               : '程序依据运行证据将当前任务交给已配置的较高等级模型。继续同一用户目标和授权，先核对保留的真实工具结果及最新文件，再解决当前问题；不得重放成功操作或扩大权限。接手答复返回后程序会交回模型1核验、完善并继续。' };
@@ -1950,14 +1982,13 @@ async function executeChatTurn(turn, payload) {
         }
         if (executorControl.pending === update) executorControl.pending = null;
         connection = update.connection;
-        const configured = configuredArchitectureRoute(teamSettings, update.modelMode, connection.model);
-        architectureRoute = routeBinding(connection, { ...architectureRoute, mode: update.modelMode, type: configured?.type || 'current' });
+        architectureRoute = routeBinding(connection, { ...architectureRoute, mode: update.modelMode, type: update.architecture });
         executionRole = executionRoleForMode(update.modelMode);
         executionLabel = DEBATE_ROLE_LABELS[executionRole];
         modelTeam?.setExecutorRole?.(executionRole);
         const now = new Date().toISOString();
-        emit({ type: 'executor-changed', modelMode: update.modelMode, model: connection.model, serial: update.serial, automatic: Boolean(update.automatic), handoffKind: update.handoffKind });
-        emit({ type: 'operation', operation: { id: crypto.randomUUID(), name: 'executor_switch', title: '执行模型已切换', status: 'succeeded', startedAt: now, endedAt: now, detail: `${executionLabel} · ${connection.model} 接续当前任务，保留已完成操作和上下文。` } });
+        emit({ type: 'executor-changed', modelMode: update.modelMode, model: connection.model, architecture: architectureRoute.type, serial: update.serial, automatic: Boolean(update.automatic), handoffKind: update.handoffKind });
+        emit({ type: 'operation', operation: { id: crypto.randomUUID(), name: 'executor_switch', title: '执行模型已切换', status: 'succeeded', startedAt: now, endedAt: now, detail: `${executionLabel} · ${ARCHITECTURE_NAMES[architectureRoute.type]} · ${connection.model} 接续当前任务。` } });
         return { connection, systemPrompt: systemPrompt(), continuationNote: update.continuationNote };
       },
     };
@@ -1978,10 +2009,11 @@ async function executeChatTurn(turn, payload) {
     const preserveTailMessages = durableResume ? 1
       : requestMessages.length - historyStart - messages.length + Number(independentEnabled);
     const result = await runTaskRequest({ connection, messages: finalMessages, executionRoute: architectureRoute.type, compactOnly: nativeManual, onNativeCompaction,
-        contextHistory, contextCycle, preserveTailMessages,
-        source: translationSource, sessionId: turn.threadId, turnId: turn.id,
+        contextHistory, contextCycle, preserveTailMessages, responsePreferences: modelResponsePreferences(requestAgentSettings),
+        sessionId: turn.threadId, turnId: turn.id,
         tools: nativeManual || scoringBlocked ? [] : executionTools, executeTool: dispatchFinalTool,
-        selectRoundControls: nativeManual || scoringBlocked ? null : selectLocalRoleControls,
+        selectRoundControls: nativeManual || scoringBlocked ? null : (tools, currentConnection) => currentConnection.model === LOCAL_TRANSLATION_MODEL
+          ? { tools: [] } : selectLocalRoleControls?.(tools) || { tools },
         goal: goalExecution, workspaceRoot: requestWorkspace, requireToolAction: execution && !scoringBlocked && !priorAction && implementationRequested,
         initialText: resuming ? continuation.interrupted.content || '' : '', resumeCompletedEffects: resuming, resumedOperations,
         onContext: async (messages, state) => {
@@ -2004,9 +2036,7 @@ async function executeChatTurn(turn, payload) {
         signal: controller.signal, waitIfPaused: () => pauseGate.wait(controller.signal),
         emit: event => {
            if (event.type === 'request-metrics') {
-             event = { ...event, preparationMs, ...(!translatingLocally && {
-               executionRoute: resolveTaskExecutionRoute(architectureRoute.type), configuredRoute: architectureRoute.type,
-             }) };
+             event = { ...event, preparationMs, executionRoute: resolveTaskExecutionRoute(architectureRoute.type), configuredRoute: architectureRoute.type };
              recordRoleUsage(event, executionRole);
            } else if (event.cycleState) event = { ...event, cycleState: { ...event.cycleState, scope: cycleScope } };
            emit(event);
@@ -3709,12 +3739,19 @@ function installHandlers() {
     if (!entry || entry.closed) throw Error('当前任务已结束或尚未就绪，无法切换执行模型。');
     if (payload.conversationId !== turn.conversationId) throw Error('执行模型切换的目标聊天不匹配。');
     if (!MODEL_MODES.some(mode => mode.id === payload.modelMode)) throw Error('执行模型无效。');
-    entry.handoff?.manualOverride();
-    const serial = ++entry.serial;
+    if (payload.modelArchitecture && !isArchitectureRoute(payload.modelArchitecture)) throw Error('任务执行路线无效。');
+    const attempt = ++entry.attempt;
     const selected = await entry.prepare(payload);
-    if (entry.closed || serial !== entry.serial) { selected.apiKey = null; throw Error(entry.closed ? '当前任务已结束，切换未生效。' : '已有更新的模型选择，本次切换未生效。'); }
-    entry.pending = { connection: selected, modelMode: payload.modelMode, serial };
-    turn.emit({ type: 'executor-switch-queued', modelMode: payload.modelMode, model: selected.model, serial });
+    if (entry.closed || attempt !== entry.attempt || turn.controller.signal.aborted) {
+      selected.connection.apiKey = null;
+      throw Error(entry.closed || turn.controller.signal.aborted ? '当前任务已结束，切换未生效。' : '已有更新的模型选择，本次切换未生效。');
+    }
+    entry.handoff?.manualOverride();
+    if (entry.pending) entry.pending.connection.apiKey = null;
+    const serial = ++entry.serial;
+    entry.pending = { ...selected, serial };
+    turn.emit({ type: 'executor-switch-queued', modelMode: selected.modelMode, model: selected.connection.model, architecture: selected.architecture, serial });
+    entry.publish();
     return { queued: true, serial };
   });
 }

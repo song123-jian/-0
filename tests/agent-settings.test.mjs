@@ -5,7 +5,8 @@ import test from 'node:test';
 const require = createRequire(import.meta.url);
 const {
   normalizeAgentSettings,
-  responseStyleInstruction,
+  modelResponsePreferences,
+  outputDetailInstruction,
   toCodexConfigArguments,
 } = require('../electron/agent-settings.cjs');
 
@@ -48,16 +49,12 @@ test('CLI overrides cover the referenced settings and omit unsupported default v
   assert.ok(!args.some((argument) => argument.startsWith('model_verbosity=')));
 });
 
-test('response style applies saved detail and summary without exposing hidden reasoning', () => {
-  const prompt = responseStyleInstruction({
-    outputDetail: 'high', reasoningSummary: 'detailed',
-    availableReasoningEfforts: ['low', 'medium', 'high'], defaultReasoningEffort: 'medium',
-  }, 'high');
-  assert.match(prompt, /较完整的解释/);
-  assert.match(prompt, /结构化的关键依据/);
-  assert.match(prompt, /只控制最终回复的呈现/);
-  assert.match(prompt, /不要输出隐含的逐步思维链/);
-  assert.doesNotMatch(responseStyleInstruction({ availableReasoningEfforts: ['low'], defaultReasoningEffort: 'low' }, 'ultra'), /全面核对/);
+test('output detail and reasoning summary remain independent from reasoning effort', () => {
+  assert.deepEqual(modelResponsePreferences({ outputDetail: 'high', reasoningSummary: 'detailed', defaultReasoningEffort: 'medium' }),
+    { outputDetail: 'high', reasoningSummary: 'detailed' });
+  assert.deepEqual(modelResponsePreferences({ reasoningSummary: 'none' }), { outputDetail: 'default', reasoningSummary: 'none' });
+  assert.match(outputDetailInstruction('high'), /较完整的解释/);
+  assert.equal(outputDetailInstruction('default'), '');
 });
 
 test('malformed setting shapes and disabled default efforts recover to a usable selection', () => {

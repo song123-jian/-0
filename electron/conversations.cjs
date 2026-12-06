@@ -15,6 +15,15 @@ const CHAT_OUTPUT_KINDS = ['document', 'presentation', 'spreadsheet', 'site'];
 const SUMMARY_PAGE_LIMIT = 128_000;
 const OPERATION_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 const validMode = (mode) => MODES.includes(mode) ? mode : 'answer';
+const { isArchitectureRoute } = require('./architecture-routing.cjs');
+
+function executionSelection(value) {
+  return {
+    ...(['auto', 'manual'].includes(value.modelSelection) && { modelSelection: value.modelSelection }),
+    ...(isArchitectureRoute(value.modelArchitecture) && { modelArchitecture: value.modelArchitecture }),
+  };
+}
+
 const validEffort = (effort) => REASONING_EFFORTS.includes(effort) || ['none', 'minimal'].includes(effort);
 const validId = (id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(id) ? id : crypto.randomUUID();
 const validProjectId = (id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,120}$/.test(id) ? id : '';
@@ -84,6 +93,19 @@ function normalizeReplyReference(value) {
     excerpt: String(value.excerpt || '').replace(/\s+/g, ' ').trim().slice(0, 180) };
 }
 
+function normalizeReasoningSummaries(value) {
+  if (!Array.isArray(value)) return null;
+  const ids = new Set();
+  const reasoningSummaries = [];
+  for (const summary of value.slice(-64)) {
+    if (summary?.status !== 'completed' || !/^[a-f0-9-]{36}$/i.test(summary.id || '') || ids.has(summary.id)
+      || typeof summary.text !== 'string' || !summary.text.trim()) continue;
+    ids.add(summary.id);
+    reasoningSummaries.push({ id: summary.id, text: summary.text.replaceAll('\0', '').slice(0, 16000), status: 'completed' });
+  }
+  return reasoningSummaries.length ? { reasoningSummaries } : null;
+}
+
 function normalizeMessage(message) {
   if (!message || !['user', 'assistant'].includes(message.role) || typeof message.content !== 'string') return null;
   const images = normalizeChatImages(message.images);
@@ -113,9 +135,11 @@ function normalizeMessage(message) {
     } } : {}),
     ...(message.role === 'assistant' && Number.isInteger(message.finalContentOffset) && message.finalContentOffset > 0 && message.finalContentOffset < message.content.length ? { finalContentOffset: message.finalContentOffset } : {}),
     ...(typeof message.executionEnabled === 'boolean' ? { executionEnabled: message.executionEnabled } : {}),
+    ...(message.role === 'assistant' && normalizeReasoningSummaries(message.reasoningSummaries)),
     ...(message.role === 'assistant' && Array.isArray(message.operations) && message.operations.length ? { operations: normalizeOperations(message.operations, message.content.length) } : {}),
     ...(message.role === 'assistant' && /^[0-9a-f-]{36}$/i.test(message.fileChanges?.id || '') ? { fileChanges: { id: message.fileChanges.id } } : {}),
     mode: validMode(message.mode), skillName: String(message.skillName || '').slice(0, 160),
+    ...(['auto', 'manual'].includes(message.modelSelection) && { modelSelection: message.modelSelection }),
     ...(typeof message.skillId === 'string' && message.skillId.length <= 1024 && !/[\x00-\x1f\x7f]/.test(message.skillId) ? { skillId: message.skillId } : {}),
     contextName: String(message.contextName || '').slice(0, 200),
     ...(message.role === 'user' && typeof message.fileContext === 'string' && !message.fileContext.includes('\0') ? { fileContext: message.fileContext.slice(0, 2 * 1024 * 1024) } : {}),
@@ -123,6 +147,7 @@ function normalizeMessage(message) {
     ...(images.length ? { images } : {}),
     ...(attachments.length ? { attachments } : {}),
     modelMode: validModelMode(message.modelMode),
+    ...executionSelection(message),
     ...(validModel(message.model) ? { model: validModel(message.model) } : {}),
     ...(validEffort(message.reasoningEffort) ? { reasoningEffort: message.reasoningEffort } : {}),
     ...(message.error ? { error: String(message.error) } : {}),
@@ -156,6 +181,7 @@ function normalizeQueuedMessages(value, now) {
     seen.add(item.id);
     queued.push({ id: item.id, text: item.text.trim(), mode: validMode(item.mode),
       modelMode: validModelMode(item.modelMode), model: validModel(item.model), executionEnabled: item.executionEnabled === true,
+      ...executionSelection(item),
       scopeProjectId: validProjectId(item.scopeProjectId), workspaceRoot: typeof item.workspaceRoot === 'string' && item.workspaceRoot.length <= 32768 && !item.workspaceRoot.includes('\0') ? item.workspaceRoot : '',
       createdAt: Number.isFinite(Date.parse(item.createdAt)) ? item.createdAt : now,
       ...(validEffort(item.reasoningEffort) ? { reasoningEffort: item.reasoningEffort } : {}),
@@ -192,6 +218,7 @@ function normalizeLibrary(value, now = new Date().toISOString()) {
       ...(entry.goalRun && typeof entry.goalRun === 'object' ? { goalRun: { status: ['completed','blocked','paused'].includes(entry.goalRun.status) ? entry.goalRun.status : 'paused', rounds: Math.max(0, Math.floor(Number(entry.goalRun.rounds) || 0)), summary: String(entry.goalRun.summary || '') } } : {}),
       ...(validEffort(entry.reasoningEffort) ? { reasoningEffort: entry.reasoningEffort } : {}),
       modelMode: validModelMode(entry.modelMode),
+      ...executionSelection(entry),
       ...(entry.modelSelections && typeof entry.modelSelections === 'object' ? { modelSelections: normalizeModelSelections(entry.modelSelections) } : {}),
       ...(validModel(entry.model) ? { model: validModel(entry.model) } : {}),
       ...(validProjectId(entry.projectId) ? { projectId: entry.projectId } : {}),
@@ -231,6 +258,7 @@ function normalizeLibrary(value, now = new Date().toISOString()) {
     mode: validMode(draft.mode),
     ...(validEffort(draft.reasoningEffort) ? { reasoningEffort: draft.reasoningEffort } : {}),
     modelMode: validModelMode(draft.modelMode),
+    ...executionSelection(draft),
     ...(validModel(draft.model) ? { model: draft.model } : {}),
     ...(draft.planMode === true ? { planMode: true } : {}),
     ...(CHAT_OUTPUT_KINDS.includes(draft.draftOutputKind) ? { draftOutputKind: draft.draftOutputKind } : {}),

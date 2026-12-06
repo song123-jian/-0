@@ -5,6 +5,7 @@ const { normalizeChatImages, modelMessageContent, TOOL_IMAGE_EVIDENCE, toolImage
 const { chatAttachmentContext } = require('./chat-attachments.cjs');
 const { redact } = require('./model-team.cjs');
 const { createModelAdapter } = require('./model-adapter.cjs');
+const { outputDetailInstruction } = require('./agent-settings.cjs');
 const { createModelQualityMonitor } = require('./model-quality.cjs');
 const { compressContext, normalizeCapacity, messagePayloadTokens } = require('./context-compression.cjs');
 const { createTurnCompactor, responsesBinding } = require('./context-compaction.cjs');
@@ -19,12 +20,20 @@ const MAX_OPERATIONS = Number.POSITIVE_INFINITY;
 const { networkFailure, HTTP2_PROTOCOL_ERROR, TRANSIENT_HTTP_STATUSES } = require('./model-network-errors.cjs');
 const { ModelReadError, invalidModelResponse, safeServiceError } = require('./model-read-error.cjs');
 const RETRYABLE_WATCHDOG_CODES = new Set(['MODEL_HEADERS_TIMEOUT', 'MODEL_CHUNK_TIMEOUT', 'MODEL_SSE_IDLE']);
+const MAX_SUMMARY_CHARS = 16_000;
+
+function rejectedPresentationParameter(status, detail, param, presentation) {
+  if (![400, 422].includes(status) || !/unsupported|not support|unknown|unrecognized|invalid|unexpected|not permitted|extra inputs|不支持/i.test(detail)) return null;
+  if (presentation.verbosity && (param === 'text.verbosity' || /\bverbosity\b/i.test(detail))) return 'verbosity';
+  if (presentation.summary && (param === 'reasoning.summary' || /reasoning[ ._]+summary|summary parameter|parameter:\s*['"]?summary/i.test(detail))) return 'summary';
+  return null;
+}
 
 function aborted(signal) {
   if (signal?.aborted) throw stopReason(signal);
 }
 
-async function serviceErrorDetail(response, key, { signal, onChunk = () => {} } = {}) {
+async function serviceErrorDetail(response, key, { signal, onChunk = () => {}, onParameter = () => {} } = {}) {
   if (!response.body) return '';
   const reader = response.body.getReader(); const chunks = [];
   try {
@@ -36,6 +45,7 @@ async function serviceErrorDetail(response, key, { signal, onChunk = () => {} } 
   } catch { aborted(signal); return ''; } finally { void reader.cancel().catch(() => {}); }
   try {
     const data = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+    if (typeof data.error?.param === 'string') onParameter(data.error.param);
     return serviceErrorMessage(data, key);
   } catch { return ''; }
 }
@@ -103,7 +113,7 @@ function responsesRejection(detail) {
   return null;
 }
 
-async function readCompletion(response, { signal, apiKey, onDelta = () => {}, onUsage = () => {}, onActivity = () => {}, onProgress = () => {}, onChunk = () => {}, onModel = () => {}, usageGraceMs = 0, nativeResponses = false, onResponsesOutput } = {}) {
+async function readCompletion(response, { signal, apiKey, onDelta = () => {}, onUsage = () => {}, onActivity = () => {}, onProgress = () => {}, onChunk = () => {}, onModel = () => {}, onReasoningSummary, usageGraceMs = 0, nativeResponses = false, onResponsesOutput } = {}) {
   aborted(signal);
   if (!response.body) throw invalidModelResponse('模型没有返回可读取的响应。');
   const reader = response.body.getReader();
@@ -116,6 +126,28 @@ async function readCompletion(response, { signal, apiKey, onDelta = () => {}, on
   const activities = new Set();
   const activity = kind => { if (!activities.has(kind)) { activities.add(kind); onActivity(kind); } };
   const jsonResponse = /application\/json/i.test(response.headers.get('content-type') || '');
+  const summaryParts = new Map();
+  const updateSummary = (outputIndex, summaryIndex, value, append = false) => {
+    if (!onReasoningSummary || typeof value !== 'string' || !value || !Number.isSafeInteger(outputIndex)
+      || outputIndex < 0 || !Number.isSafeInteger(summaryIndex) || summaryIndex < 0) return;
+    const key = outputIndex + ':' + summaryIndex;
+    const part = summaryParts.get(key);
+    if (!part && summaryParts.size >= 32) return;
+    const text = ((append ? part?.text || '' : '') + value).slice(0, MAX_SUMMARY_CHARS);
+    if (part?.text === text) return;
+    summaryParts.set(key, { outputIndex, summaryIndex, text });
+    const combined = [...summaryParts.values()].sort((a, b) => a.outputIndex - b.outputIndex || a.summaryIndex - b.summaryIndex)
+      .map(item => item.text).join('\n\n').slice(0, MAX_SUMMARY_CHARS);
+    activity('reasoning');
+    onProgress();
+    onReasoningSummary(combined);
+  };
+  const consumeSummary = (item, outputIndex) => {
+    if (item?.type !== 'reasoning' || !Array.isArray(item.summary)) return;
+    for (const [summaryIndex, part] of item.summary.entries()) {
+      if (part?.type === 'summary_text') updateSummary(outputIndex, summaryIndex, part.text);
+    }
+  };
   const addText = (value) => { if (typeof value === 'string' && value) { activity('text'); text += value; onDelta(value); } };
   const consume = (data, streaming) => {
     if (!data || typeof data !== 'object' || Array.isArray(data)) throw invalidModelResponse('模型响应不是有效的对象。');
@@ -152,6 +184,7 @@ async function readCompletion(response, { signal, apiKey, onDelta = () => {}, on
     if (text && !content.startsWith(text)) throw invalidModelResponse('Responses 正文与流式终态不一致。');
     if (content) converted.choices[0].message.content = content.slice(text.length);
     consume(converted, false);
+    data.output?.forEach(consumeSummary);
     if (data.status === 'completed') onResponsesOutput(data.output);
     finished = true;
   };
@@ -170,6 +203,9 @@ async function readCompletion(response, { signal, apiKey, onDelta = () => {}, on
     }
     if (onResponsesOutput) {
       if (parsed?.type === 'response.output_text.delta') { addText(parsed.delta); onProgress(); }
+      if (parsed?.type === 'response.reasoning_summary_text.delta') updateSummary(parsed.output_index, parsed.summary_index, parsed.delta, true);
+      if (parsed?.type === 'response.reasoning_summary_text.done') updateSummary(parsed.output_index, parsed.summary_index, parsed.text);
+      if (parsed?.type === 'response.output_item.done') consumeSummary(parsed.item, parsed.output_index);
       if (parsed?.type === 'response.output_item.added' || parsed?.type === 'response.output_item.done'
         || /^response\.(?:reasoning|function_call_arguments)\./.test(parsed?.type || '')) onProgress();
       if (['response.completed', 'response.incomplete'].includes(parsed?.type)) consumeResponses(parsed.response);
@@ -369,7 +405,8 @@ function pairedToolHistory(messages) {
   return history;
 }
 
-async function runModelTask({ connection, messages, tools, executeTool, signal, emit = () => {}, fetchImpl = fetch, maxRounds = MAX_ROUNDS, connectionProbe = false, initialText = '', retryDelayMs = 1000, goal = null, takeSteering = null, subscribeSteering = null, takeExecution = null, requestTimeouts = {}, team = null, autoHandoff = null, waitIfPaused = async () => {}, preserveInput = false, preserveTailMessages = 0, onContext = null, onProgress = () => {}, onPartialText = null, activeCompaction = null, resumeCompletedEffects = false, workspaceRoot, resumedOperations, requireToolAction = false, verifyChangedFiles = false, externalVerificationOperations = () => [], isImplementationEvidence = () => false, selectRoundControls = null }) {
+async function runModelTask({ connection, messages, tools, executeTool, signal, emit = () => {}, fetchImpl = fetch, maxRounds = MAX_ROUNDS, connectionProbe = false, initialText = '', retryDelayMs = 1000, goal = null, takeSteering = null, subscribeSteering = null, takeExecution = null, requestTimeouts = {}, team = null, autoHandoff = null, waitIfPaused = async () => {}, preserveInput = false, preserveTailMessages = 0, onContext = null, onProgress = () => {}, onPartialText = null, activeCompaction = null, resumeCompletedEffects = false, workspaceRoot, resumedOperations, requireToolAction = false, verifyChangedFiles = false, externalVerificationOperations = () => [], isImplementationEvidence = () => false, selectRoundControls = null, responsePreferences = {}, subscribeExecution = null, hasPendingExecution = null }) {
+  const unsupportedPresentation = new Set();
   const warnQuality = createModelQualityMonitor({ emit, model: () => connection.model, redact: value => redact(value, [connection.apiKey]) });
   maxRounds = connectionProbe ? Math.min(3, maxRounds) : Number.POSITIVE_INFINITY;
   if (autoHandoff?.enabled) {
@@ -619,9 +656,13 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
   const refreshExecutor = async () => {
     const update = await takeExecution?.();
     if (!update) return false;
+    loopGuard.protectSuccessfulEffects();
+    loopGuard.protectCompletedEffects(conversation.slice(liveToolHistoryStart), (name, args) =>
+      name !== 'run_command' || !isVerificationCommand(args?.command) || /[;&|<>\r\n\x60]/u.test(args.command));
     loopGuard.resetExecutor();
     if (protocolBase !== null) { conversation[0].content = protocolBase; protocolBase = null; }
     connection = update.connection;
+    unsupportedPresentation.clear();
     responsesKey = responsesBinding(connection);
     responseWindow = null;
     remoteDisabled = false;
@@ -651,10 +692,10 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
   for (let round = 0; round < maxRounds; round += 1) {
     await waitIfPaused();
     aborted(signal);
-    await refreshExecutor();
+    if (await refreshExecutor()) abandonContinuation();
     if (drainSteering()) abandonContinuation();
     if (selectRoundControls) {
-      ({ tools: roundTools, instruction: roundInstruction = '' } = selectRoundControls(tools || []));
+      ({ tools: roundTools, instruction: roundInstruction = '' } = selectRoundControls(tools || [], connection));
       installRoundInstructions();
     }
     await compactAtBoundary(round > 0 ? 'mid-turn' : 'pre-turn');
@@ -671,6 +712,7 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
     for (let attempt = 0; ; attempt += 1) {
       await waitIfPaused();
       aborted(signal);
+      if (hasPendingExecution?.()) { steered = true; break; }
       if (drainSteering()) abandonContinuation();
       const requestProtocol = adapter.toolProtocol, requestedEffort = adapter.reasoningEffort;
       const protectedIndices = () => protectLiveTurn ? preserveLiveTurn() : preservedMessageIndices;
@@ -707,10 +749,16 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
         if (!receivingSteering || requestSignal.aborted) return;
         if (drainSteering()) steeringController.abort(Object.assign(new Error('运行中补充已到达。'), { code: 'MODEL_REQUEST_STEERED' }));
       }));
+      const unsubscribeExecution = subscribeExecution?.(() => queueMicrotask(() => {
+        if (receivingSteering && !requestSignal.aborted) {
+          steeringController.abort(Object.assign(new Error('运行中执行模型已切换。'), { code: 'MODEL_EXECUTOR_SWITCHED' }));
+        }
+      }));
       const stopReceivingSteering = () => {
         if (!receivingSteering) return;
         receivingSteering = false;
         unsubscribeSteering?.();
+        unsubscribeExecution?.();
       };
       const renewChunk = () => watch.arm('chunk', timeouts.chunkMs, modelTimeout('MODEL_CHUNK_TIMEOUT', '模型 HTTP 响应数据块间隔超时。'));
       const renewSse = () => watch.arm('sse', timeouts.sseIdleMs, modelTimeout('MODEL_SSE_IDLE', '模型 SSE 流空闲超时：未收到有效正文、推理或工具数据。'));
@@ -728,6 +776,16 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
       const responses = responsesKey ? { binding: responsesKey, window: window?.items,
         threshold: !preserveInput && !remoteDisabled && !cycle && Number.isSafeInteger(threshold) ? threshold : undefined } : null;
       let responsesOutput;
+      const apiProtocol = connection.apiProtocol || 'chat';
+      const nativeVerbosity = apiProtocol === 'responses' || apiProtocol === 'chat' && !connection.localModel;
+      const presentation = {
+        verbosity: nativeVerbosity && !unsupportedPresentation.has('verbosity') && responsePreferences.outputDetail !== 'default'
+          ? responsePreferences.outputDetail : undefined,
+        summary: responses && !unsupportedPresentation.has('summary') && responsePreferences.reasoningSummary !== 'none'
+          ? responsePreferences.reasoningSummary : undefined,
+      };
+      const detailInstruction = !presentation.verbosity && outputDetailInstruction(responsePreferences.outputDetail);
+      let summaryId, summaryText = '';
       const rejectsCompaction = field => (responses?.threshold && field === 'threshold') || (window && field === 'window');
       const retryWithSummary = async () => {
         remoteDisabled = true;
@@ -746,7 +804,10 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
           ...(connection.reportUsage ? { stream_options: { include_usage: true } } : {}),
           ...(connection.maxOutputTokens ? { max_tokens: connection.maxOutputTokens } : {}),
           ...(requestedEffort ? { reasoning_effort: requestedEffort } : {}),
-          messages: wireMessages(requestContext.messages),
+          messages: wireMessages(detailInstruction
+            ? requestContext.messages.map((item, index) => index === 0 && item.role === 'system'
+              ? { ...item, content: item.content + '\n\n' + detailInstruction } : item)
+            : requestContext.messages),
           ...(roundTools?.length && !structured ? { tools: roundTools, tool_choice: continuation ? 'none' : 'auto', parallel_tool_calls: false } : {}) };
         const requestOptions = { signal: requestSignal, redirect: 'error',
           ...(connection.fallbackOnGatewayError === false ? { fallbackOnGatewayError: false } : {}),
@@ -758,10 +819,9 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
               detail: `${detail.from === 'system' ? '系统网络' : '直连'}通道失败（${detail.code}），本次请求尝试${detail.to === 'system' ? '系统网络' : '直连'}备用通道；保留原模型、工具结果和连接设置。` } });
           },
         };
-        const response = await abortable(requestSignal, () => responses
-          ? sendModelRequest(connection, body, { ...requestOptions, fetchImpl, responses })
-          : fetchImpl(connection.endpoint, { ...requestOptions, method: 'POST',
-            headers: { authorization: 'Bearer ' + connection.apiKey, 'content-type': 'application/json' }, body: JSON.stringify(body) }));
+        const response = await abortable(requestSignal, () => sendModelRequest(connection, body, {
+          ...requestOptions, fetchImpl: connection.fetchImpl || (connection.localModel ? fetch : fetchImpl), responses, presentation,
+        }));
         watch.clear('headers');
         renewChunk();
         responseHeadersMs = elapsed(); httpStatus = response.status;
@@ -772,7 +832,9 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
         }
         if (cycle && response.ok && sentSteering.length) await recordContext();
         if (!response.ok) {
-          const detail = await serviceErrorDetail(response, connection.apiKey, { signal: requestSignal, onChunk: renewChunk });
+          let rejectedParameter;
+          const detail = await serviceErrorDetail(response, connection.apiKey, { signal: requestSignal, onChunk: renewChunk,
+            onParameter: value => { rejectedParameter = value; } });
           // The failed HTTP exchange is over. Compaction has its own deadline and cancellation.
           stopReceivingSteering();
           watch.close();
@@ -815,6 +877,15 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
               }
             }
           }
+          const rejectedControl = !retry && !signal?.aborted && !isAuthenticationFailure(detail)
+            && rejectedPresentationParameter(response.status, detail, rejectedParameter, presentation);
+          if (rejectedControl) {
+            unsupportedPresentation.add(rejectedControl);
+            retry = adapting = true;
+            emit({ type: 'notice', message: rejectedControl === 'verbosity'
+              ? '模型接口不支持原生输出详细程度，本轮改用回复指令。'
+              : '模型接口不支持推理摘要，本轮继续生成正文。' });
+          }
           if (!retry) {
             const adaptation = !signal?.aborted && !isAuthenticationFailure(detail) ? adapter.adapt({ httpStatus: response.status, providerDetail: detail },
               { allowToolFallback: operations === adapterStartOperations && fullText.length === adapterStartTextLength && !conversation.slice(adapterHistoryStart).some(item => item.role === 'tool' || item.tool_calls?.length) }) : null;
@@ -853,6 +924,11 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
           readingCompletion = true;
           message = await readCompletion(response, { signal: requestSignal, apiKey: connection.apiKey, usageGraceMs: connection.reportUsage ? 150 : 0,
             ...(responses && { onResponsesOutput: output => { responsesOutput = output; } }),
+            ...(presentation.summary && { onReasoningSummary: text => {
+              summaryId ??= crypto.randomUUID();
+              summaryText = redact(text, [connection.apiKey].filter(Boolean));
+              emit({ type: 'reasoning-summary', id: summaryId, text: summaryText, status: 'streaming' });
+            } }),
             onModel: returned => { if (returned !== connection.model) warnQuality('model-identity', '服务返回的模型标识与请求不一致（可能是服务别名），请留意回复质量；不能仅凭标识确认模型替换。'); },
             onChunk: renewChunk,
             onProgress: () => { if (usesSse) renewSse(); onProgress(); },
@@ -967,6 +1043,8 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
         watch.close();
         stopReceivingSteering();
         flushDelta();
+        if (summaryId) emit({ type: 'reasoning-summary', id: summaryId, text: status === 'succeeded' ? summaryText : '',
+          status: status === 'succeeded' ? 'completed' : 'discarded' });
         if (usage) { for (const key of ['inputTokens', 'outputTokens', 'totalTokens']) totalUsage[key] += usage[key]; totalUsage.reportedRequests++; } else totalUsage.unknownRequests++;
         emit({ type: 'request-metrics', model: connection.model, requestKind: 'model', delivery, toolProtocol: requestProtocol, reasoningEffort: requestedEffort, status, httpStatus, networkErrorCode, transportFallback, firstTokenMs, firstToolCallMs, firstTextMs, firstVisibleTextMs, firstByteMs, responseHeadersMs, durationMs: elapsed(), usage,
           contextCompression: { estimatedTokens: requestContext.estimatedTokens,
@@ -1065,10 +1143,16 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
     let teamDeferral = '';
     let loopRecovery = null;
     let resumeAfterSteering = false;
+    const deferForExecutor = callIndex => {
+      if (!hasPendingExecution?.()) return false;
+      for (const call of message.tool_calls.slice(callIndex)) conversation.push({ role: 'tool', tool_call_id: call.id,
+        content: JSON.stringify({ ok: false, skipped_for_executor_switch: true, error: '执行模型已切换，此调用未执行。' }) });
+      return true;
+    };
     for (const [callIndex, call] of message.tool_calls.entries()) {
       await waitIfPaused();
       aborted(signal);
-      if (drainSteering(message.tool_calls.slice(callIndex))) break;
+      if (drainSteering(message.tool_calls.slice(callIndex)) || deferForExecutor(callIndex)) break;
       const id = crypto.randomUUID(); const name = call.function.name;
       let args; let result; let status = 'succeeded'; let replayed = false;
       const startedAt = new Date().toISOString();
@@ -1081,7 +1165,7 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
         result = loopRecovery ? { ok: false, interrupted_for_loop: true, reason: '无进展循环已中断当前工具批次，此调用没有执行。' }
           : replay || (teamDeferral ? { ok: false, requires_advisor_review: true, reason: teamDeferral, activity: { title: '等待主模型处理核验意见', output: teamDeferral } } : await team?.beforeTool?.(name, args));
         aborted(signal);
-        if (drainSteering(message.tool_calls.slice(callIndex))) break;
+        if (drainSteering(message.tool_calls.slice(callIndex)) || deferForExecutor(callIndex)) break;
         if (result?.requires_advisor_review) teamDeferral = result.reason;
         else if (!loopRecovery && !replay) {
           emit({ type: 'operation', operation: { id, name, status: 'running', startedAt } });

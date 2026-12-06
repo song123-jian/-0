@@ -197,13 +197,15 @@ async function main() {
     await click(client, '[aria-label="更改权限"]');
     await client.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
     const menu = await client.evaluate(`(() => { const box = document.querySelector('#composer-permissions-popover'), r = box.getBoundingClientRect(); return { bounds:{ top:r.top, left:r.left, right:r.right, bottom:r.bottom, width:innerWidth, height:innerHeight }, names:[...box.querySelectorAll('[role="radio"] strong')].map(node=>node.textContent), fits:r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight }; })()`);
-    assert.deepEqual(menu.names, [requestLabel, fullLabel]); assert.ok(menu.fits, JSON.stringify(menu));
+    assert.deepEqual(menu.names, ['只读', requestLabel, fullLabel]); assert.ok(menu.fits, JSON.stringify(menu));
     const png = await client.command('Page.captureScreenshot', { format: 'png' });
     await fs.writeFile(path.join(evidence, 'permissions-menu.png'), Buffer.from(png.data, 'base64'), { flag: 'wx' });
     await client.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await wait(() => client.evaluate(`!document.querySelector('#composer-permissions-popover') && document.activeElement?.getAttribute('aria-label') === '更改权限'`), 'Escape restores focus');
-    check('Two permission choices fit at ' + viewport.width + 'x' + viewport.height + ' and Escape restores focus');
+    check('Three permission choices fit at ' + viewport.width + 'x' + viewport.height + ' and Escape restores focus');
 
+    await setMode(client, '只读', { sandboxMode: 'read-only', approvalPolicy: 'never', networkAccess: false });
+    await setMode(client, requestLabel, { sandboxMode: 'workspace-write', approvalPolicy: 'on-request', networkAccess: false });
     assert.equal((await runCase('inside')).ok, true);
     assert.equal((await fs.readFile(path.join(workspace, 'inside.txt'), 'utf8')).trim(), 'inside');
     assert.equal((await runCase('blocked')).ok, false);

@@ -47,7 +47,10 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
   const full = permissionPolicy?.sandboxMode === 'danger-full-access' && permissionPolicy?.approvalPolicy === 'never';
   const ask = permissionPolicy?.sandboxMode === 'workspace-write' && permissionPolicy?.approvalPolicy === 'on-request'
     && !permissionPolicy?.networkAccess && !permissionPolicy?.allowLocalBinding;
-  const permissionLabel = restricted ? '仅对话' : permissionUnavailable ? '执行权限' : full ? '完全访问' : ask ? '请求批准' : '自定义权限';
+  const readOnly = permissionPolicy?.sandboxMode === 'read-only' && permissionPolicy?.approvalPolicy === 'never'
+    && !permissionPolicy?.networkAccess && !permissionPolicy?.allowLocalBinding;
+  const permissionLabel = restricted ? '仅对话' : permissionUnavailable ? '执行权限' : full ? '完全访问'
+    : ask ? '请求批准' : readOnly ? '只读' : '自定义权限';
   const normalizedQuery = query.trim().toLocaleLowerCase();
   const orderedSkills = useMemo(() => {
     const used = new Set();
@@ -158,6 +161,7 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
       {panel === 'permissions' ? <>
         <div className="composer-popover-heading"><strong>权限与访问</strong><button className="icon-button" aria-label="关闭权限面板" onClick={() => dismiss(true)}><X size={17} /></button></div>
         <div className="composer-menu-scroll permission-options" role="radiogroup" aria-label="工作区执行权限">
+          <button type="button" role="radio" aria-checked={readOnly} className={'permission-option ' + (readOnly ? 'selected' : '')} disabled={working || busy || running} onClick={() => run(() => onPermission('read-only'))}><ShieldCheck size={20} /><span><strong>只读</strong><small>仅在工作区内查看资料和运行只读命令。</small></span>{readOnly && <Check size={17} />}</button>
           <button type="button" role="radio" aria-checked={ask} className={'permission-option ' + (ask ? 'selected' : '')} disabled={working || busy || running} onClick={() => run(() => onPermission('request-approval'))}><ShieldCheck size={20} /><span><strong>请求批准</strong><small>允许在工作区内运行命令，越过沙箱需批准。</small></span>{ask && <Check size={17} />}</button>
           <button type="button" role="radio" aria-checked={full} className={'permission-option ' + (full ? 'selected' : '')} disabled={working || busy || running} onClick={() => run(() => onPermission('full-access'))}><ShieldAlert size={20} /><span><strong>完全访问</strong><small>文件和网络不受沙箱限制，不请求批准。</small></span>{full && <Check size={17} />}</button>
         </div>

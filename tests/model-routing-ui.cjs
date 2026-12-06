@@ -201,7 +201,7 @@ async function inspectScoring(file, judgeMode) {
     assert.equal(mode4.criteria, 0);
   } else {
     assert.match(mode4.text, /90\/100 · 达标/);
-    assert.match(mode4.text, /证据 \(20%\)\s+5\/10/);
+    assert.match(mode4.text, /证据充分度 \(20%\)\s+5\/10/);
     assert.equal(mode4.criteria, 6);
   }
   for (const mode of ['subagent', 'mode4']) {

@@ -1,7 +1,8 @@
 import modelCapabilities from '../electron/model-capabilities.cjs';
 import appIcon from '../build/icon.png';
 const { connectionCapability, compatibleEffort } = modelCapabilities;
-import { MODEL_MODES, chatModelMode, connectionModels, chatModel, modelModeError, modeRoutingError, singleModeDirectMode, effectiveModelMode } from './lib/model-list.js';
+import { MODEL_MODES, chatModelMode, connectionModels, chatModel, modelModeError, modeRoutingError, singleModeDirectMode, availableModelMode } from './lib/model-list.js';
+import architectureRouting from '../electron/architecture-routing.cjs';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DocumentPreview } from './components/document-preview.jsx';
 import { CodeEditor } from './components/code-editor.jsx';
@@ -323,7 +324,11 @@ function App() {
   const replyTarget = resolveReplyReference(messages, currentChat?.replyTo);
   const sendMode = currentChat?.mode || preferences.defaultMode;
   const directModelMode = singleModeDirectMode(appState?.connection);
-  const modelMode = effectiveModelMode(appState?.connection, chatModelMode(currentChat?.modelMode));
+  const modelSelection = currentChat?.modelSelection;
+  const automaticModel = modelSelection === 'auto' || (!modelSelection && appState?.connection?.architectureRoutingEnabled);
+  const modelArchitecture = currentChat?.modelArchitecture || '';
+  const modelMode = availableModelMode(appState, chatModelMode(currentChat?.modelMode), automaticModel);
+  const automaticFallbackMode = availableModelMode(appState, modelMode, true);
   const availableModels = connectionModels(appState, modelMode);
   const selectedModel = chatModel(appState, currentChat, modelMode);
   const editorModelRoute = useMemo(() => ({ mode: modelMode, model: selectedModel }), [appState?.connection, modelMode, selectedModel]);
@@ -337,7 +342,8 @@ function App() {
   const browserEfforts = browserCapability.efforts.filter(effort => allowedEfforts.includes(effort));
   const composerMode = currentChat?.planMode ? 'plan' : 'answer';
   const implementablePlanId = useMemo(() => findPlanProposal(currentChat?.messages)?.proposal.id, [currentChat?.messages]);
-  const selectChatExecution = async (mode, model = chatModel(appState, currentChat, mode), effort = reasoningEffort) => {
+  const selectChatExecution = async (mode, model = chatModel(appState, currentChat, mode), effort = reasoningEffort,
+    selection = 'manual', architecture = modelArchitecture) => {
     if (!currentChat || storageBusyRef.current) return;
     const routeError = modeRoutingError(appState?.connection, mode);
     if (routeError) { showNotice(routeError); return; }
@@ -348,14 +354,16 @@ function App() {
     const selectedEffort = effort && support.efforts.includes(effort) ? effort : '';
     const applySelection = () => updateChat((chat) => {
       const previousMode = chatModelMode(chat.modelMode), previousModel = chatModel(appState, chat);
-      return { modelMode: mode, model, reasoningEffort: selectedEffort, modelSelections: { ...chat.modelSelections, ...(previousModel ? { [previousMode]: previousModel } : {}), [mode]: model } };
+      return { modelMode: mode, model, modelSelection: selection, modelArchitecture: selection === 'manual' ? architecture : '',
+        reasoningEffort: selectedEffort, modelSelections: { ...chat.modelSelections, ...(previousModel ? { [previousMode]: previousModel } : {}), [mode]: model } };
     }, currentChat.id);
     if (active) {
       if (active.switchSubmitting) return;
       active.switchSubmitting = true;
       setLiveRequests([...activeRequestsRef.current.values()]);
       try {
-        await window.scodex.switchExecutor({ requestId: active.requestId, conversationId: active.conversationId, modelMode: mode, model, reasoningEffort: selectedEffort });
+        await window.scodex.switchExecutor({ requestId: active.requestId, conversationId: active.conversationId,
+          modelMode: mode, model, modelSelection: selection, modelArchitecture: architecture, reasoningEffort: selectedEffort });
         applySelection();
       } catch (failure) { showNotice(readableError(failure)); }
       finally { active.switchSubmitting = false; setLiveRequests([...activeRequestsRef.current.values()]); }
@@ -555,7 +563,8 @@ function App() {
       const unsent = chatDraftRef.current;
       const composerDraft = unsent?.draft?.trim()
         ? { text: unsent.draft, projectId: unsent.projectId, mode: unsent.mode, planMode: unsent.planMode,
-          reasoningEffort: unsent.reasoningEffort, model: unsent.model, modelMode: unsent.modelMode, draftOutputKind: unsent.draftOutputKind }
+          reasoningEffort: unsent.reasoningEffort, model: unsent.model, modelMode: unsent.modelMode,
+          modelSelection: unsent.modelSelection, modelArchitecture: unsent.modelArchitecture, draftOutputKind: unsent.draftOutputKind }
         : undefined;
       return window.scodex.completeClose({ final, unsavedFiles: closeSnapshotRef.current.unsavedFiles,
         library: library && { ...library, composerDraft } });
@@ -667,19 +676,26 @@ function App() {
     } else if (event.type === 'executor-switch-queued') {
       request.pendingModelMode = event.modelMode;
       request.pendingModel = event.model;
+      request.pendingArchitecture = event.architecture;
       request.pendingSwitchSerial = event.serial;
       setLiveRequests([...activeRequestsRef.current.values()]);
       showNotice(request.paused ? `${event.model} 已排队，恢复任务后接续` : `${event.model} 已排队，当前操作收尾后接续`);
     } else if (event.type === 'executor-changed') {
-      if (event.serial >= (request.pendingSwitchSerial || 0)) { request.pendingModelMode = ''; request.pendingModel = ''; }
+      if (event.serial >= (request.pendingSwitchSerial || 0)) {
+        request.pendingModelMode = '';
+        request.pendingModel = '';
+        request.pendingArchitecture = '';
+      }
+      request.executingModel = event.model;
+      request.executingArchitecture = event.architecture;
       setLiveRequests([...activeRequestsRef.current.values()]);
-      updateRequestMessages(items => items.map(item => item.id === event.requestId ? { ...item, modelMode: event.modelMode, model: event.model } : item));
-      if (event.automatic) updateChat(chat => ({ modelMode: event.modelMode, model: event.model,
-        modelSelections: { ...chat.modelSelections, ...(chat.model ? { [chatModelMode(chat.modelMode)]: chat.model } : {}), [event.modelMode]: event.model } }), request.conversationId);
-      showNotice(`${event.model} ${event.serial === 0 ? '开始实施' : '已接续执行'}`);
+      updateRequestMessages(items => items.map(item => item.id === event.requestId
+        ? { ...item, modelMode: event.modelMode, model: event.model, modelArchitecture: event.architecture } : item));
+      if (event.serial > 0) showNotice(`${event.model} 已接续执行`);
     } else if (event.type === 'executor-switch-expired') {
       request.pendingModelMode = '';
       request.pendingModel = '';
+      request.pendingArchitecture = '';
       setLiveRequests([...activeRequestsRef.current.values()]);
       showNotice(event.message);
     } else if (event.type === 'steering-queued') {
@@ -1937,8 +1953,7 @@ function App() {
     return true;
   };
 
-  const changePermissionMode = async (mode) => {
-    const scopedProject = alternateDraftProject;
+  const changePermissionMode = async (mode, scopedProject = alternateDraftProject) => {
     const saved = await window.scodex.setPermissionMode(mode, scopedProject ?? undefined);
     if (scopedProject !== null) {
       if (chatDraftRef.current?.projectId === scopedProject) setChatDraftSettings({ ...saved, projectId: scopedProject });
@@ -2175,11 +2190,14 @@ function App() {
     compactOnly = text === '/compact' && !replay && !handoff && !goalExecution && !workflow;
     const outgoingImages = compactOnly || resuming ? [] : workflow?.queueItem?.images || retryContent?.images || (detached ? [] : imageAttachments);
     const outgoingAttachments = compactOnly || resuming ? [] : workflow?.queueItem?.attachments || retryContent?.attachments || (detached ? [] : attachments);
-    const queuedMode = chatModelMode(workflow?.queueItem?.modelMode || targetChat.modelMode);
-    const requestModelMode = effectiveModelMode(appState?.connection, queuedMode);
+    const selection = workflow?.queueItem || (replayAction?.type === 'retry-message' ? retryContent : null) || targetChat;
+    const requestSelection = selection.modelSelection;
+    const requestArchitecture = selection.modelArchitecture;
+    const autoRoute = requestSelection === 'auto' || (!requestSelection && appState?.connection?.architectureRoutingEnabled);
+    const requestModelMode = availableModelMode(appState, chatModelMode(selection.modelMode), autoRoute);
     const requestModels = connectionModels(appState, requestModelMode);
-    const queuedModel = workflow?.queueItem?.modelMode === requestModelMode ? workflow.queueItem.model : '';
-    const requestModel = queuedModel || chatModel(appState, targetChat, requestModelMode);
+    const selected = selection.modelMode === requestModelMode && requestModels.includes(selection.model) ? selection.model : '';
+    const requestModel = selected || chatModel(appState, targetChat, requestModelMode);
     const modelError = modelModeError(appState, requestModelMode) || (!requestModels.includes(requestModel) ? '所选模型已不在当前通道列表中，请在“模型与连接”中配置后重试。' : '');
     if (modelError) { if (detached || replayAction) throw Error(modelError); showNotice(modelError); return; }
     const requestedEffort = workflow?.queueItem?.reasoningEffort || (handoff ? (handoff.settings.availableReasoningEfforts.includes(targetChat.reasoningEffort) ? targetChat.reasoningEffort : handoff.settings.defaultReasoningEffort)
@@ -2210,9 +2228,9 @@ function App() {
     const outgoingSkill = !compactOnly && canShareContext ? retrySkill || resumedSkill || (outputDraft ? automaticSkill || attachedSkill : (!detached ? attachedSkill : null) || automaticSkill) : null;
     if (!newDraft && !retryContent && targetChat.mode !== requestMode) updateChat(() => ({ mode: requestMode }), targetChat.id);
     const userEntry = { id: `${requestId}-user`, role: 'user', createdAt: workflow?.queueItem?.createdAt || new Date().toISOString(), content: text,
-      ...(workflow?.queueItem ? { queueItemId: workflow.queueItem.id } : {}), executionEnabled, modelMode: requestModelMode, model: requestModel, reasoningEffort: requestEffort, ...(replyTo ? { replyTo } : {}), ...(outgoingImages.length ? { images: outgoingImages } : {}), ...(outgoingAttachments.length ? { attachments: outgoingAttachments } : {}), skillName: outgoingSkill?.name || '', skillId: outgoingSkill?.id || '', mode: requestMode, contextName: context ? attachedContextName(context) : retryContent?.contextName || '', ...(outgoingContext ? { fileContext: outgoingContext } : {}) };
+      ...(workflow?.queueItem ? { queueItemId: workflow.queueItem.id } : {}), executionEnabled, modelMode: requestModelMode, model: requestModel, modelSelection: requestSelection, modelArchitecture: requestArchitecture, reasoningEffort: requestEffort, ...(replyTo ? { replyTo } : {}), ...(outgoingImages.length ? { images: outgoingImages } : {}), ...(outgoingAttachments.length ? { attachments: outgoingAttachments } : {}), skillName: outgoingSkill?.name || '', skillId: outgoingSkill?.id || '', mode: requestMode, contextName: context ? attachedContextName(context) : retryContent?.contextName || '', ...(outgoingContext ? { fileContext: outgoingContext } : {}) };
     const assistantEntry = { ...(resuming ? resumeTranscriptMessage(continuation.interrupted) : { id: requestId, role: 'assistant', content: '', pending: true, startedAt: Date.now() }),
-      mode: requestMode, executionEnabled, modelMode: requestModelMode, model: requestModel, runtimeNarrative: true };
+      mode: requestMode, executionEnabled, modelMode: requestModelMode, model: requestModel, modelArchitecture: requestArchitecture, runtimeNarrative: true };
     if (compactOnly) { userEntry.contextAction = true; assistantEntry.contextAction = true; }
     const requestProjectId = targetChat.projectId || '';
     let requestWorkspace = workspaceRoot;
@@ -2255,7 +2273,8 @@ function App() {
     if (!newDraft && (!resuming || !explicitResume && !detached) && !replay && !workflow && (!compactOnly || prompt.trim() === '/compact')) updateChat(() => ({ draft: '', draftOutputKind: undefined, replyTo: undefined }), targetChat.id);
     if (!detached && !compactOnly && !explicitResume) { setImageAttachments([]); setAttachments([]); setFileContext(null); }
     activeRequestsRef.current.set(requestId, { requestId, conversationId: targetChat.id, projectId: requestProjectId, goalExecution, contextAction: compactOnly, queueItem: workflow?.queueItem || null, queueItemRestored: false, phase: 'preparing', paused: false, steeringItems: new Map(),
-      queueSelection: { mode: requestMode, modelMode: requestModelMode, model: requestModel, reasoningEffort: requestEffort,
+      queueSelection: { mode: requestMode, modelMode: requestModelMode, model: requestModel, modelSelection: requestSelection,
+        modelArchitecture: requestArchitecture, reasoningEffort: requestEffort,
         executionEnabled, scopeProjectId: requestProjectId, workspaceRoot: requestWorkspace } });
     if (goalExecution) updateChat(() => ({ goalRun: { ...goalExecution, status: 'running', rounds: 0, summary: '' } }), targetChat.id);
     setLiveRequests([...activeRequestsRef.current.values()]);
@@ -2275,6 +2294,8 @@ function App() {
         reasoningEffort: requestEffort,
         modelMode: requestModelMode,
         model: requestModel,
+        modelSelection: requestSelection,
+        modelArchitecture: requestArchitecture,
         prompt: resuming ? '' : text || (outgoingImages.length ? '请描述这些图片。' : outgoingAttachments.length || outgoingContext ? '请查看附加资料。' : ''),
         ...(replyTo ? { replyTo } : {}),
         ...(resuming ? { resumeMessageId } : {}),
@@ -2339,7 +2360,7 @@ function App() {
     const queuedContext = formatAttachedContext(fileContext);
     if (queuedContext.length > 1_048_576 || queuedContext.includes('\0')) throw Error('附加的文件上下文过长或无效。');
     const item = createQueuedMessage(prompt, { mode: currentChat.planMode ? 'plan' : inferWorkMode(prompt),
-      modelMode, model: selectedModel, reasoningEffort, executionEnabled: canShareContext,
+      modelMode, model: selectedModel, modelSelection, modelArchitecture, reasoningEffort, executionEnabled: canShareContext,
       scopeProjectId: appState?.activeProjectId, workspaceRoot }, { images: imageAttachments, attachments, fileContext: queuedContext });
     if (modelModeError(appState, modelMode)) throw Error(modelModeError(appState, modelMode));
     revealFollowUpRef.current = { chatId: currentChat.id, id: item.id };
@@ -3026,7 +3047,8 @@ function App() {
                 disabled={draftSubmitting || storageBusy || attachmentLoading} onProject={chooseDraftProject}
                 onCreate={trigger => openProjectDialog(chatDraft.id, trigger)} />}
               <div className="composer-status-row">
-                {currentRequest?.pendingModel && <span className="executor-switch-status" role="status" title={currentRequest.pendingModel}>{currentRequest.paused ? '恢复后接续' : '待接续'}：{currentRequest.pendingModel}</span>}
+                {currentRequest?.pendingModel ? <span className="executor-switch-status" role="status">{currentRequest.paused ? '恢复后接续' : '待接续'} · {currentRequest.pendingModel} · {architectureRouting.ARCHITECTURE_NAMES[currentRequest.pendingArchitecture]}</span>
+                  : currentRequest?.executingModel && <span className="executor-switch-status" role="status">{currentRequest.executingModel} · {architectureRouting.ARCHITECTURE_NAMES[currentRequest.executingArchitecture]}</span>}
                 <ConversationContext key={currentChat?.id} messages={messages} showUsage={preferences.showContextWindowUsage !== false} />
               </div>
               <div className="composer-box">
@@ -3137,9 +3159,22 @@ function App() {
                         {!availableModels.length && <option value="">请先配置模型</option>}
                         {availableModels.map((model) => <option key={model} value={model}>{model}</option>)}
                       </select>
+                      <select className="composer-model-mode composer-architecture" aria-label="执行路线" title="执行路线"
+                        value={automaticModel ? 'auto' : modelArchitecture || 'configured'}
+                        disabled={!currentChat || storageBusy || currentRequest?.switchSubmitting}
+                        onChange={(event) => {
+                          const route = event.target.value;
+                          const mode = route === 'auto' ? automaticFallbackMode : modelMode;
+                          selectChatExecution(mode, chatModel(appState, currentChat, mode), reasoningEffort, route === 'auto' ? 'auto' : 'manual',
+                            architectureRouting.isArchitectureRoute(route) ? route : '');
+                        }}>
+                        <option value="auto">自动选路</option>
+                        <option value="configured">按模型配置</option>
+                        {Object.entries(architectureRouting.ARCHITECTURE_NAMES).map(([route, label]) => <option key={route} value={route}>{label}</option>)}
+                      </select>
                       {availableReasoningEfforts.length > 1 && <label className="composer-effort">
                         <span className="visually-hidden">回答深度</span>
-                        <select aria-label="回答深度" title="回答深度" value={reasoningEffort || ''} disabled={currentRequest?.switchSubmitting || storageBusy} onChange={(event) => selectChatExecution(modelMode, selectedModel, event.target.value)}>
+                        <select aria-label="回答深度" title="回答深度" value={reasoningEffort || ''} disabled={currentRequest?.switchSubmitting || storageBusy} onChange={(event) => selectChatExecution(modelMode, selectedModel, event.target.value, automaticModel ? 'auto' : 'manual')}>
                           {availableReasoningEfforts.map((effort) => <option key={effort} value={effort}>{REASONING_EFFORT_LABELS[effort] || effort}</option>)}
                         </select>
                       </label>}
@@ -3232,7 +3267,7 @@ function App() {
         {activeView === 'tools' && <ToolsPanel inventory={inventory} shortcuts={shortcutBindings} loading={inventoryBusy} error={inventoryError} onRefresh={refreshSkills} onAction={runToolAction} onRevealSource={(id) => window.scodex.revealCapabilitySource(id).catch((error) => showNotice(readableError(error)))} />}
         {activeView === 'tasks' && <ScheduledTasksPanel state={scheduledState} projects={appState?.projects || []} activeProjectId={appState?.activeProjectId || ''} backgroundBusy={scheduledBackgroundBusy} onBackground={setScheduledBackgroundEnabled} onRefresh={refreshScheduledTasks} onCreate={(input) => saveScheduledTask(input)} onUpdate={(id, input) => saveScheduledTask(input, id)} onRemove={removeScheduledTask} onEnable={setScheduledTaskEnabled} onRun={runScheduledTask} />}
         {['plugins', 'skills', 'mcp'].includes(activeView) && <PluginCenterPanel key={activeView === 'mcp' ? 'mcp' : 'extensions'} section={activeView} skills={skills} plugins={plugins} preferences={preferences} selectedSkill={selectedSkill} activeSkill={activeSkill} onSelectSkill={setSelectedSkill} onToggleSkill={toggleSkill} onRefresh={refreshSkills} onInstallSkill={() => window.scodex.installSkill().then((installed) => installed && refreshSkills()).catch((error) => showNotice(readableError(error)))} onOpenConfig={() => window.scodex.openPluginConfig().catch((error) => showNotice(readableError(error)))} onUseSkill={selectSkill} onUseMcpContext={useMcpContext} />}
-        {activeView === 'settings' && <SettingsPanel onPreviewConfetti={previewConfetti} onAppSync={synchronizeApp} onImportClaude={importClaudeChats} onSyncClaude={syncClaudeChats} claudeSyncState={claudeSyncState} onOpenWorktree={openManagedWorktree} onOpenMini={() => openTargetWindow('chat', library?.activeId, 'mini')} onEnvironmentSaved={() => setEnvironmentRefreshKey(value => value + 1)} initialCategory={settingsSection} onModelConnectionSaved={modelConnectionSaved} onSupabaseSyncSaved={supabaseSyncSaved} onModalChange={setSettingsDialogOpen} library={library} chatBusy={anySending || storageBusy} onManageChats={manageStoredChats} appState={appState} workspaceRoot={workspaceRoot} preferences={preferences} resolvedTheme={resolvedTheme} agentSettings={agentSettings} onPreference={savePreferences} onAgentSetting={saveAgentSettings} onIntegrationUpdate={saveIntegrationConfig} onPluginEnabled={setCodexPluginEnabled} onConfigureConversationStorage={configureChatStorage} onOpenCodexConfig={(scope) => window.scodex.openCodexConfig(scope).catch((error) => showNotice(readableError(error)))} onDiagnoseCodex={() => window.scodex.diagnoseCodex()} onOpenCodexDiagnostic={() => window.scodex.openCodexDiagnostic().catch((error) => showNotice(readableError(error)))} onUpdateCodex={() => window.scodex.updateCodex()} onReinstallTools={() => window.scodex.reinstallWorkspaceTools()} onChooseWorkspace={handleChooseWorkspace} onReveal={revealWorkspace} onCopyPath={() => navigator.clipboard.writeText(workspaceRoot).then(() => showNotice('工作区路径已复制')).catch(() => showNotice('复制失败'))} onRefreshSkills={refreshSkills} skills={skills} inventory={inventory} connectionLabel={apiStateLabel(apiState, appState?.hasCredential)} onView={navigateView} />}
+        {activeView === 'settings' && <SettingsPanel onPreviewConfetti={previewConfetti} onAppSync={synchronizeApp} onImportClaude={importClaudeChats} onSyncClaude={syncClaudeChats} claudeSyncState={claudeSyncState} onOpenWorktree={openManagedWorktree} onOpenMini={() => openTargetWindow('chat', library?.activeId, 'mini')} onEnvironmentSaved={() => setEnvironmentRefreshKey(value => value + 1)} initialCategory={settingsSection} onModelConnectionSaved={modelConnectionSaved} onSupabaseSyncSaved={supabaseSyncSaved} onModalChange={setSettingsDialogOpen} library={library} chatBusy={anySending || storageBusy} onManageChats={manageStoredChats} appState={appState} workspaceRoot={workspaceRoot} preferences={preferences} resolvedTheme={resolvedTheme} agentSettings={agentSettings} onPreference={savePreferences} onAgentSetting={saveAgentSettings} onPermissionMode={(mode) => changePermissionMode(mode, null)} onIntegrationUpdate={saveIntegrationConfig} onPluginEnabled={setCodexPluginEnabled} onConfigureConversationStorage={configureChatStorage} onOpenCodexConfig={(scope) => window.scodex.openCodexConfig(scope).catch((error) => showNotice(readableError(error)))} onDiagnoseCodex={() => window.scodex.diagnoseCodex()} onOpenCodexDiagnostic={() => window.scodex.openCodexDiagnostic().catch((error) => showNotice(readableError(error)))} onUpdateCodex={() => window.scodex.updateCodex()} onReinstallTools={() => window.scodex.reinstallWorkspaceTools()} onChooseWorkspace={handleChooseWorkspace} onReveal={revealWorkspace} onCopyPath={() => navigator.clipboard.writeText(workspaceRoot).then(() => showNotice('工作区路径已复制')).catch(() => showNotice('复制失败'))} onRefreshSkills={refreshSkills} skills={skills} inventory={inventory} connectionLabel={apiStateLabel(apiState, appState?.hasCredential)} onView={navigateView} />}
         {(bottomDock.open || bottomDock.terminal) && <section className="workbench-bottom-dock" aria-label="底部面板" hidden={!bottomDock.open || activeView === 'settings'}>
           <div className="workbench-bottom-tabs" role="group" aria-label="底部面板标签">
             <button type="button" aria-pressed={bottomDock.kind === 'terminal'} onClick={() => showBottomDock('terminal')}>终端</button>

@@ -787,7 +787,7 @@ function ReasoningEffortSelect({ value, onChange }) {
   </details>;
 }
 
-export function SettingsPanel({ onAppSync, onPreviewConfetti, onImportClaude, onSyncClaude, claudeSyncState, onOpenWorktree, onOpenMini, onEnvironmentSaved, initialCategory, onModelConnectionSaved, onSupabaseSyncSaved, onModalChange, appState, workspaceRoot, preferences, resolvedTheme, agentSettings: effectiveAgentSettings, onPreference, onAgentSetting, onIntegrationUpdate, onPluginEnabled, onConfigureConversationStorage, onOpenCodexConfig, onDiagnoseCodex, onOpenCodexDiagnostic, onUpdateCodex, onReinstallTools, onChooseWorkspace, onReveal, onCopyPath, onRefreshSkills, skills = [], inventory, connectionLabel, onView, library, chatBusy, onManageChats }) {
+export function SettingsPanel({ onAppSync, onPreviewConfetti, onImportClaude, onSyncClaude, claudeSyncState, onOpenWorktree, onOpenMini, onEnvironmentSaved, initialCategory, onModelConnectionSaved, onSupabaseSyncSaved, onModalChange, appState, workspaceRoot, preferences, resolvedTheme, agentSettings: effectiveAgentSettings, onPreference, onAgentSetting, onPermissionMode, onIntegrationUpdate, onPluginEnabled, onConfigureConversationStorage, onOpenCodexConfig, onDiagnoseCodex, onOpenCodexDiagnostic, onUpdateCodex, onReinstallTools, onChooseWorkspace, onReveal, onCopyPath, onRefreshSkills, skills = [], inventory, connectionLabel, onView, library, chatBusy, onManageChats }) {
   const [selected, setSelected] = useState(initialCategory?.id || 'general');
   const [desktopError, setDesktopError] = useState('');
   const [miniError, setMiniError] = useState('');
@@ -845,13 +845,11 @@ export function SettingsPanel({ onAppSync, onPreviewConfetti, onImportClaude, on
     try { return await onAgentSetting(key === null ? null : { [key]: value }, targetScope); }
     finally { setSavingAgent(false); }
   };
-  const enableFullAccess = async () => {
+  const applyPermissionMode = async (mode) => {
     setSavingAgent(true);
     setDesktopError('');
     try {
-      // Apply to the active workspace so an existing override cannot hide the preset.
-      const saved = await onAgentSetting({ sandboxMode: 'danger-full-access', approvalPolicy: 'never' }, 'workspace');
-      if (!saved) throw new Error('权限保存失败，请重试。');
+      await onPermissionMode(mode);
       setScope('workspace');
     } catch (error) { setDesktopError(String(error.message || error)); }
     finally { setSavingAgent(false); }
@@ -1015,8 +1013,14 @@ export function SettingsPanel({ onAppSync, onPreviewConfetti, onImportClaude, on
             {configurationStatus?.ok && !configurationStatus.warnings?.length && <p>当前范围未收到配置告警。</p>}
             {configurationStatus?.warnings?.map((warning, index) => <div className="settings-config-warning" key={index}><strong>{warning.summary}</strong>{warning.details && <p>{warning.details}</p>}{warning.path && <p>{warning.path}{warning.range?.start?.line ? `:${warning.range.start.line}` : ''}</p>}</div>)}
           </section>
-          <SettingsGroup title="智能体默认设置">
-            <SettingRow label="完全访问快捷设置" description="为当前工作空间关闭命令沙箱和审批。使用当前 Windows 账号权限。"><button className="secondary-button" disabled={savingAgent || chatBusy} onClick={enableFullAccess}>启用完整访问</button></SettingRow>
+          <SettingsGroup title="权限与访问">
+            <SettingRow label="工作区权限预设" description="将沙盒与审批策略应用到当前工作区。">
+              <div className="permission-preset-buttons">
+                <button className="secondary-button" disabled={savingAgent || chatBusy} onClick={() => applyPermissionMode('read-only')}>只读</button>
+                <button className="secondary-button" disabled={savingAgent || chatBusy} onClick={() => applyPermissionMode('request-approval')}>请求批准</button>
+                <button className="secondary-button" disabled={savingAgent || chatBusy} onClick={() => applyPermissionMode('full-access')}>完全访问</button>
+              </div>
+            </SettingRow>
             {desktopError && <p className="tools-inline-error" role="alert">{desktopError}</p>}
             <SettingRow label="批准策略" description="请求批准时，只有显式申请越过沙箱的命令才需要批准。"><select aria-label="批准策略" value={agentSettings.approvalPolicy} onChange={(event) => updateAgentSetting('approvalPolicy', event.target.value)}><option value="on-request">请求批准</option><option value="never">从不请求审批</option></select></SettingRow>
             <SettingRow label="沙盒设置" description="受限命令使用 Codex Windows 原生沙箱；沙箱不可用时不运行。"><select aria-label="沙盒设置" value={agentSettings.sandboxMode} onChange={(event) => updateAgentSetting('sandboxMode', event.target.value)}><option value="read-only">只读</option><option value="workspace-write">工作空间写入</option><option value="danger-full-access">完全访问</option></select></SettingRow>
@@ -1025,8 +1029,10 @@ export function SettingsPanel({ onAppSync, onPreviewConfetti, onImportClaude, on
             <SettingRow label="命令网络访问" description="域名限制用于工作台网络工具；受限 Shell 默认断网，只有同时允许全部域名（*）和本机地址才打开其网络。"><Switch label="命令网络访问" checked={Boolean(agentSettings.networkAccess)} onChange={(checked) => updateAgentSetting('networkAccess', checked)} /></SettingRow>
             <SettingRow label="允许网络域名" description="用逗号分隔，例如 api.openai.com, *.example.com。"><input className="integration-prefix" aria-label="允许网络域名" value={(agentSettings.networkDomains || []).join(', ')} onChange={(event) => updateAgentSetting('networkDomains', event.target.value.split(',').map((item) => item.trim()).filter(Boolean))} /></SettingRow>
             <SettingRow label="允许本机和私有地址" description="只在需要访问 localhost 或内网服务时开启。"><Switch label="允许本机和私有地址" checked={Boolean(agentSettings.allowLocalBinding)} onChange={(checked) => updateAgentSetting('allowLocalBinding', checked)} /></SettingRow>
-            <SettingRow label="输出详细程度" description="调整工作台最终回复的篇幅；Codex CLI 使用对应原生配置，不改变模型推理强度。"><select aria-label="输出详细程度" value={agentSettings.outputDetail} onChange={(event) => updateAgentSetting('outputDetail', event.target.value)}><option value="default">模型默认</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></SettingRow>
-            <SettingRow label="推理摘要" description="调整最终回复中结论依据的详略；关闭后仍保留必要的验证证据。"><select aria-label="推理摘要" value={agentSettings.reasoningSummary} onChange={(event) => updateAgentSetting('reasoningSummary', event.target.value)}><option value="auto">自动</option><option value="concise">简洁</option><option value="detailed">详细</option><option value="none">无</option></select></SettingRow>
+          </SettingsGroup>
+          <SettingsGroup title="模型输出">
+            <SettingRow label="输出详细程度" description="选择模型最终回复包含多少细节。模型默认沿用服务预设。"><select aria-label="输出详细程度" value={agentSettings.outputDetail} onChange={(event) => updateAgentSetting('outputDetail', event.target.value)}><option value="default">模型默认</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></SettingRow>
+            <SettingRow label="推理摘要" description="选择模型在聊天活动中如何显示推理摘要。由支持此功能的模型服务提供。"><select aria-label="推理摘要" value={agentSettings.reasoningSummary} onChange={(event) => updateAgentSetting('reasoningSummary', event.target.value)}><option value="auto">自动</option><option value="concise">简洁</option><option value="detailed">详细</option><option value="none">无</option></select></SettingRow>
           </SettingsGroup>
           <SettingsGroup title="系统权限状态">
             <SettingRow label="Windows 管理员令牌" description={appState?.windowsSecurity?.note || '正在读取当前进程状态。'}><span className="settings-value">{appState?.windowsSecurity?.isElevated ? '已提升' : '普通用户'}</span></SettingRow>

@@ -18,6 +18,8 @@ export function createQueuedMessage(text, selection, materials = {}) {
   return { id: crypto.randomUUID(), text: queuedContent(text, materials), createdAt: new Date().toISOString(),
     ...(images?.length ? { images } : {}), ...(attachments?.length ? { attachments } : {}), ...(fileContext ? { fileContext } : {}),
     mode: selection.mode, modelMode: selection.modelMode, model: selection.model,
+    ...(selection.modelSelection && { modelSelection: selection.modelSelection }),
+    ...(selection.modelArchitecture && { modelArchitecture: selection.modelArchitecture }),
     reasoningEffort: selection.reasoningEffort, executionEnabled: selection.executionEnabled === true,
     scopeProjectId: selection.scopeProjectId || '', workspaceRoot: selection.workspaceRoot || '' };
 }

@@ -36,6 +36,12 @@ export function modelModeError(state, mode) {
   return '';
 }
 
+export function availableModelMode(state, preferred, automatic) {
+  const mode = effectiveModelMode(state?.connection, preferred);
+  if (!automatic || !modelModeError(state, mode)) return mode;
+  return MODEL_MODES.find(item => !modelModeError(state, item.id))?.id || mode;
+}
+
 export function replaceModelList(connection, fetched, mode = 'main') {
   const models = [...new Set(fetched)];
   if (!models.length) throw new Error('服务返回的模型列表为空。');

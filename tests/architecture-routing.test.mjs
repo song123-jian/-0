@@ -38,9 +38,27 @@ test('architecture declarations persist with the saved model and endpoint', () =
 test('confirmed technical work and inline text select the declared architecture', () => {
   assert.equal(routing.selectArchitectureRoute?.(input, code)?.mode, 'mode5');
   assert.equal(routing.selectArchitectureRoute?.(input, text)?.mode, 'mode4');
-  assert.equal(routing.selectArchitectureRoute?.({ ...input, hasMode4Credential: false }, text), null);
+  assert.deepEqual(routing.selectArchitectureRoute?.({ ...input, hasMode4Credential: false }, text),
+    { mode: 'main', model: 'primary', type: 'current', task: 'text', measured: false });
   assert.equal(routing.selectArchitectureRoute?.(input, { ...code, pinned: true }), null);
   assert.equal(routing.selectArchitectureRoute?.(input, { ...code, resumed: true }), null);
+});
+
+test('automatic routing considers task compatibility and measured performance across available models', () => {
+  const config = {
+    ...input, advisorBaseUrl: 'https://other.example/v1', advisorModel: 'other-encoder', hasAdvisorCredential: true,
+    modelArchitectures: { ...input.modelArchitectures, advisor: { type: 'encoder-decoder', model: 'other-encoder', baseUrl: 'https://other.example/v1' } },
+    architectureBenchmark: { entries: [
+      { mode: 'mode4', model: 'encoder', type: 'encoder-decoder', text: { passed: true, delivery: 'stream', firstTextMs: 120 } },
+      { mode: 'advisor', model: 'other-encoder', type: 'encoder-decoder', text: { passed: true, delivery: 'stream', firstTextMs: 60 } },
+      { mode: 'mode5', model: 'decoder', type: 'decoder-only', code: { total: 3, passed: 3 }, resume: 'passed', tools: { attempted: 2, succeeded: 2 } },
+      { mode: 'main', model: 'primary', type: 'current', text: { passed: true, delivery: 'stream', firstTextMs: 20 } },
+    ] },
+  };
+  assert.equal(routing.selectArchitectureRoute(config, text).mode, 'advisor');
+  assert.equal(routing.selectArchitectureRoute(config, code).mode, 'mode5');
+  assert.equal(routing.selectArchitectureRoute(config, { ...text, task: 'general' }).mode, 'main');
+  assert.equal(routing.selectArchitectureRoute({ ...config, advisorRouteEnabled: false }, text).mode, 'mode4');
 });
 
 test('only an inline translation or summary uses the text task category', () => {

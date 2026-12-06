@@ -228,6 +228,10 @@ export function AssistantTranscript({ message, onApplyCode, onPath, onApproval, 
   return <div className="assistant-transcript">
     {!message.pending && <MessageProgress message={message} />}
     <ModelQualityNotice operations={message.operations} pending={message.pending} />
+    {message.reasoningSummaries?.length > 0 && <details className="message-reasoning-summary">
+      <summary>推理摘要</summary>
+      {message.reasoningSummaries.map(item => <p key={item.id}>{item.text}</p>)}
+    </details>}
     {entries.map(entry => renderEntry(entry))}
     {message.operations?.length > 0 && <TranscriptOverview operations={message.operations} onOpenFile={onOpenFile} />}
     <ReviewComments comments={comments} onPath={onPath} />

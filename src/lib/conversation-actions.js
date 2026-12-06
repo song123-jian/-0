@@ -10,6 +10,7 @@ function createFork(source, messages, projectId, now) {
   return { id, title: `${(source.title || '新对话').slice(0, 95)} · 分支`, projectId, parentId: source.id,
     createdAt: now, updatedAt: now, pinned: false, unreadResult: false, archivedAt: null, draft: '', queuePaused: true,
     mode: source.mode, planMode: source.planMode, modelMode: source.modelMode, model: source.model,
+    modelSelection: source.modelSelection, modelArchitecture: source.modelArchitecture,
     modelSelections: source.modelSelections ? { ...source.modelSelections } : undefined, reasoningEffort: source.reasoningEffort,
     messages: cloneHistoricalMessages(messages, id) };
 }

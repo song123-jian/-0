@@ -385,6 +385,9 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .composer-reply .icon-button { flex: 0 0 24px; width: 24px; height: 24px; }
 .composer-toolbar { display: flex; flex-wrap: wrap; align-items: center; justify-content: flex-end; gap: 6px 8px; padding-top: 5px; }
 .composer-tools { display: flex; flex: 0 0 auto; align-items: center; margin-inline-end: auto; }
+.message-reasoning-summary { color: var(--muted); margin: 0 0 10px; }
+.message-reasoning-summary summary { cursor: pointer; width: fit-content; }
+.message-reasoning-summary p { margin: 5px 0 0 14px; white-space: pre-wrap; overflow-wrap: anywhere; }
 .composer-submit, .composer-model-controls, .composer-run-actions { display: flex; align-items: center; gap: 5px; }
 .composer-submit, .composer-model-controls { min-width: 0; max-width: 100%; flex-wrap: wrap; justify-content: flex-end; }
 .composer-submit { gap: 5px 8px; }
@@ -1696,6 +1699,8 @@ button.review-comment-jump:hover { background: var(--surface); }
 .composer-permission > span { font-size: 13px; }
 .composer-model-button { width: 124px; max-width: 124px; min-width: 0; height: 32px; overflow: hidden; padding: 6px 4px 6px 0; border: 0; background: transparent; color: var(--muted); font-size: 13px; text-overflow: ellipsis; white-space: nowrap; cursor: pointer; }
 .composer-model-mode { width: 82px; min-width: 72px; height: 32px; padding: 6px 0; border: 0; background: transparent; color: var(--muted); font-size: 13px; cursor: pointer; }
+.composer-architecture { width: 120px; }
+.permission-preset-buttons { display: flex; flex-wrap: wrap; gap: 5px; }
 .composer-model-mode:focus-visible, .composer-model-button:focus-visible, .composer-effort select:focus-visible { outline: 2px solid var(--line-strong); outline-offset: 2px; }
 .composer-effort select { width: 76px; max-width: 76px; height: 32px; padding: 6px 0; border: 0; background: transparent; color: var(--muted); font-size: 13px; cursor: pointer; }
 .task-chat-view .send-button { display: grid; width: 32px; height: 32px; flex: 0 0 32px; place-items: center; border: 0; border-radius: 10px; background: var(--accent); color: var(--accent-fill-ink, #fff); }

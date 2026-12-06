@@ -18,23 +18,24 @@ function englishToChineseSource(prompt) {
 function createLocalTranslationRuntime(directory, environment, dllDirectory) {
   const data = path.join(directory, 'weights');
   const launcher = path.join(directory, 'translate.py');
-  const connection = () => ({ model: MODEL, localModel: MODEL, endpoint: 'http://127.0.0.1', apiProtocol: 'local-process', toolProtocol: 'none' });
+  const connection = (source) => ({
+    model: MODEL, localModel: MODEL, endpoint: 'http://127.0.0.1/v1/chat/completions',
+    apiProtocol: 'chat', toolProtocol: 'none', retryLimit: 0,
+    async fetchImpl(_url, { signal }) {
+      const text = await translate(source, signal);
+      return Response.json({ model: MODEL, choices: [{ message: { content: text }, finish_reason: 'stop' }] });
+    },
+  });
   async function available() {
     return (await fs.stat(launcher).catch(() => null))?.isFile() === true
       && (await fs.stat(path.join(data, 'onnx', 'decoder_model_quantized.onnx')).catch(() => null))?.isFile() === true
       && Boolean((await environment()).SCODEX_PYTHON);
   }
-  async function run({ source, signal, messages, onContext, emit = () => {}, waitIfPaused = () => {}, tools }) {
-    if (tools?.length || typeof source !== 'string' || !source.trim() || source.length > MAX_SOURCE_CHARS) throw Error('随附翻译模型需要一段英文原文。');
+  async function translate(source, signal) {
+    if (typeof source !== 'string' || !source.trim() || source.length > MAX_SOURCE_CHARS) throw Error('随附翻译模型需要一段英文原文。');
     const python = (await environment()).SCODEX_PYTHON;
     if (!python) throw Error('随附的翻译运行时不可用。');
-    await waitIfPaused();
     signal?.throwIfAborted();
-    await onContext?.(messages);
-    const start = performance.now();
-    const elapsed = () => Math.round(performance.now() - start);
-    let status = 'failed';
-    let firstVisibleTextMs = null;
     try {
       const stdout = await new Promise((resolve, reject) => {
         const child = execFile(python, ['-I', launcher, data, path.join(directory, 'python'), dllDirectory], {
@@ -45,22 +46,14 @@ function createLocalTranslationRuntime(directory, environment, dllDirectory) {
       });
       const { text, modelType } = JSON.parse(stdout);
       if (modelType !== 'marian' || typeof text !== 'string' || !text.trim()) throw Error('随附翻译模型没有输出。');
-      await waitIfPaused();
       signal?.throwIfAborted();
-      firstVisibleTextMs = elapsed();
-      emit({ type: 'delta', text });
-      status = 'succeeded';
-      return { text, operations: 0, rounds: 1 };
+      return text;
     } catch (error) {
       signal?.throwIfAborted();
       throw Error('随附的英译中模型未能完成本次翻译，请缩短原文或检查安装。', { cause: error });
-    } finally {
-      emit({ type: 'request-metrics', model: MODEL, requestKind: 'model', delivery: 'buffered',
-        executionRoute: 'encoder-decoder', status: signal?.aborted ? 'cancelled' : status,
-        firstVisibleTextMs, firstTextMs: firstVisibleTextMs, durationMs: elapsed() });
     }
   }
-  return { available, connection, run };
+  return { available, connection };
 }
 
 module.exports = { LOCAL_TRANSLATION_MODEL: MODEL, createLocalTranslationRuntime, englishToChineseSource };

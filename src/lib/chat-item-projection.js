@@ -1,7 +1,7 @@
-import { applyTranscriptOperation, rebaseOperationOffsets, replaceTranscriptDraft, settledTiming } from './message-presentation.js';
+import { applyReasoningSummary, applyTranscriptOperation, rebaseOperationOffsets, replaceTranscriptDraft, settledTiming } from './message-presentation.js';
 
 export const isChatItemEvent = ({ type }) => type === 'turn/started' || type === 'turn/completed'
-  || type === 'turn/textRevised' || type.startsWith('item/');
+  || type === 'turn/textRevised' || type === 'reasoning-summary' || type.startsWith('item/');
 
 // Project ordered live items onto the existing transcript snapshot. History,
 // search and continuation keep using the same persisted content and anchors.
@@ -17,6 +17,7 @@ export function applyChatItemEvent(message, event) {
   const chatItemState = { ...prior, sequence };
   const next = { ...message, chatItemState };
   if (type === 'turn/textRevised') return replaceTranscriptDraft(next, event.text);
+  if (type === 'reasoning-summary') return applyReasoningSummary(next, event);
   if (type === 'item/started') {
     if (item.type === 'agentMessage') return { ...next, chatItemState: { ...chatItemState, textId: item.id } };
     if (Object.hasOwn(prior.items, item.id)) return message;
@@ -50,6 +51,7 @@ export function settleChatItemTurn(message, event) {
   const cancelled = event.outcome === 'cancelled';
   const operations = complete ? rebaseOperationOffsets(snapshot.operations, event.omittedContentRanges) : snapshot.operations;
   return { ...snapshot, pending: false, approval: null, inputQuestion: null, phase: '',
+    reasoningSummaries: snapshot.reasoningSummaries?.filter(item => item.status === 'completed'),
     operations: operations?.map(operation => operation.status === 'running' ? { ...operation,
       status: cancelled ? 'cancelled' : 'interrupted', ...(event.finishedAt ? { endedAt: event.finishedAt } : {}) } : operation),
     ...settledTiming(message, Date.parse(event.finishedAt), event.elapsedMs),

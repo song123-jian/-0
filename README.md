@@ -4,7 +4,9 @@ A Windows desktop workbench built with Electron, React, and Vite. Start a conver
 
 ## Source and release status
 
-The `main` branch now contains source version **1.3.169**. This update syncs source only. The public Windows release remains **v1.3.66**, so the download and acceptance details below describe that release.
+The `main` branch contains source version **1.3.170**. The Windows download and its acceptance details below are for **v1.3.66**.
+
+Version 1.3.170 adds independent controls for output verbosity and model-provided reasoning summaries. Automatic routing uses the task type, available model slots, and benchmark results. You can switch models and execution routes during a task, with completed tool results retained. Settings and the chat permission menu share Read only, Request approval, and Full access presets. Remote model coverage uses a loopback test service. Response controls depend on provider support.
 
 This source sync excludes generated installers, local model weights, encoder-decoder model files, and local model/sandbox runtime payloads. Building a complete offline client requires those assets separately. The workspace-tools archives are included.
 

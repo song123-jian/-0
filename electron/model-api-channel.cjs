@@ -56,7 +56,7 @@ function responsesInput(messages, binding) {
   }
   return input;
 }
-function responsesBody(body, streamOptions) {
+function responsesBody(body, streamOptions, presentation = {}) {
   const instructions = streamOptions && body.messages.filter(message => message.role === 'system').map(message => textContent(message.content)).join('\n\n');
   const messages = streamOptions ? body.messages.filter(message => message.role !== 'system') : body.messages;
   return { model: body.model, stream: Boolean(streamOptions), store: false,
@@ -66,7 +66,11 @@ function responsesBody(body, streamOptions) {
     ...(streamOptions && body.tools?.length ? { include: ['reasoning.encrypted_content'] } : {}),
     ...(body.max_tokens ? { max_output_tokens: body.max_tokens } : {}),
     ...(Number.isFinite(body.temperature) ? { temperature: body.temperature } : {}),
-    ...(body.reasoning_effort ? { reasoning: { effort: body.reasoning_effort } } : {}),
+    ...(body.reasoning_effort || presentation.summary ? { reasoning: {
+      ...(body.reasoning_effort ? { effort: body.reasoning_effort } : {}),
+      ...(presentation.summary ? { summary: presentation.summary } : {}),
+    } } : {}),
+    ...(presentation.verbosity ? { text: { verbosity: presentation.verbosity } } : {}),
     ...(body.tools ? { tools: body.tools.map(({ function: tool }) => ({ type: 'function', name: tool.name, description: tool.description, parameters: tool.parameters, strict: false })),
       tool_choice: typeof body.tool_choice === 'object' ? { type: 'function', name: body.tool_choice.function.name } : body.tool_choice || 'auto',
       ...(typeof body.parallel_tool_calls === 'boolean' ? { parallel_tool_calls: body.parallel_tool_calls } : {}) } : {}) };
@@ -165,9 +169,10 @@ function adaptedResponse(response, protocol, model, signal, maxResponseBytes) {
   });
   return new Response(stream, { status: response.status, statusText: response.statusText, headers: { 'content-type': 'text/event-stream' } });
 }
-async function sendModelRequest(connection, body, { fetchImpl = fetch, signal, maxResponseBytes = MAX_RESPONSE_BYTES, responses, ...options } = {}) {
+async function sendModelRequest(connection, body, { fetchImpl = fetch, signal, maxResponseBytes = MAX_RESPONSE_BYTES, responses, presentation, ...options } = {}) {
   const protocol = apiProtocol(connection.apiProtocol || 'chat');
-  const wire = protocol === 'chat' ? body : protocol === 'responses' ? responsesBody(body, responses) : anthropicBody(body);
+  const wire = protocol === 'chat' ? presentation?.verbosity ? { ...body, verbosity: presentation.verbosity } : body
+    : protocol === 'responses' ? responsesBody(body, responses, presentation) : anthropicBody(body);
   const headers = protocol === 'anthropic' ? { 'content-type': 'application/json', 'x-api-key': connection.apiKey, 'anthropic-version': '2023-06-01' }
     : { 'content-type': 'application/json', authorization: 'Bearer ' + connection.apiKey };
   const response = await fetchImpl(channelEndpoint(connection.endpoint, protocol), { allowTransportFallback: Boolean(responses), ...options,

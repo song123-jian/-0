@@ -39,6 +39,7 @@ function isFullAccessSettings(settings = {}) {
 }
 
 function permissionPreset(mode) {
+  if (mode === 'read-only') return { sandboxMode: 'read-only', approvalPolicy: 'never', networkAccess: false, allowLocalBinding: false };
   if (mode === 'full-access') return { sandboxMode: 'danger-full-access', approvalPolicy: 'never' };
   if (mode === 'request-approval') return { sandboxMode: 'workspace-write', approvalPolicy: 'on-request', networkAccess: false, allowLocalBinding: false };
   throw new Error('未知权限模式。');

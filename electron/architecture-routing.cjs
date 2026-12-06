@@ -59,28 +59,45 @@ function comparisonOrder(a, b, task, selectedMode) {
 
 function selectArchitectureRoute(config, { task, selectedMode, pinned, resumed } = {}) {
   if (!config?.architectureRoutingEnabled || pinned || resumed || !['code', 'text', 'general'].includes(task)) return null;
-  const preferred = task === 'text' ? 'encoder-decoder' : task === 'code' ? 'decoder-only' : 'app-server';
-  const candidates = architectureProfiles(config).filter(profile => profile.type === preferred);
+  const preferred = {
+    text: ['encoder-decoder', 'app-server', 'current', 'decoder-only'],
+    code: ['decoder-only', 'app-server', 'current', 'encoder-decoder'],
+    general: ['app-server', 'current', 'decoder-only', 'encoder-decoder'],
+  }[task];
   const entries = config.architectureBenchmark?.entries || [];
-  const ranked = candidates.map(profile => ({ profile, result: entries.find(entry => entry.mode === profile.mode && entry.model === profile.model && entry.type === profile.type) }));
-  const proven = ranked.filter(({ result }) => measured(result, task)).sort((a, b) => comparisonOrder(a, b, task, selectedMode));
-  const selected = proven[0]?.profile || ranked.find(({ profile, result }) => !result && profile.mode === selectedMode)?.profile
-    || ranked.find(({ result }) => !result)?.profile;
+  const ranked = architectureProfiles(config).map(profile => ({
+    profile,
+    result: entries.find(entry => entry.mode === profile.mode && entry.model === profile.model && entry.type === profile.type),
+  }));
+  const affinity = entry => preferred.indexOf(entry.profile.type);
+  const preferredMode = (a, b) => Number(b.profile.mode === selectedMode) - Number(a.profile.mode === selectedMode);
+  const proven = ranked.filter(({ result }) => measured(result, task))
+    .sort((a, b) => affinity(a) - affinity(b) || comparisonOrder(a, b, task, selectedMode));
+  const unmeasured = ranked.filter(({ result }) => !result).sort((a, b) => affinity(a) - affinity(b) || preferredMode(a, b));
+  const selected = proven[0]?.profile || unmeasured[0]?.profile;
   return selected ? { ...selected, task, measured: proven.length > 0 } : null;
 }
 
 function configuredArchitectureRoute(config, mode, model) {
   const entry = config?.modelArchitectures?.[mode];
-  if (!entry || model && entry.model !== model) return null;
-  return normalizeArchitectureSettings({ modelArchitectures: { [mode]: entry } }, config).modelArchitectures[mode] || null;
+  if (!entry) return null;
+  const route = normalizeArchitectureSettings({ modelArchitectures: { [mode]: entry } }, config).modelArchitectures[mode];
+  return route ? { ...route, model: model || route.model } : null;
+}
+
+function isArchitectureRoute(value) {
+  return typeof value === 'string' && Object.hasOwn(ARCHITECTURE_NAMES, value);
 }
 
 function routeBinding(connection, { mode, type, task }) {
-  return { mode, type, task, model: connection.model, endpoint: connection.localModel || connection.endpoint, apiProtocol: connection.apiProtocol };
+  return { mode, type, task, model: connection.model, endpoint: connection.localModel || connection.endpoint,
+    apiProtocol: connection.apiProtocol, reasoningEffort: connection.reasoning_effort || '' };
 }
 
 function sameRoute(binding, connection) {
-  return binding.model === connection.model && binding.endpoint === (connection.localModel || connection.endpoint) && binding.apiProtocol === connection.apiProtocol;
+  const sameModel = binding.model === connection.model && binding.endpoint === (connection.localModel || connection.endpoint);
+  const legacyTranslation = binding.apiProtocol === 'local-process' && binding.endpoint === 'opus-mt-en-zh' && connection.apiProtocol === 'chat';
+  return sameModel && (binding.apiProtocol === connection.apiProtocol || legacyTranslation);
 }
 
-module.exports = { ARCHITECTURE_NAMES, normalizeArchitectureSettings, architectureProfiles, architectureTask, selectArchitectureRoute, configuredArchitectureRoute, routeBinding, sameRoute };
+module.exports = { ARCHITECTURE_NAMES, normalizeArchitectureSettings, architectureProfiles, architectureTask, selectArchitectureRoute, configuredArchitectureRoute, isArchitectureRoute, routeBinding, sameRoute };

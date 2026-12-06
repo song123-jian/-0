@@ -106,6 +106,15 @@ export function recordMessageOperation(message, update, contentOffset = message.
   return operations;
 }
 
+export function applyReasoningSummary(message, event) {
+  const prior = message.reasoningSummaries || [];
+  const summaries = prior.filter(item => item.id !== event.id);
+  if (event.status === 'discarded') return prior.length === summaries.length ? message : { ...message, reasoningSummaries: summaries };
+  if (!event.text?.trim()) return message;
+  return { ...message, reasoningSummaries: [...summaries,
+    { id: event.id, text: event.text, status: event.status }].slice(-64) };
+}
+
 export function applyCompactionEvent(message, event, now = Date.now()) {
   if (event.type === 'context-compacting') return { ...message, phase: message.phase === 'paused' ? 'paused' : 'compacting', compactionStartedAt: message.compactionStartedAt ?? now, compactionStage: event.stage };
   const succeeded = event.type === 'context-compacted';
