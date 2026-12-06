@@ -3,7 +3,8 @@ const ERROR_EVIDENCE = /(?:error|failed|failure|exception|timeout|timed out|HTTP
 const FILE_EVIDENCE = /(?:path|file|directory|workspace|cwd|hash|sha(?:256)?|文件|路径|目录|工作区|哈希|凭据)/i;
 const CJK_OR_WIDE = /[\u1100-\u11ff\u2e80-\u2fff\u3000-\u9fff\uac00-\ud7af\uf900-\ufaff\ufe30-\ufe6f\uff00-\uffef]/;
 
-const CONTEXT_MARKER = '[上下文压缩：保留路径、错误证据及工具调用配对]';
+const CONTEXT_MARKER = '[上下文节选，原记录可在聊天和工具记录中查看]';
+const MESSAGE_OVERHEAD_TOKENS = 4;
 
 function asText(value) {
   if (typeof value === 'string') return value;
@@ -58,11 +59,15 @@ function imageTokens(value) {
   return Math.max(85, Math.ceil(data.length / 384));
 }
 
-function contentTokens(message) {
+function messagePayloadTokens(message) {
   const content = message?.content;
   let tokens = Array.isArray(content) ? content.reduce((sum, part) => sum + (part?.type === 'image_url' ? imageTokens(part.image_url) : estimateTokens(part?.text || part)), 0) : estimateTokens(content);
   if (message?.tool_calls) tokens += estimateTokens(message.tool_calls);
-  return tokens + 4;
+  return tokens;
+}
+
+function contentTokens(message) {
+  return messagePayloadTokens(message) + MESSAGE_OVERHEAD_TOKENS;
 }
 
 function normalizeCapacity(value) {
@@ -112,11 +117,17 @@ function compactLine(line, budget) {
     }
     if (compacted) return compacted;
   }
+  if (budget <= 1) return '…';
   const characters = [...text];
-  const desired = Math.max(1, Math.floor(characters.length * Math.max(0.02, Math.min(1, budget / estimateTokens(text)))));
-  const head = Math.ceil(desired / 2);
-  const tail = Math.max(0, desired - head);
-  return characters.slice(0, head).join('') + (tail ? '…' + characters.slice(-tail).join('') : '…');
+  const excerpt = length => characters.slice(0, Math.ceil(length / 2)).join('') + '…'
+    + (length > 1 ? characters.slice(-Math.floor(length / 2)).join('') : '');
+  let low = 0, high = Math.floor(characters.length * Math.min(1, budget / estimateTokens(text)));
+  while (low < high) {
+    const middle = Math.ceil((low + high) / 2);
+    if (estimateTokens(excerpt(middle)) <= budget) low = middle;
+    else high = middle - 1;
+  }
+  return excerpt(low);
 }
 
 function sourceLines(text, structured) {
@@ -132,33 +143,34 @@ function sourceLines(text, structured) {
 
 function compressText(value, tokenBudget, { structured = false } = {}) {
   const text = String(value || '');
-  const budget = normalizeCapacity(tokenBudget);
-  if (!text || !Number.isFinite(budget) || estimateTokens(text) <= budget) return { text, compressed: false, preservedEvidence: 0, preservationOverflow: false };
+  const budget = tokenBudget === 0 ? 0 : normalizeCapacity(tokenBudget);
+  if (!text || estimateTokens(text) <= budget) return { text, compressed: false, preservedEvidence: 0, preservationOverflow: false };
   const lines = sourceLines(text, structured);
-  const ranked = lines.map((line, index) => ({ line, index, score: lineImportance(line, index, lines.length) }))
-    .filter(item => item.line.trim()).sort((a, b) => b.score - a.score || a.index - b.index);
-  const required = ranked.filter(item => PATH_OR_LOCATION.test(item.line) || ERROR_EVIDENCE.test(item.line));
-  const selected = new Map();
-  let used = estimateTokens(CONTEXT_MARKER);
-  let preservationOverflow = false;
-  const add = item => {
-    const available = Math.max(1, budget - used - 1);
+  const distinct = new Map();
+  for (const [index, line] of lines.entries()) if (line.trim()) distinct.set(line.trim(), { line, index,
+    score: lineImportance(line, index, lines.length), evidence: PATH_OR_LOCATION.test(line) || ERROR_EVIDENCE.test(line) });
+  const ranked = [...distinct.values()].sort((a, b) => b.score - a.score || b.index - a.index);
+  // The latest diagnostic gets first claim on the budget. Earlier duplicates
+  // are already preserved in the transcript and do not consume repeated space.
+  const newestEvidence = ranked.reduce((latest, item) => item.evidence && (!latest || item.index > latest.index) ? item : latest, null);
+  const required = ranked.filter(item => item.evidence && item !== newestEvidence);
+  const ordered = [...(newestEvidence ? [newestEvidence] : []), ...required, ...ranked.filter(item => !item.evidence)];
+  const marker = estimateTokens(CONTEXT_MARKER) <= budget ? CONTEXT_MARKER : budget > 0 ? '…' : '';
+  const selected = [];
+  let used = estimateTokens(marker), preservedEvidence = 0, preservationOverflow = false;
+  for (const item of ordered) {
+    const available = budget - used - 1;
+    if (available <= 0) {
+      preservationOverflow ||= item.evidence;
+      continue;
+    }
     const candidate = compactLine(item.line, available);
-    const next = used + estimateTokens(candidate) + 1;
-    if (next > budget) return false;
-    selected.set(item.index, candidate); used = next;
-    return true;
-  };
-  for (const item of required) {
-    if (!add(item)) preservationOverflow = true;
+    used += estimateTokens(candidate) + 1;
+    selected.push({ ...item, line: candidate });
+    if (item.evidence) preservedEvidence++;
   }
-  for (const item of ranked) {
-    if (selected.has(item.index) || required.includes(item)) continue;
-    add(item);
-  }
-  const output = [...selected.entries()].sort((a, b) => a[0] - b[0]).map(([, line]) => line).join('\n');
-  return { text: [output, CONTEXT_MARKER].filter(Boolean).join('\n'), compressed: true, preservationOverflow,
-    preservedEvidence: [...selected.keys()].filter(index => required.some(item => item.index === index)).length };
+  return { text: [...selected.sort((a, b) => a.index - b.index).map(item => item.line), marker].filter(Boolean).join('\n'),
+    compressed: true, preservationOverflow, preservedEvidence };
 }
 
 function toolCallIds(message) {
@@ -222,6 +234,7 @@ function copyMessage(message, budget, immutable = false) {
   }
   const text = message.content.filter(part => part?.type === 'text').map(part => part.text || '').join('\n');
   const result = compressText(text, budget);
+  if (!result.compressed) return { message: copy, compressed: false, preservedEvidence: 0 };
   let inserted = false;
   copy.content = message.content.map(part => {
     if (!part || part.type !== 'text') return part;
@@ -237,45 +250,57 @@ function compressContext(messages, options = {}) {
   const toolTokens = estimateTokens(options.tools || []);
   const reserveOutput = Number.isSafeInteger(Number(options.reserveOutputTokens)) && Number(options.reserveOutputTokens) > 0
     ? Math.floor(Number(options.reserveOutputTokens)) : 0;
-  const available = Number.isFinite(configuredCapacity) ? Math.max(1, configuredCapacity - toolTokens - reserveOutput) : Number.POSITIVE_INFINITY;
-  const totalTokens = input.reduce((sum, item) => sum + contentTokens(item), 0) + toolTokens + reserveOutput;
-  const preserved = new Set((options.preserveMessageIndices || []).filter(Number.isInteger));
-  for (let index = 0; index < input.length; index += 1) if (input[index]?.role === 'system') preserved.add(index);
-  const currentUser = input.map((item, index) => item?.role === 'user' ? index : -1).filter(index => index >= 0).at(-1);
+  const available = Math.max(0, configuredCapacity - toolTokens - reserveOutput);
+  const sizes = input.map(contentTokens);
+  const totalTokens = sizes.reduce((sum, tokens) => sum + tokens, 0) + toolTokens + reserveOutput;
   if (!Number.isFinite(available) || totalTokens <= configuredCapacity) {
     return { messages: input, compressed: false, estimatedTokens: totalTokens, finalTokens: totalTokens,
       capacityTokens: configuredCapacity, compressedUnits: 0, preservedEvidence: input.filter(hasEvidence).length, overBudget: false };
   }
 
-  const groups = groupMessages(input).map(indexes => ({ indexes, tokens: indexes.reduce((sum, index) => sum + contentTokens(input[index]), 0), priority: unitPriority(input, indexes, preserved, currentUser), immutable: indexes.some(index => preserved.has(index)) }));
-  const fixedTokens = groups.filter(group => group.immutable).reduce((sum, group) => sum + group.tokens, 0);
-  const remaining = Math.max(0, available - fixedTokens);
-  const optional = groups.filter(group => !group.immutable);
-  const weighted = optional.reduce((sum, group) => sum + Math.max(1, group.priority) * Math.max(1, Math.sqrt(group.tokens)), 0);
-  const budgets = new Map(groups.filter(group => group.immutable).map(group => [group, group.tokens]));
-  for (const group of optional) {
-    const share = weighted ? Math.floor(remaining * (Math.max(1, group.priority) * Math.max(1, Math.sqrt(group.tokens))) / weighted) : 0;
-    budgets.set(group, Math.min(group.tokens, share));
+  const preserved = new Set((options.preserveMessageIndices || []).filter(Number.isInteger));
+  for (const [index, message] of input.entries()) {
+    if (['system', 'developer'].includes(message.role)) preserved.add(index);
+  }
+  const currentUser = input.findLastIndex(item => item.role === 'user');
+  const groups = groupMessages(input);
+  const optional = groups.flatMap(indexes => {
+    if (indexes.some(index => preserved.has(index))) return [];
+    const priority = unitPriority(input, indexes, preserved, currentUser);
+    return indexes.map(index => {
+      const message = input[index];
+      const structuralContent = Array.isArray(message.content)
+        ? message.content.filter(part => part?.type !== 'text') : '';
+      const minimum = contentTokens({ ...message, content: structuralContent });
+      const tokens = sizes[index] - minimum;
+      return { index, tokens, priority, weight: priority * Math.sqrt(tokens), budget: 0 };
+    }).filter(item => item.tokens > 0);
+  }).sort((a, b) => b.priority - a.priority || b.index - a.index);
+  const fixedTokens = sizes.reduce((sum, count) => sum + count, 0)
+    - optional.reduce((sum, item) => sum + item.tokens, 0);
+  let remaining = Math.max(0, available - fixedTokens);
+  const weighted = optional.reduce((sum, item) => sum + item.weight, 0);
+  for (const item of optional) item.budget = Math.min(item.tokens, Math.floor(remaining * item.weight / weighted));
+  remaining -= optional.reduce((sum, item) => sum + item.budget, 0);
+  for (const item of optional) {
+    const extra = Math.min(remaining, item.tokens - item.budget);
+    item.budget += extra;
+    remaining -= extra;
   }
 
-  const output = input.slice(); let compressedUnits = 0; let preservedEvidence = 0; let preservationOverflow = false;
-  for (const group of groups) {
-    const groupBudget = budgets.get(group) || 0;
-    const weights = group.indexes.map(index => Math.max(1, contentTokens(input[index])));
-    const totalWeight = weights.reduce((sum, value) => sum + value, 0);
-    for (const [position, index] of group.indexes.entries()) {
-      const messageBudget = group.immutable ? group.tokens : Math.max(1, Math.floor(groupBudget * weights[position] / totalWeight));
-      const result = copyMessage(input[index], messageBudget, group.immutable);
-      output[index] = result.message;
-      preservedEvidence += result.preservedEvidence;
-      preservationOverflow ||= result.preservationOverflow === true;
-      if (result.compressed) compressedUnits += 1;
-    }
+  const output = input.slice();
+  let compressedUnits = 0, preservedEvidence = 0, preservationOverflow = false;
+  for (const { index, budget } of optional) {
+    const result = copyMessage(input[index], budget);
+    output[index] = result.message;
+    preservedEvidence += result.preservedEvidence;
+    preservationOverflow ||= result.preservationOverflow === true;
+    if (result.compressed) compressedUnits++;
   }
   const finalTokens = output.reduce((sum, item) => sum + contentTokens(item), 0) + toolTokens + reserveOutput;
   return { messages: output, compressed: compressedUnits > 0, estimatedTokens: totalTokens, finalTokens,
     capacityTokens: configuredCapacity, compressedUnits, preservedEvidence, preservationOverflow,
-    overBudget: finalTokens > configuredCapacity || preservationOverflow };
+    overBudget: finalTokens > configuredCapacity };
 }
 
-module.exports = { CONTEXT_MARKER, estimateTokens, compressText, compressContext, normalizeCapacity, groupMessages };
+module.exports = { CONTEXT_MARKER, estimateTokens, compressText, compressContext, normalizeCapacity, groupMessages, messagePayloadTokens };

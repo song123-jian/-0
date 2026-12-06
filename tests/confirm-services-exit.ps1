@@ -30,7 +30,7 @@ while ([DateTime]::UtcNow -lt $until) {
     [ScodexQuitWindows]::EnumChildWindows($window, { param($handle, $state) $children.Add($handle); return $true }, [IntPtr]::Zero) | Out-Null
     $controls = @($children | ForEach-Object { @{ title = [ScodexQuitWindows]::Text($_); class = [ScodexQuitWindows]::Class($_); handle = $_ } })
     $observed += @{ title = $title; class = $class; controls = @($controls | Select-Object title,class) }
-    $isQuit = $title -eq '退出 Scodex 工作台' -or ($controls.title -contains '开发服务仍在运行，退出会停止服务及其子进程。')
+    $isQuit = $title -in @('退出 Scodex', '退出 Scodex 工作台') -or ($controls.title -contains '开发服务仍在运行，退出会停止服务及其子进程。')
     $button = $controls | Where-Object { $_.class -eq 'Button' -and $_.title -match '^&?退出(?:\(&.\))?$' } | Select-Object -First 1
     if ($isQuit -and $button) { [void][ScodexQuitWindows]::SendMessage($button.handle, 0x00F5, [IntPtr]::Zero, [IntPtr]::Zero); [Console]::Out.Write('confirmed'); exit 0 }
   }

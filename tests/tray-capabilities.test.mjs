@@ -51,6 +51,23 @@ test('direct project Skills retain the stored 1.0.4 disabled identifier', async 
   } finally { await rm(root, { recursive: true, force: true }); }
 });
 
+test('standalone discovery excludes ancestor integrations and keeps explicit and project sources', async (t) => {
+  const root = await mkdtemp(path.join(os.tmpdir(), 'scodex-standalone-capabilities-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const workspace = path.join(root, 'project');
+  const ancestor = path.join(root, '.codex');
+  const personal = path.join(root, 'selected-integrations');
+  const project = path.join(workspace, '.codex');
+  for (const parent of [ancestor, personal, project]) await mkdir(path.join(parent, 'skills'), { recursive: true });
+  const options = { workspaceRoot: workspace, nativeHome: personal, agentsHome: path.join(root, 'missing-agents'), searchProjectAncestors: false };
+  const result = await discoverLocalCapabilities(options);
+  assert.deepEqual(result.skillRoots.map(item => [item.scope, item.sourceRoot]), [['personal', personal], ['workspace', project]]);
+  const nested = path.join(workspace, 'folder');
+  await mkdir(nested);
+  assert.deepEqual((await discoverLocalCapabilities({ ...options, workspaceRoot: nested })).sources.map(item => item.path), [personal]);
+  assert.ok((await discoverLocalCapabilities({ ...options, workspaceRoot: nested, searchProjectAncestors: true })).sources.some(item => item.path === project));
+});
+
 test('tray restores minimized windows, routes menu actions and disables without stranding a hidden window', () => {
   const created = []; const calls = []; const preferences = { trayEnabled: true, closeToTray: true };
   const window = { isDestroyed: () => false, isMinimized: () => true, isVisible: () => false, restore: () => calls.push('restore'), setSkipTaskbar: (v) => calls.push(['taskbar',v]), show: () => calls.push('show'), focus: () => calls.push('focus') };

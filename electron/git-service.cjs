@@ -4,10 +4,12 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { fileURLToPath } = require('node:url');
 const execute = promisify(execFile);
 const digest = value => crypto.createHash('sha256').update(value).digest('hex');
 const pathKey = value => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
 const conflicts = new Set(['DD', 'AU', 'UD', 'UA', 'DU', 'AA', 'UU']);
+const commitId = /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/;
 function relativeFile(value) {
   if (typeof value !== 'string' || !value || value.includes('\0') || path.isAbsolute(value) || value.split(/[\\/]/).some(p => p === '..' || p === '.git')) throw Error('Git 文件路径无效。');
   return value;
@@ -26,17 +28,27 @@ function parseStatus(raw) {
   }
   return files;
 }
-function createGitService({ hooksDirectory, guard = async () => {}, authorize = async () => {}, confirm }) {
+function protectedPushEnvironment(remote, url) {
+  // Replace configured push URLs only for this child. An exact, one-use rewrite
+  // pins the reviewed endpoint without placing a credential-bearing URL in argv.
+  const marker = 'scodex-protected-' + crypto.randomUUID();
+  const pushUrl = `remote.${remote}.pushurl`;
+  const settings = [[pushUrl, ''], [pushUrl, marker], [`url.${url}.insteadOf`, marker], [`remote.${remote}.mirror`, 'false']];
+  const overrides = { GIT_CONFIG_COUNT: String(settings.length) };
+  settings.forEach(([key, value], i) => { overrides[`GIT_CONFIG_KEY_${i}`] = key; overrides[`GIT_CONFIG_VALUE_${i}`] = value; });
+  return overrides;
+}
+function createGitService({ hooksDirectory, gitExecutable = () => 'git', guard = async () => {}, authorize = async () => {}, confirm, forcePushEnabled = () => false }) {
   let busy = false;
   const env = { ...process.env, GIT_TERMINAL_PROMPT: '0', LC_ALL: 'C' };
   for (const key of Object.keys(env)) if (/^GIT_(DIR|WORK_TREE|INDEX_FILE|OBJECT_DIRECTORY|ALTERNATE_OBJECT_DIRECTORIES|CONFIG.*|NAMESPACE|CEILING_DIRECTORIES)$/i.test(key)) delete env[key];
-  async function git(root, args, optional = false, timeout = 30_000) {
+  async function git(root, args, optional = false, timeout = 30_000, overrides = {}) {
     try {
-      return (await execute('git', ['--literal-pathspecs', '-c', 'core.quotepath=false', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=' + hooksDirectory, '-c', 'submodule.recurse=false', '-C', root, ...args], { env: { ...env, GIT_OPTIONAL_LOCKS: '0' }, windowsHide: true, encoding: 'utf8', timeout, maxBuffer: 4 * 1024 * 1024 })).stdout;
+      return (await execute(await gitExecutable(), ['--literal-pathspecs', '-c', 'core.quotepath=false', '-c', 'core.fsmonitor=false', '-c', 'core.hooksPath=' + hooksDirectory, '-c', 'submodule.recurse=false', '-C', root, ...args], { env: { ...env, ...overrides, GIT_OPTIONAL_LOCKS: '0' }, windowsHide: true, encoding: 'utf8', timeout, maxBuffer: 4 * 1024 * 1024 })).stdout;
     } catch (error) {
       if (optional && (error.code === 1 || error.code === 128)) return null;
       if (error.code === 'ENOENT') throw Error('未找到 Git，请先安装 Git。');
-      throw Error(('Git 操作失败：' + (error.stderr || error.message)).slice(0, 1600));
+      throw Error(('Git 操作失败：' + (error.stderr || error.message)).slice(0, 1600), { cause: error });
     }
   }
   async function metadata(root) {
@@ -67,12 +79,14 @@ function createGitService({ hooksDirectory, guard = async () => {}, authorize = 
       const merge = (await git(meta.root, ['config', '--get', `branch.${branch}.merge`], true))?.trim();
       if (remote && remotes.includes(remote) && merge?.startsWith('refs/heads/')) {
         const ref = (await git(meta.root, ['rev-parse', '--verify', '--symbolic-full-name', '@{upstream}'], true))?.trim() || '';
-        const counts = ref ? (await git(meta.root, ['rev-list', '--left-right', '--count', `HEAD...${ref}`], true))?.trim() : '';
+        const trackingCommit = ref ? (await git(meta.root, ['rev-parse', '--verify', `${ref}^{commit}`], true))?.trim() || '' : '';
+        const counts = trackingCommit && head ? (await git(meta.root, ['rev-list', '--left-right', '--count', `${head}...${trackingCommit}`], true))?.trim() : '';
         const [ahead, behind] = counts ? counts.split(/\s+/).map(Number) : [];
         upstream = {
           remote,
           branch: merge.slice('refs/heads/'.length),
           ref: merge,
+          trackingCommit,
           name: ref ? ref.replace(/^refs\/remotes\//, '') : `${remote}/${merge.slice('refs/heads/'.length)}`,
           ahead: Number.isInteger(ahead) ? ahead : null,
           behind: Number.isInteger(behind) ? behind : null,
@@ -214,15 +228,41 @@ function createGitService({ hooksDirectory, guard = async () => {}, authorize = 
       return { state: await snapshot(root), action: input.type };
     } finally { busy = false; }
   }
+  async function forcePushTarget(state) {
+    const { upstream, head, branch, root } = state;
+    if (!forcePushEnabled()) throw Error('请先在 Git 设置中开启「始终强制推送」。');
+    if (!branch || !commitId.test(head) || !commitId.test(upstream?.trackingCommit || '')) throw Error('强制推送需要已获取的上游分支，请先获取远端更新。');
+    const refs = (await git(root, ['config', '--get-all', `branch.${branch}.merge`], true))?.trim();
+    if (refs !== upstream.ref || await git(root, ['check-ref-format', upstream.ref], true) === null) throw Error('强制推送需要唯一、有效的上游分支。');
+    const fetchUrl = (await git(root, ['remote', 'get-url', '--all', '--', upstream.remote], true))?.replace(/\r?\n$/, '');
+    const pushUrl = (await git(root, ['remote', 'get-url', '--push', '--all', '--', upstream.remote], true))?.replace(/\r?\n$/, '');
+    if (!fetchUrl || fetchUrl !== pushUrl || /[\r\n\0]/.test(fetchUrl)) throw Error('强制推送要求唯一且与获取地址相同的推送地址。');
+    let destination;
+    try {
+      if (fetchUrl.startsWith('file://')) destination = { path: await fs.realpath(fileURLToPath(fetchUrl)) };
+      else if (/^[a-z][a-z0-9+.-]*:\/\//i.test(fetchUrl)) {
+        const url = new URL(fetchUrl);
+        if (!['https:', 'http:', 'ssh:', 'git:'].includes(url.protocol) || !url.hostname || fetchUrl.includes('\\')) throw Error();
+        destination = { hostname: url.hostname.replace(/^\[|\]$/g, '') };
+      } else if (!path.isAbsolute(fetchUrl) && /^(?:\[[a-f\d:]+\]|[^/\\]*):/i.test(fetchUrl)) {
+        const host = /^(?:[^@/:\s]+@)?(\[[a-f\d:]+\]|[^/:\s\\]+):[^:]/i.exec(fetchUrl)?.[1];
+        if (!host || process.platform === 'win32' && /^[a-z]:/i.test(fetchUrl)) throw Error();
+        destination = { hostname: host.replace(/^\[|\]$/g, '') };
+      } else destination = { path: await fs.realpath(path.resolve(root, fetchUrl)) };
+    } catch { throw Error('无法核验强制推送的目标地址。'); }
+    return { url: fetchUrl, destination };
+  }
   async function remote(root, input) {
     if (busy) throw Error('Git 操作正在进行，请稍候。');
-    if (!['fetch', 'pull', 'push'].includes(input?.type)) throw Error('Git 远端操作无效。');
+    if (!['fetch', 'pull', 'push', 'force-push'].includes(input?.type)) throw Error('Git 远端操作无效。');
     if (input.type === 'push' && input.confirmed !== true) throw Error('普通推送需要主进程确认。');
+    const forcing = input.type === 'force-push';
     busy = true;
     try {
       let state = await matching(root, input.token);
       await guard(state.root, true);
-      const meta = await metadata(state.root); await authorize(meta); await guard(state.root, true);
+      const reviewed = forcing ? await forcePushTarget(state) : null;
+      const meta = await metadata(state.root); await authorize(meta, reviewed?.destination); await guard(state.root, true);
       state = await matching(root, input.token);
       let args, pushRemote = '';
       if (input.type === 'fetch') {
@@ -236,6 +276,20 @@ function createGitService({ hooksDirectory, guard = async () => {}, authorize = 
         if (state.upstream.ahead > 0 && state.upstream.behind > 0) throw Error('本地与远端提交已分叉；快进 Pull 不会改写或丢弃提交。');
         if (state.upstream.behind === 0) throw Error('远端没有可快进的提交。');
         args = ['pull', '--ff-only', '--no-rebase'];
+      } else if (forcing) {
+        const { branch, head, upstream } = state;
+        const assertTarget = async () => {
+          const current = await forcePushTarget(state);
+          if (current.url !== reviewed.url || JSON.stringify(current.destination) !== JSON.stringify(reviewed.destination)) throw Error('确认期间推送目标已变化，请刷新后重新确认。');
+        };
+        await assertTarget();
+        const cancelled = await confirmMutation(state, input, {
+          type: 'force-push', root: state.root, branch, head, remote: upstream.remote, ref: upstream.ref,
+          expected: upstream.trackingCommit, destination: reviewed.destination.hostname || reviewed.destination.path,
+        }, assertTarget);
+        if (cancelled) return cancelled;
+        args = ['push', '--porcelain', '--no-follow-tags', '--no-mirror', '--recurse-submodules=no',
+          `--force-with-lease=${upstream.ref}:${upstream.trackingCommit}`, '--', upstream.remote, `${head}:${upstream.ref}`];
       } else {
         if (!state.head || !state.branch) throw Error('请先在有提交的分支上操作推送。');
         const name = state.upstream?.remote || (typeof input.remote === 'string' ? input.remote : '');
@@ -245,9 +299,11 @@ function createGitService({ hooksDirectory, guard = async () => {}, authorize = 
         else args = ['push', '--set-upstream', '--', name, 'HEAD'];
       }
       try {
-        await git(state.root, args, false, 120_000);
+        const overrides = forcing ? protectedPushEnvironment(state.upstream.remote, reviewed.destination.path || reviewed.url) : undefined;
+        await git(state.root, args, false, 120_000, overrides);
       } catch (error) {
         if (error.message === '未找到 Git，请先安装 Git。') throw error;
+        if (forcing && /\[rejected\] \(stale info\)/.test(error.cause?.stdout || '')) throw Error('远端提交已变化，未覆盖远端分支。请获取远端更新后重新核对。');
         throw Error('远端 Git 操作失败。请检查网络、认证和远端状态；为避免泄露凭据，详细输出已隐藏。');
       }
       let warning = '';
@@ -275,4 +331,4 @@ function createGitService({ hooksDirectory, guard = async () => {}, authorize = 
   }
   return { snapshot, diff, mutate, remote, withRepository, isBusy: () => busy };
 }
-module.exports = { createGitService, parseStatus, resetTarget };
+module.exports = { createGitService, parseStatus, resetTarget, protectedPushEnvironment };

@@ -35,13 +35,13 @@ function configurationSummary(text) {
   return { plugins, servers: [...servers.values()] };
 }
 
-async function discoverLocalCapabilities({ scodexRoot, workspaceRoot, nativeHome = process.env.SCODEX_REFERENCE_HOME || path.join(os.homedir(), '.codex'), agentsHome = process.env.SCODEX_REFERENCE_AGENTS_HOME || path.join(os.homedir(), '.agents') }) {
+async function discoverLocalCapabilities({ scodexRoot, workspaceRoot, nativeHome = process.env.SCODEX_REFERENCE_HOME || path.join(os.homedir(), '.codex'), agentsHome = process.env.SCODEX_REFERENCE_AGENTS_HOME || path.join(os.homedir(), '.agents'), searchProjectAncestors = true }) {
   const candidates = [{ path: scodexRoot, label: 'Scodex', scope: 'scodex' }, { path: nativeHome, label: '本机 .codex', scope: 'personal' }];
   let ancestor = path.resolve(workspaceRoot);
   for (let i = 0; i < 12; i += 1) {
     const candidate = path.join(ancestor, '.codex');
     if (await directory(candidate)) { candidates.push({ path: candidate, label: '项目 .codex', scope: 'workspace' }); break; }
-    const parent = path.dirname(ancestor); if (parent === ancestor) break; ancestor = parent;
+    const parent = path.dirname(ancestor); if (!searchProjectAncestors || parent === ancestor) break; ancestor = parent;
   }
   const sources = []; const plugins = []; const servers = []; const skillRoots = []; const seen = new Set(); const pluginSeen = new Set();
   for (const candidate of candidates) {
@@ -73,7 +73,7 @@ async function discoverLocalCapabilities({ scodexRoot, workspaceRoot, nativeHome
           const pluginKey = source.id + ':' + provider.name + '/' + item.name;
           if (pluginSeen.has(pluginKey)) continue; pluginSeen.add(pluginKey);
           const declared = summary.plugins.get(item.name + '@' + provider.name);
-          plugins.push({ id: pluginKey, name: cleanName(item.name), provider: cleanName(provider.name), source: source.label, path: pluginPath, sourceId: source.id, configPath: source.configPath, version, codexEnabled: declared?.enabled ?? null, status: 'installed', connected: false });
+          plugins.push({ id: pluginKey, name: cleanName(item.name), provider: cleanName(provider.name), source: source.label, path: pluginPath, sourceId: source.id, configPath: source.configPath, version, codexEnabled: declared?.enabled ?? null, status: 'installed', connected: false, mcpConfigPath: await fs.stat(path.join(pluginPath, '.mcp.json')).then(s => s.isFile() ? path.join(pluginPath, '.mcp.json') : '').catch(() => ''), hostConnector: await fs.stat(path.join(pluginPath, '.app.json')).then(s => s.isFile()).catch(() => false) });
           skillRoots.push({ path: pluginPath, sourceRoot: real, label: source.label, scope: 'plugin', prefix });
         }
       }

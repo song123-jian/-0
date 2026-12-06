@@ -15,12 +15,15 @@ const home = path.join(fixture, 'home');
 let workspace = path.join(fixture, 'workspace');
 const foldOnly = process.env.SCODEX_RETRY_SCOPE === 'fold';
 const visualOnly = process.env.SCODEX_RETRY_SCOPE === 'visual';
+const only = new Set((process.env.SCODEX_RETRY_ONLY || '').split(',').filter(Boolean));
 const reuseFile = path.join(root, 'release/delivery-' + version + (visualOnly ? '/candidate-ui-r5/' : '/candidate-ui-r4/') + 'retry-completion-ui.json');
 const reusedChecks = foldOnly || visualOnly ? require(reuseFile).checks : [];
 const json = JSON.stringify, sockets = new Set(), timers = new Set();
 const report = { status: 'running', version, executable, fixture, checks: [], requests: [], limitations: ['Actual packaged Electron, renderer, IPC, Windows encryption and workspace files. Model responses/failures are loopback fixtures; no public provider reliability claim.'] };
 let child, page, server, port, foldedId;
-const finalAnswer = '方案交付：已完成本次文件修改。\n\n验证结果：完成标记已保存。\n\n实施总结：处理过程已收起，文件更改保留在下方。';
+const completionPrompt = 'FOLD-WORK 请创建文件 completed.txt，写入完成标记。';
+const replayPrompt = 'TOOL-NO-REPLAY 请创建文件 once.txt，写入一次。';
+const finalAnswer = '方案交付：已完成本次文件修改。\n\n验证结果：完成标记已保存。\n\n实施总结：处理记录和文件更改均已保留。';
 const selector = id => '[data-message-id=' + json(id) + ']';
 const state = () => page.evaluate('window.scodex.getAppState()');
 async function chat() { return (await state()).library.conversations.find(item => item.id === 'retry-fold-chat'); }
@@ -54,6 +57,7 @@ async function finished(count, expectError = false) {
 }
 const countRequests = prompt => report.requests.filter(item => item.prompt === prompt).length;
 async function check(name, fn) {
+  if (only.size && !only.has(name)) return;
   const prior = reusedChecks.find(item => item.name === name && item.status === 'passed');
   if (prior) { report.checks.push({ ...prior, reusedFrom: reuseFile }); return; }
   const evidence = await fn(); report.checks.push({ name, status: 'passed', evidence });
@@ -128,12 +132,14 @@ async function setup() {
     if (prompt === 'AUTH-NO-RETRY') { response.writeHead(502); response.end(json({ error: { message: 'Upstream authentication failed' } })); return; }
     if (prompt === 'PARTIAL-NO-RETRY') { response.writeHead(200, { 'content-type': 'text/event-stream' }); response.end(frame({ delta: { content: '部分答复' } })); return; }
     if (prompt === 'CANCEL-BACKOFF') { response.writeHead(503); response.end('{}'); return; }
-    if (prompt === 'FOLD-WORK') {
+    if (prompt === completionPrompt) {
+      assert.ok(body.tools.some(item => item.function.name === 'write_file'));
       if (!results.length) return tool(response, 'read_file', { path: 'missing-fixture.txt' }, '先检查现有文件。');
       if (results.length === 1) return tool(response, 'write_file', { path: 'completed.txt', expected_hash: 'new', content: '完成\n' }, '已确认原文件不存在，开始创建完成标记。');
+      assert.equal(JSON.parse(results[1].content).ok, true);
       return reply(response, finalAnswer);
     }
-    if (prompt === 'TOOL-NO-REPLAY') {
+    if (prompt === replayPrompt) {
       if (!results.length) return tool(response, 'write_file', { path: 'once.txt', expected_hash: 'new', content: 'once\n' });
       response.writeHead(503); response.end('{}'); return;
     }
@@ -161,19 +167,21 @@ async function main() {
     await wait(() => page.evaluate('Boolean(document.querySelector("[aria-label=输入工作内容]"))'), 'Return to chat');
     return { field, saved: 6 };
   });
-  await check('old-history-folds-success-keeps-errors-and-cancellation-readable', async () => {
-    const value = await page.evaluate('(()=>{const get=id=>document.querySelector("[data-message-id="+id+"] .message-execution");return {completedOpen:get("old-answer").open,failedOpen:get("failed-answer").open,cancelledOpen:get("cancel-answer").open,summary:get("old-answer").querySelector("summary").innerText}})()');
-    assert.equal(value.completedOpen, false); assert.equal(value.failedOpen, true); assert.equal(value.cancelledOpen, true);
-    assert.match(value.summary, /已处理\s+1分钟 9秒/); return value;
+  await check('old-history-keeps-records-errors-and-cancellation-readable', async () => {
+    const value = await page.evaluate(`['old-answer','failed-answer','cancel-answer'].map(id=>{const e=document.querySelector('[data-message-id='+id+']'),row=e.querySelector('.assistant-transcript > .agent-operation');return {rowVisible:row.querySelector('summary').checkVisibility(),open:row.open,state:e.querySelector('.message-progress').dataset.state,text:e.innerText}})`);
+    assert.ok(value.every(item => item.rowVisible && !item.open));
+    assert.deepEqual(value.map(item => item.state), ['complete', 'failed', 'cancelled']);
+    assert.match(value[0].text, /用时\s+1分钟 9秒/);
+    assert.match(value[1].text, /历史错误/); assert.match(value[2].text, /已停止/);
+    return value;
   });
-  await check('sixth-retry-succeeds-and-direct-answer-has-toggle', async () => {
+  await check('sixth-retry-succeeds-and-direct-answer-is-visible', async () => {
     const message = await finished(await begin('SIX-SUCCESS')); assert.equal(countRequests('SIX-SUCCESS'), 7);
     assert.equal(message.content, '直接答复完成。');
     const css = selector(message.id);
-    await wait(() => page.evaluate('document.querySelector(' + json(css + ' .message-execution') + ').open===false'), 'Direct answer folded');
-    await click(css + ' .message-execution-summary');
-    assert.equal(await page.evaluate('document.querySelector(' + json(css + ' .message-execution-empty') + ').checkVisibility()'), true);
-    await click(css + ' .message-execution-summary'); return { requests: 7, retries: 6, directAnswerVisible: true, toggle: true };
+    const text = await page.evaluate(`document.querySelector(${json(css + ' .assistant-transcript > .assistant-message-content')})?.innerText`);
+    assert.equal(text, message.content);
+    return { requests: 7, retries: 6, directAnswerVisible: true };
   });
   await check('seventh-failure-stops-without-request-eight', async () => {
     const message = await finished(await begin('SIX-EXHAUST'), true);
@@ -194,58 +202,62 @@ async function main() {
     assert.equal(message.cancelled, true); assert.equal(countRequests('CANCEL-BACKOFF'), 1); return { cancelled: true, requests: 1 };
   });
   await check('completed-tool-is-not-replayed-after-later-service-error', async () => {
-    const message = await finished(await begin('TOOL-NO-REPLAY'), true);
-    assert.match(message.error, /HTTP 503/); assert.equal(countRequests('TOOL-NO-REPLAY'), 2);
+    const message = await finished(await begin(replayPrompt), true);
+    assert.match(message.error, /HTTP 503/); assert.equal(countRequests(replayPrompt), 2);
     assert.equal(message.operations.filter(item => item.name === 'write_file').length, 1);
     assert.equal(await fs.readFile(path.join(workspace, 'once.txt'), 'utf8'), 'once\n'); return { requests: 2, writes: 1 };
   });
-  await check('completion-folds-commentary-and-failed-tool-final-answer-and-file-card-stay-visible', async () => {
-    const count = await begin('FOLD-WORK');
+  await check('completion-keeps-commentary-failures-answer-and-file-card-visible', async () => {
+    const count = await begin(completionPrompt);
     const message = await finished(count); foldedId = message.id;
     assert.ok(message.operations.some(item => item.status === 'failed'));
     assert.equal(await fs.readFile(path.join(workspace, 'completed.txt'), 'utf8'), '完成\n');
     const css = selector(foldedId);
-    await wait(() => page.evaluate('document.querySelector(' + json(css + ' .message-execution') + ').open===false'), 'Auto collapse at completion');
     await wait(() => page.evaluate('document.querySelector(' + json(css + ' .task-file-changes') + ')?.innerText.includes("completed.txt")'), 'Actual file card visible');
-    const visible = await page.evaluate('(()=>{const e=document.querySelector(' + json(css) + ');return {answer:e.querySelector(".assistant-message-main > .assistant-message-content").innerText,activityVisible:e.querySelector(".message-execution-body").checkVisibility(),cardVisible:e.querySelector(".task-file-changes").checkVisibility(),summary:e.querySelector(".message-execution-summary").innerText}})()');
-    assert.equal(visible.answer, finalAnswer); assert.equal(visible.activityVisible, false); assert.equal(visible.cardVisible, true);
-    await click(css + ' .message-execution-summary');
-    assert.equal(await page.evaluate('document.querySelector(' + json(css + ' .message-execution-body') + ').innerText.includes("先检查现有文件")'), true);
-    await click(css + ' .agent-operation.failed > summary');
-    assert.equal(await page.evaluate('document.querySelector(' + json(css + ' .message-execution') + ').open'), true);
-    await click(css + ' .message-execution-summary');
+    const visible = await page.evaluate(`(()=>{const e=document.querySelector(${json(css)}),text=[...e.querySelectorAll('.assistant-transcript > .assistant-message-content')];const row=e.querySelector('.agent-operation.failed');return {answer:text.at(-1).innerText,commentary:text[0].innerText,summaryVisible:row.querySelector('summary').checkVisibility(),cardVisible:e.querySelector('.task-file-changes').checkVisibility(),detailOpen:row.open}})()`);
+    assert.equal(visible.answer, finalAnswer); assert.match(visible.commentary, /先检查现有文件/);
+    assert.equal(visible.summaryVisible, true); assert.equal(visible.cardVisible, true); assert.equal(visible.detailOpen, false);
+    const row = css + ' .agent-operation.failed';
+    await click(row + ' > summary');
+    assert.equal(await page.evaluate(`document.querySelector(${json(row)}).open`), true);
+    await click(row + ' > summary');
     return { ...visible, finalContentOffset: message.finalContentOffset, failedToolRetained: true, realFileCreated: true };
   });
-  await check('detached-window-and-keyboard-use-same-disclosure', async () => {
+  await check('detached-window-and-keyboard-open-the-same-tool-row', async () => {
     await page.evaluate('window.scodex.openWorkspaceWindow("chat","retry-fold-chat")');
     const target = await wait(async () => (await targets()).find(item => item.type === 'page' && item.url.includes('workspaceWindow=')), 'Detached chat');
-    const detached = await attach(target), css = selector(foldedId);
-    await wait(() => detached.evaluate('Boolean(document.querySelector(' + json(css + ' .message-execution') + '))'), 'Detached answer');
-    assert.equal(await detached.evaluate('document.querySelector(' + json(css + ' .message-execution') + ').open'), false);
+    const detached = await attach(target), css = selector(foldedId), row = css + ' .agent-operation.failed';
+    await wait(() => detached.evaluate(`Boolean(document.querySelector(${json(row)}))`), 'Detached tool row');
+    assert.equal(await detached.evaluate(`document.querySelector(${json(row)}).open`), false);
     await detached.command('Page.bringToFront');
-    const focus = await detached.evaluate('(()=>{const e=document.querySelector(' + json(css + ' .message-execution-summary') + ');e.focus();return {focused:document.activeElement===e,hasFocus:document.hasFocus(),tabIndex:e.tabIndex,visible:e.checkVisibility()}})()');
+    const focus = await detached.evaluate('(()=>{const e=document.querySelector(' + json(row + ' > summary') + ');e.focus();return {focused:document.activeElement===e,hasFocus:document.hasFocus(),tabIndex:e.tabIndex,visible:e.checkVisibility()}})()');
     report.keyboardFocus = focus;
     assert.equal(focus.focused, true); assert.equal(focus.visible, true);
     await detached.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Enter', code: 'Enter', text: '\r', unmodifiedText: '\r', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
     await detached.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 });
-    await wait(() => detached.evaluate('document.querySelector(' + json(css + ' .message-execution') + ').open===true'), 'Enter expands native disclosure');
+    await wait(() => detached.evaluate(`document.querySelector(${json(row)}).open===true`), 'Enter expands tool details');
     assert.equal(await detached.evaluate('document.querySelector(' + json(css + ' .task-file-changes') + ').checkVisibility()'), true);
     return { initiallyCollapsed: true, keyboardExpanded: true, finalAnswerAndCardVisible: true };
   });
   await check('reload-preserves-boundary-and-narrow-layout-and-final-desktop-visual', async () => {
+    await page.command('Page.bringToFront');
     await reload(); const message = (await chat()).messages.find(item => item.id === foldedId);
     assert.ok(message.finalContentOffset > 0);
     const css = selector(foldedId);
-    await wait(() => page.evaluate('document.querySelector(' + json(css + ' .message-execution') + ')?.open===false'), 'Persisted completion collapsed');
+    const summary = css + ' .agent-operation.failed > summary';
+    await wait(() => page.evaluate(`document.querySelector(${json(summary)})?.parentElement.open===false`), 'Persisted tool details start closed');
     await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
+    await wait(() => page.evaluate('innerWidth===390'), 'Viewport applied');
     if (await page.evaluate('Boolean(document.querySelector(".app-shell.has-browser"))')) await click('[aria-label="切换网页工作台"]');
-    const narrow = await page.evaluate('(()=>{const e=document.querySelector(' + json(css + ' .message-execution-summary') + '),r=e.getBoundingClientRect();return {left:r.left,right:r.right,width:innerWidth,scroll:document.documentElement.scrollWidth,font:parseFloat(getComputedStyle(e.querySelector(".message-progress")).fontSize)}})()');
-    assert.ok(narrow.left >= 0 && narrow.right <= narrow.width && narrow.scroll <= narrow.width);
+    await page.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+    const narrow = await page.evaluate('(()=>{const e=document.querySelector(' + json(summary) + '),r=e.getBoundingClientRect();return {left:r.left,right:r.right,width:innerWidth,scroll:document.documentElement.scrollWidth,font:parseFloat(getComputedStyle(e).fontSize)}})()');
+    report.narrowLayout = narrow;
+    assert.ok(narrow.left >= 0 && narrow.right <= narrow.width && narrow.scroll <= narrow.width, json(narrow));
     await page.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
     await page.evaluate('document.querySelector(' + json(css) + ').scrollIntoView({block:"center"})');
     const screenshot = await page.command('Page.captureScreenshot', { format: 'png' });
-    await fs.writeFile(path.join(output, 'completed-fold.png'), Buffer.from(screenshot.data, 'base64'));
-    return { historyBoundary: message.finalContentOffset, narrow, screenshot: 'completed-fold.png' };
+    await fs.writeFile(path.join(output, 'completed-timeline.png'), Buffer.from(screenshot.data, 'base64'));
+    return { historyBoundary: message.finalContentOffset, narrow, screenshot: 'completed-timeline.png' };
   });
   assert.ok(!report.serverError, report.serverError); report.status = 'passed';
 }

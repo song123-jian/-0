@@ -1,0 +1,508 @@
+{
+  "chatgpt": {
+    "label": "ChatGPT",
+    "light": {
+      "accentColor": "#339CFF",
+      "backgroundColor": "#FFFFFF",
+      "foregroundColor": "#1A1C1F",
+      "contrast": 45,
+      "diffAdded": "#00A240",
+      "diffRemoved": "#BA2623"
+    },
+    "dark": {
+      "accentColor": "#339CFF",
+      "backgroundColor": "#181818",
+      "foregroundColor": "#FFFFFF",
+      "contrast": 60,
+      "diffAdded": "#40C977",
+      "diffRemoved": "#FA423E"
+    }
+  },
+  "absolutely": {
+    "label": "Absolutely",
+    "light": {
+      "accentColor": "#CC7D5E",
+      "backgroundColor": "#F9F9F7",
+      "foregroundColor": "#2D2D2B",
+      "contrast": 45,
+      "diffAdded": "#00C853",
+      "diffRemoved": "#FF5F38"
+    },
+    "dark": {
+      "accentColor": "#CC7D5E",
+      "backgroundColor": "#2D2D2B",
+      "foregroundColor": "#F9F9F7",
+      "contrast": 60,
+      "diffAdded": "#00C853",
+      "diffRemoved": "#FF5F38"
+    }
+  },
+  "ayu": {
+    "label": "Ayu",
+    "dark": {
+      "accentColor": "#E6B450",
+      "backgroundColor": "#10141C",
+      "foregroundColor": "#BFBDB6",
+      "contrast": 60,
+      "diffAdded": "#70BF56",
+      "diffRemoved": "#F26D78"
+    }
+  },
+  "catppuccin": {
+    "label": "Catppuccin",
+    "light": {
+      "accentColor": "#8839EF",
+      "backgroundColor": "#EFF1F5",
+      "foregroundColor": "#4C4F69",
+      "contrast": 45,
+      "diffAdded": "#40A02B",
+      "diffRemoved": "#D20F39"
+    },
+    "dark": {
+      "accentColor": "#CBA6F7",
+      "backgroundColor": "#1E1E2E",
+      "foregroundColor": "#CDD6F4",
+      "contrast": 60,
+      "diffAdded": "#A6E3A1",
+      "diffRemoved": "#F38BA8"
+    }
+  },
+  "dracula": {
+    "label": "Dracula",
+    "dark": {
+      "accentColor": "#FF79C6",
+      "backgroundColor": "#282A36",
+      "foregroundColor": "#F8F8F2",
+      "contrast": 60,
+      "diffAdded": "#50FA7B",
+      "diffRemoved": "#FF5555"
+    }
+  },
+  "everforest": {
+    "label": "Everforest",
+    "light": {
+      "accentColor": "#93B259",
+      "backgroundColor": "#FDF6E3",
+      "foregroundColor": "#5C6A72",
+      "contrast": 45,
+      "diffAdded": "#8DA101",
+      "diffRemoved": "#F85552"
+    },
+    "dark": {
+      "accentColor": "#A7C080",
+      "backgroundColor": "#2D353B",
+      "foregroundColor": "#D3C6AA",
+      "contrast": 60,
+      "diffAdded": "#A7C080",
+      "diffRemoved": "#E67E80"
+    }
+  },
+  "github": {
+    "label": "GitHub",
+    "light": {
+      "accentColor": "#0969DA",
+      "backgroundColor": "#FFFFFF",
+      "foregroundColor": "#1F2328",
+      "contrast": 45,
+      "diffAdded": "#1A7F37",
+      "diffRemoved": "#CF222E"
+    },
+    "dark": {
+      "accentColor": "#1F6FEB",
+      "backgroundColor": "#0D1117",
+      "foregroundColor": "#E6EDF3",
+      "contrast": 60,
+      "diffAdded": "#3FB950",
+      "diffRemoved": "#F85149"
+    }
+  },
+  "gruvbox": {
+    "label": "Gruvbox",
+    "light": {
+      "accentColor": "#458588",
+      "backgroundColor": "#FBF1C7",
+      "foregroundColor": "#3C3836",
+      "contrast": 45,
+      "diffAdded": "#3C3836",
+      "diffRemoved": "#CC241D"
+    },
+    "dark": {
+      "accentColor": "#458588",
+      "backgroundColor": "#282828",
+      "foregroundColor": "#EBDBB2",
+      "contrast": 60,
+      "diffAdded": "#EBDBB2",
+      "diffRemoved": "#CC241D"
+    }
+  },
+  "linear": {
+    "label": "Linear",
+    "light": {
+      "accentColor": "#5E6AD2",
+      "backgroundColor": "#FCFCFD",
+      "foregroundColor": "#1B1B1B",
+      "contrast": 45,
+      "diffAdded": "#52A450",
+      "diffRemoved": "#C94446",
+      "fonts": {
+        "ui": "Inter"
+      },
+      "opaqueWindows": true
+    },
+    "dark": {
+      "accentColor": "#606ACC",
+      "backgroundColor": "#0F0F11",
+      "foregroundColor": "#E3E4E6",
+      "contrast": 60,
+      "diffAdded": "#69C967",
+      "diffRemoved": "#FF7E78",
+      "fonts": {
+        "ui": "Inter"
+      },
+      "opaqueWindows": true
+    }
+  },
+  "lobster": {
+    "label": "Lobster",
+    "dark": {
+      "accentColor": "#FF5C5C",
+      "backgroundColor": "#111827",
+      "foregroundColor": "#E4E4E7",
+      "contrast": 60,
+      "diffAdded": "#22C55E",
+      "diffRemoved": "#FF5C5C",
+      "fonts": {
+        "ui": "Satoshi"
+      }
+    }
+  },
+  "material": {
+    "label": "Material",
+    "dark": {
+      "accentColor": "#80CBC4",
+      "backgroundColor": "#212121",
+      "foregroundColor": "#EEFFFF",
+      "contrast": 60,
+      "diffAdded": "#C3E88D",
+      "diffRemoved": "#F07178"
+    }
+  },
+  "matrix": {
+    "label": "Matrix",
+    "dark": {
+      "accentColor": "#1EFF5A",
+      "backgroundColor": "#040805",
+      "foregroundColor": "#B8FFCA",
+      "contrast": 60,
+      "diffAdded": "#1EFF5A",
+      "diffRemoved": "#FA423E",
+      "fonts": {
+        "code": null,
+        "ui": "ui-monospace, \"SFMono-Regular\", \"SF Mono\", Menlo, Consolas, \"Liberation Mono\", monospace"
+      },
+      "opaqueWindows": true
+    }
+  },
+  "monokai": {
+    "label": "Monokai",
+    "dark": {
+      "accentColor": "#99947C",
+      "backgroundColor": "#272822",
+      "foregroundColor": "#F8F8F2",
+      "contrast": 60,
+      "diffAdded": "#86B42B",
+      "diffRemoved": "#C4265E"
+    }
+  },
+  "night-owl": {
+    "label": "Night Owl",
+    "dark": {
+      "accentColor": "#44596B",
+      "backgroundColor": "#011627",
+      "foregroundColor": "#D6DEEB",
+      "contrast": 60,
+      "diffAdded": "#C5E478",
+      "diffRemoved": "#EF5350"
+    }
+  },
+  "nord": {
+    "label": "Nord",
+    "dark": {
+      "accentColor": "#88C0D0",
+      "backgroundColor": "#2E3440",
+      "foregroundColor": "#D8DEE9",
+      "contrast": 60,
+      "diffAdded": "#A3BE8C",
+      "diffRemoved": "#BF616A"
+    }
+  },
+  "notion": {
+    "label": "Notion",
+    "light": {
+      "accentColor": "#3183D8",
+      "backgroundColor": "#FFFFFF",
+      "foregroundColor": "#37352F",
+      "contrast": 45,
+      "diffAdded": "#008000",
+      "diffRemoved": "#A31515",
+      "fonts": {
+        "code": null,
+        "ui": null
+      },
+      "opaqueWindows": true
+    },
+    "dark": {
+      "accentColor": "#3183D8",
+      "backgroundColor": "#191919",
+      "foregroundColor": "#D9D9D8",
+      "contrast": 60,
+      "diffAdded": "#4EC9B0",
+      "diffRemoved": "#FA423E",
+      "fonts": {
+        "code": null,
+        "ui": null
+      },
+      "opaqueWindows": true
+    }
+  },
+  "og": {
+    "label": "OG",
+    "dark": {
+      "accentColor": "#10A37F",
+      "backgroundColor": "#343541",
+      "foregroundColor": "#D1D5DB",
+      "contrast": 60,
+      "diffAdded": "#65C99A",
+      "diffRemoved": "#F28B82",
+      "fonts": {
+        "code": null,
+        "content": "Arial, sans-serif",
+        "ui": "Arial, sans-serif"
+      },
+      "opaqueWindows": true
+    }
+  },
+  "one": {
+    "label": "One",
+    "light": {
+      "accentColor": "#526FFF",
+      "backgroundColor": "#FAFAFA",
+      "foregroundColor": "#383A42",
+      "contrast": 45,
+      "diffAdded": "#3BBA54",
+      "diffRemoved": "#E45649"
+    },
+    "dark": {
+      "accentColor": "#4D78CC",
+      "backgroundColor": "#282C34",
+      "foregroundColor": "#ABB2BF",
+      "contrast": 60,
+      "diffAdded": "#8CC265",
+      "diffRemoved": "#E05561"
+    }
+  },
+  "oscurange": {
+    "label": "Oscurange",
+    "dark": {
+      "accentColor": "#F9B98C",
+      "backgroundColor": "#0B0B0F",
+      "foregroundColor": "#E6E6E6",
+      "contrast": 60,
+      "diffAdded": "#40C977",
+      "diffRemoved": "#FA423E"
+    }
+  },
+  "proof": {
+    "label": "Proof",
+    "light": {
+      "accentColor": "#3D755D",
+      "backgroundColor": "#F5F3ED",
+      "foregroundColor": "#2F312D",
+      "contrast": 45,
+      "diffAdded": "#3D755D",
+      "diffRemoved": "#BA2623",
+      "fonts": {
+        "code": null,
+        "ui": null
+      },
+      "opaqueWindows": false
+    }
+  },
+  "raycast": {
+    "label": "Raycast",
+    "light": {
+      "accentColor": "#FF6363",
+      "backgroundColor": "#FFFFFF",
+      "foregroundColor": "#030303",
+      "contrast": 45,
+      "diffAdded": "#006B4F",
+      "diffRemoved": "#B12424",
+      "fonts": {
+        "code": "\"Jetbrains Mono\"",
+        "ui": "Inter"
+      },
+      "opaqueWindows": false
+    },
+    "dark": {
+      "accentColor": "#FF6363",
+      "backgroundColor": "#101010",
+      "foregroundColor": "#FEFEFE",
+      "contrast": 60,
+      "diffAdded": "#59D499",
+      "diffRemoved": "#FF6363",
+      "fonts": {
+        "code": "\"Jetbrains Mono\"",
+        "ui": "Inter"
+      },
+      "opaqueWindows": false
+    }
+  },
+  "rose-pine": {
+    "label": "Rose Pine",
+    "light": {
+      "accentColor": "#D7827E",
+      "backgroundColor": "#FAF4ED",
+      "foregroundColor": "#575279",
+      "contrast": 45,
+      "diffAdded": "#56949F",
+      "diffRemoved": "#797593"
+    },
+    "dark": {
+      "accentColor": "#EA9A97",
+      "backgroundColor": "#232136",
+      "foregroundColor": "#E0DEF4",
+      "contrast": 60,
+      "diffAdded": "#9CCFD8",
+      "diffRemoved": "#908CAA"
+    }
+  },
+  "sentry": {
+    "label": "Sentry",
+    "dark": {
+      "accentColor": "#7055F6",
+      "backgroundColor": "#2D2935",
+      "foregroundColor": "#E6DFF9",
+      "contrast": 60,
+      "diffAdded": "#8EE6D7",
+      "diffRemoved": "#FA423E",
+      "fonts": {
+        "code": null,
+        "ui": null
+      }
+    }
+  },
+  "solarized": {
+    "label": "Solarized",
+    "light": {
+      "accentColor": "#B58900",
+      "backgroundColor": "#FDF6E3",
+      "foregroundColor": "#657B83",
+      "contrast": 45,
+      "diffAdded": "#859900",
+      "diffRemoved": "#DC322F"
+    },
+    "dark": {
+      "accentColor": "#D30102",
+      "backgroundColor": "#002B36",
+      "foregroundColor": "#839496",
+      "contrast": 60,
+      "diffAdded": "#859900",
+      "diffRemoved": "#DC322F"
+    }
+  },
+  "temple": {
+    "label": "Temple",
+    "dark": {
+      "accentColor": "#E4F222",
+      "backgroundColor": "#02120C",
+      "foregroundColor": "#C7E6DA",
+      "contrast": 60,
+      "diffAdded": "#40C977",
+      "diffRemoved": "#FA423E"
+    }
+  },
+  "tokyo-night": {
+    "label": "Tokyo Night",
+    "dark": {
+      "accentColor": "#3D59A1",
+      "backgroundColor": "#1A1B26",
+      "foregroundColor": "#A9B1D6",
+      "contrast": 60,
+      "diffAdded": "#449DAB",
+      "diffRemoved": "#914C54"
+    }
+  },
+  "vercel": {
+    "label": "Vercel",
+    "light": {
+      "accentColor": "#006AFF",
+      "backgroundColor": "#FFFFFF",
+      "foregroundColor": "#171717",
+      "contrast": 40,
+      "diffAdded": "#28A948",
+      "diffRemoved": "#EB001D",
+      "fonts": {
+        "code": "\"Geist Mono\", ui-monospace, \"SFMono-Regular\"",
+        "ui": "Geist, Inter"
+      },
+      "opaqueWindows": true
+    },
+    "dark": {
+      "accentColor": "#006EFE",
+      "backgroundColor": "#000000",
+      "foregroundColor": "#EDEDED",
+      "contrast": 50,
+      "diffAdded": "#00AD3A",
+      "diffRemoved": "#F13342",
+      "fonts": {
+        "code": "\"Geist Mono\", ui-monospace, \"SFMono-Regular\"",
+        "ui": "Geist, Inter"
+      },
+      "opaqueWindows": true
+    }
+  },
+  "vscode-plus": {
+    "label": "VS Code Plus",
+    "light": {
+      "accentColor": "#007ACC",
+      "backgroundColor": "#FFFFFF",
+      "foregroundColor": "#000000",
+      "contrast": 45,
+      "diffAdded": "#008000",
+      "diffRemoved": "#EE0000"
+    },
+    "dark": {
+      "accentColor": "#007ACC",
+      "backgroundColor": "#1E1E1E",
+      "foregroundColor": "#D4D4D4",
+      "contrast": 60,
+      "diffAdded": "#369432",
+      "diffRemoved": "#F44747"
+    }
+  },
+  "xcode": {
+    "label": "Xcode",
+    "light": {
+      "accentColor": "#0E0EFF",
+      "backgroundColor": "#FFFFFF",
+      "foregroundColor": "#000000",
+      "contrast": 45,
+      "diffAdded": "#00A240",
+      "diffRemoved": "#C41A16",
+      "fonts": {
+        "code": "\"SFMono-Regular\""
+      }
+    },
+    "dark": {
+      "accentColor": "#5482FF",
+      "backgroundColor": "#1F1F24",
+      "foregroundColor": "#FFFFFF",
+      "contrast": 60,
+      "diffAdded": "#67B7A4",
+      "diffRemoved": "#FC6A5D",
+      "fonts": {
+        "code": "\"SFMono-Medium\""
+      }
+    }
+  }
+}

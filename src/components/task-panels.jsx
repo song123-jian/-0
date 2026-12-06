@@ -1,5 +1,7 @@
 import { McpConnections } from './mcp-connections.jsx';
 import { PluginMarketplace, ManagedPluginActions } from './plugin-marketplace.jsx';
+import { PluginMcpImport } from './plugin-mcp-import.jsx';
+import { canUseSkill } from '../lib/skill-availability.js';
 import React, { useEffect, useMemo, useState } from 'react';
 import {
   AlertTriangle, BookOpen, CalendarClock, Check, ChevronDown, ChevronRight, Clock3, ExternalLink,
@@ -210,24 +212,25 @@ function AddMenu({ onInstallSkill, onOpenConfig }) {
 export function PluginCenterPanel({ section, skills, plugins, preferences, selectedSkill, activeSkill, onSelectSkill, onToggleSkill, onRefresh, onInstallSkill, onOpenConfig, onUseSkill, onUseMcpContext }) {
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('all');
-  const [scope, setScope] = useState('installed');
+  const [scope, setScope] = useState(section === 'mcp' ? 'mcp' : 'installed');
   const [manageSection, setManageSection] = useState(section === 'skills' ? 'skills' : 'plugins');
   useEffect(() => setManageSection(section === 'skills' ? 'skills' : 'plugins'), [section]);
   const disabledIds = preferences.disabledSkillIds || [];
   const localSkills = skills.filter((skill) => `${skill.name} ${skill.description} ${skill.source}`.toLowerCase().includes(search.toLowerCase()));
   const filteredSkills = localSkills.filter((skill) => category === 'all' || skillCategory(skill) === category);
   const filteredPlugins = plugins.filter((plugin) => `${plugin.name} ${plugin.provider}`.toLowerCase().includes(search.toLowerCase()));
-  const activeLocal = manageSection === 'skills' ? filteredSkills.filter((skill) => !disabledIds.includes(skill.id)) : [];
+  const availableSkills = skills.filter((skill) => canUseSkill(preferences, skill));
+  const shownSkillCount = manageSection === 'skills' ? filteredSkills.filter((skill) => canUseSkill(preferences, skill)).length : availableSkills.length;
   const currentSkill = selectedSkill && skills.find((skill) => skill.id === selectedSkill.id);
   const heading = manageSection === 'skills' ? '技能' : '插件';
   const openMcp = () => { setManageSection('plugins'); setScope('mcp'); };
   return <section className="tool-view extension-center">
     <aside className="extension-sidebar"><div className="extension-sidebar-title"><span>自定义</span><Search size={15} /></div>
       <button className={manageSection === 'plugins' ? 'active' : ''} onClick={() => { setManageSection('plugins'); setSearch(''); }}><Puzzle size={16} />插件</button>
-      <button className={manageSection === 'skills' ? 'active' : ''} onClick={() => { setManageSection('skills'); setSearch(''); }}><BookOpen size={16} />技能<span className="extension-count">{activeLocal.length || skills.filter((skill) => !disabledIds.includes(skill.id)).length}</span></button>
+      <button className={manageSection === 'skills' ? 'active' : ''} onClick={() => { setManageSection('skills'); setSearch(''); }}><BookOpen size={16} />技能<span className="extension-count">{shownSkillCount}</span></button>
       <div className="extension-sidebar-divider" />
       <h3>已安装</h3>
-      {manageSection === 'plugins' ? <p>{plugins.length ? `${plugins.length} 个本地插件包` : '未安装任何插件'}</p> : <p>{skills.length ? `${skills.filter((skill) => !disabledIds.includes(skill.id)).length} 项技能可用` : '未找到本地技能'}</p>}
+      {manageSection === 'plugins' ? <p>{plugins.length ? `${plugins.length} 个本地插件包` : '未安装任何插件'}</p> : <p>{skills.length ? `${availableSkills.length} 项技能可用` : '未找到本地技能'}</p>}
       {manageSection === 'plugins' && <><div className="extension-sidebar-divider" /><h3>插件目录</h3><p>从 Scodex 与本机 .codex 只读发现</p></>}
     </aside>
     <main className="extension-main">
@@ -236,7 +239,7 @@ export function PluginCenterPanel({ section, skills, plugins, preferences, selec
       </div>
       {manageSection === 'plugins' ? <>
         <div className="extension-segment" role="tablist" aria-label="插件范围"><button className={scope === 'installed' ? 'selected' : ''} onClick={() => setScope('installed')} role="tab" aria-selected={scope === 'installed'}>已安装</button><button className={scope === 'public' ? 'selected' : ''} onClick={() => setScope('public')} role="tab" aria-selected={scope === 'public'}>公开目录</button><button className={scope === 'mcp' ? 'selected' : ''} onClick={() => setScope('mcp')} role="tab" aria-selected={scope === 'mcp'}>MCP 连接</button></div>
-        {scope === 'mcp' ? <McpConnections onUseContext={onUseMcpContext} /> : scope === 'installed' ? <div className="extension-content"><h2>本机插件包</h2>{filteredPlugins.length ? <div className="plugin-grid">{filteredPlugins.map((plugin) => <article className="plugin-row" key={plugin.id}><div className="plugin-icon"><Puzzle size={17} /></div><div className="plugin-row-copy"><strong>{plugin.name}</strong><span>{plugin.managed ? plugin.enabled ? '技能已启用' : '技能已停用' : `${plugin.skillsCount} 项随包技能`} · {plugin.provider}</span><small title={plugin.path}>{plugin.source}{plugin.version ? ` · ${plugin.version}` : ''}</small><small>{plugin.managed ? plugin.enabled ? 'Scodex 已启用 · 可在技能列表中选择' : 'Scodex 已停用 · 文件保留，技能暂不可选' : <>{plugin.codexEnabled === true ? 'Codex 已启用' : plugin.codexEnabled === false ? 'Codex 已停用' : 'Codex 启用状态未声明'} · {plugin.skillsCount ? 'Scodex 可读取技能' : 'Scodex 运行时未连接'}</>}</small></div>{plugin.managed ? <ManagedPluginActions plugin={plugin} onChanged={onRefresh} /> : <span className="plugin-installed"><Check size={15} />已安装</span>}</article>)}</div> : <div className="extension-empty"><Puzzle size={25} /><strong>{search ? '没有匹配的插件包' : '当前没有已发现的插件包'}</strong><p>这里只列出本机插件缓存中的真实包，不会把未安装的目录项显示为已连接。</p></div>}</div> : <PluginMarketplace search={search} onChanged={onRefresh} />}
+        {scope === 'mcp' ? <McpConnections onUseContext={onUseMcpContext} /> : scope === 'installed' ? <div className="extension-content"><h2>本机插件包</h2>{filteredPlugins.length ? <div className="plugin-grid">{filteredPlugins.map((plugin) => <article className="plugin-row" key={plugin.id}><div className="plugin-icon"><Puzzle size={17} /></div><div className="plugin-row-copy"><strong>{plugin.name}</strong><span>{plugin.managed ? plugin.enabled ? '技能已启用' : '技能已停用' : `${plugin.skillsCount} 项随包技能`} · {plugin.provider}</span><small title={plugin.path}>{plugin.source}{plugin.version ? ` · ${plugin.version}` : ''}</small><small>{plugin.managed ? plugin.enabled ? 'Scodex 已启用 · 可在技能列表中选择' : 'Scodex 已停用 · 文件保留，技能暂不可选' : <>{plugin.codexEnabled === true ? 'Codex 已启用' : plugin.codexEnabled === false ? 'Codex 已停用' : 'Codex 启用状态未声明'} · {plugin.skillsCount ? 'Scodex 可读取技能' : 'Scodex 运行时未连接'}</>}</small></div>{plugin.mcpConfigPath && <PluginMcpImport configPath={plugin.mcpConfigPath} onImported={onRefresh} label="接入 MCP" />}{plugin.hostConnector && <small className="plugin-host-note">需原版连接器宿主</small>}{plugin.managed ? <ManagedPluginActions plugin={plugin} onChanged={onRefresh} /> : <span className="plugin-installed"><Check size={15} />已安装</span>}</article>)}</div> : <div className="extension-empty"><Puzzle size={25} /><strong>{search ? '没有匹配的插件包' : '当前没有已发现的插件包'}</strong><p>这里只列出本机插件缓存中的真实包，不会把未安装的目录项显示为已连接。</p></div>}</div> : <PluginMarketplace search={search} onChanged={onRefresh} />}
         <p className="extension-runtime-note">插件缓存仅提供本地技能文件；外部工具需配置并连接 MCP 服务后才能使用。</p>
       </> : <>
         <div className="extension-content skills-center-content"><div className="skills-center-header"><h2>已安装</h2><span>{skills.length} 项本地技能</span></div><div className="skill-category-tabs" role="tablist" aria-label="技能来源分类">{Object.entries(CATEGORY_LABELS).map(([id, label]) => <button key={id} className={category === id ? 'selected' : ''} onClick={() => setCategory(id)} role="tab" aria-selected={category === id}>{label}</button>)}</div>
@@ -247,7 +250,7 @@ export function PluginCenterPanel({ section, skills, plugins, preferences, selec
               <button className={`skill-enable-toggle ${enabled ? 'enabled' : ''}`} role="switch" aria-checked={enabled} aria-label={`${enabled ? '停用' : '启用'}技能 ${skill.name}`} onClick={() => onToggleSkill(skill.id, !enabled)}><span /></button>
             </article>;
           })}</div>
-            <div className="skills-center-detail">{currentSkill ? <><div className="skill-detail-head"><div className="skill-icon large"><BookOpen size={20} /></div><div><h2>{currentSkill.name}</h2><p>{currentSkill.description}</p></div></div><div className="skill-source"><span>来源</span><code>{currentSkill.sourceLabel ? currentSkill.sourceLabel + ' · ' : ''}{currentSkill.source}</code></div>{currentSkill.requiredMcp && <div className="dependency-notice"><AlertTriangle size={16} /><span>此技能声明依赖 MCP：{currentSkill.requiredMcp}。本工作台仅加载技能说明；需接入相应外部工具后才能执行相关操作。</span></div>}<div className="skill-readme"><pre>{currentSkill.content}</pre></div><div className="skill-detail-actions"><button className="primary-button" disabled={disabledIds.includes(currentSkill.id)} onClick={() => onUseSkill(currentSkill)}><Sparkles size={15} />{activeSkill?.id === currentSkill.id ? '当前对话已启用' : '设为本轮技能'}</button></div></> : <div className="extension-empty"><BookOpen size={25} /><strong>选择一项技能</strong><p>查看本地 SKILL.md 的来源和使用说明。</p></div>}</div>
+            <div className="skills-center-detail">{currentSkill ? <><div className="skill-detail-head"><div className="skill-icon large"><BookOpen size={20} /></div><div><h2>{currentSkill.name}</h2><p>{currentSkill.description}</p></div></div><div className="skill-source"><span>来源</span><code>{currentSkill.sourceLabel ? currentSkill.sourceLabel + ' · ' : ''}{currentSkill.source}</code></div>{currentSkill.requiredMcp && <div className="dependency-notice"><AlertTriangle size={16} /><span>此技能声明依赖 MCP：{currentSkill.requiredMcp}。本工作台仅加载技能说明；需接入相应外部工具后才能执行相关操作。</span></div>}<div className="skill-readme"><pre>{currentSkill.content}</pre></div><div className="skill-detail-actions"><button className="primary-button" disabled={!canUseSkill(preferences, currentSkill)} onClick={() => onUseSkill(currentSkill)}><Sparkles size={15} />{activeSkill?.id === currentSkill.id ? '当前对话已启用' : '设为本轮技能'}</button></div></> : <div className="extension-empty"><BookOpen size={25} /><strong>选择一项技能</strong><p>查看本地 SKILL.md 的来源和使用说明。</p></div>}</div>
           </div> : <div className="extension-empty"><BookOpen size={25} /><strong>{search ? '没有匹配的技能' : '这个分类中没有技能'}</strong><p>本地技能来自 Scodex、个人目录和已安装插件包。</p></div>}
         </div><p className="extension-runtime-note">技能文件在本机读取；只有主动发送消息且权限允许时，所选技能内容才会提交给模型。</p>
       </>}

@@ -1,5 +1,6 @@
 const path = require('node:path');
 const { spawn } = require('node:child_process');
+const { runWindowsSandbox } = require('./windows-command-sandbox.cjs');
 
 const OUTPUT_LIMIT = 24_000;
 
@@ -21,30 +22,56 @@ async function stopProcessTree(child) {
   });
 }
 
-async function runAgentCommand({ command, cwd, signal, timeoutMs = 60_000, environment = process.env, onOutput = () => {} }) {
+async function runAgentCommand({ command, cwd, signal, timeoutMs = 60_000, environment = process.env, onOutput = () => {}, input, captureStreams = false, sandbox }) {
   if (typeof command !== 'string' || !command.trim() || command.length > 16_000 || command.includes('\0')) throw new Error('命令必须为 1–16000 个字符。');
   if (signal?.aborted) throw new Error('任务已停止，未启动命令。');
   const duration = Math.max(1000, Math.min(120_000, Number(timeoutMs) || 60_000));
-  let executable; let args;
+  const env = commandEnvironment(environment);
+  const execute = (executable, args, { cwd: directory = cwd, environment: childEnv = env } = {}) =>
+    executeCommand(executable, args, { cwd: directory, env: childEnv, signal, duration, onOutput, input, captureStreams });
   if (process.platform === 'win32') {
-    executable = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
+    const powershell = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const script = [
       "$ErrorActionPreference = 'Stop'", '$ProgressPreference = \'SilentlyContinue\'',
       '$e = New-Object System.Text.UTF8Encoding($false)', '$OutputEncoding = $e', '[Console]::OutputEncoding = $e',
-      '$global:LASTEXITCODE = 0', 'try {', command,
+      ...(input === undefined ? [] : ['[Console]::InputEncoding = $e']),
+      'try {',
+      // The container sets the native working directory. PowerShell can still choose another accessible drive.
+      ...(sandbox ? [
+        '$scodexWorkingDirectory = [Environment]::CurrentDirectory',
+        "if ((Get-Location).ProviderPath.TrimEnd('\\') -ine $scodexWorkingDirectory.TrimEnd('\\')) {",
+        "  New-PSDrive -Name ScodexProject -PSProvider FileSystem -Root $scodexWorkingDirectory -Scope Script | Out-Null",
+        "  Set-Location -LiteralPath 'ScodexProject:\\'",
+        '}',
+      ] : []),
+      '$global:LASTEXITCODE = 0', command,
       '$scodexCommandSucceeded = $?', 'if ($global:LASTEXITCODE -ne 0) { exit $global:LASTEXITCODE }', 'if (-not $scodexCommandSucceeded) { exit 1 }', 'exit 0',
       '} catch { [Console]::Error.WriteLine($_.Exception.Message); exit 1 }',
     ].join('\r\n');
-    args = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')];
-  } else { executable = '/bin/sh'; args = ['-c', command]; }
-  const child = spawn(executable, args, { cwd, env: commandEnvironment(environment), windowsHide: true,
-    detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'] });
+    const powershellArgs = ['-NoLogo', '-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'Bypass'];
+    if (sandbox) return runWindowsSandbox({ ...sandbox, cwd, powershell, powershellArgs, script, signal, duration, environment: env, execute });
+    return execute(powershell, [...powershellArgs, '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')]);
+  }
+  if (sandbox) throw new Error('当前平台无法启动 Scodex 的命令隔离，命令未执行。');
+  return execute('/bin/sh', ['-c', command]);
+}
+
+async function executeCommand(executable, args, { cwd, env, signal, duration, onOutput, input, captureStreams }) {
+  signal?.throwIfAborted();
+  const child = spawn(executable, args, { cwd, env, windowsHide: true,
+    detached: process.platform !== 'win32', stdio: [input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'] });
+  if (child.stdin) {
+    child.stdin.on('error', () => { /* A hook can finish without reading stdin. */ });
+    child.stdin.end(input, 'utf8');
+  }
   let output = ''; let total = 0; let timedOut = false; let cancelled = false; let stopping;
+  let stdout = '', stderr = '';
   let updateTimer;
   const send = () => { updateTimer = null; onOutput({ output, truncated: total > OUTPUT_LIMIT }); };
   const collect = (chunk) => { total += chunk.length; output = (output + chunk).slice(-OUTPUT_LIMIT); if (!updateTimer) updateTimer = setTimeout(send, 80); };
   child.stdout.setEncoding('utf8'); child.stderr.setEncoding('utf8');
-  child.stdout.on('data', collect); child.stderr.on('data', collect);
+  child.stdout.on('data', chunk => { if (captureStreams) stdout = (stdout + chunk).slice(-OUTPUT_LIMIT); collect(chunk); });
+  child.stderr.on('data', chunk => { if (captureStreams) stderr = (stderr + chunk).slice(-OUTPUT_LIMIT); collect(chunk); });
   const stop = (timeout) => { timedOut ||= timeout; cancelled ||= !timeout; stopping ||= stopProcessTree(child); };
   const timer = setTimeout(() => stop(true), duration);
   const abort = () => stop(false);
@@ -55,6 +82,7 @@ async function runAgentCommand({ command, cwd, signal, timeoutMs = 60_000, envir
     if (stopping) await stopping;
     return { ok: exitCode === 0 && !timedOut && !cancelled, exitCode, timedOut, cancelled,
       output, truncated: total > OUTPUT_LIMIT,
+      ...(captureStreams ? { stdout, stderr } : {}),
       ...(timedOut ? { error: `命令超过 ${duration / 1000} 秒，已终止进程树。` }
         : cancelled ? { error: '命令已停止。已完成的文件修改仍然保留。' }
         : exitCode !== 0 ? { error: `命令退出码：${exitCode}。` } : {}) };

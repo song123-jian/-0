@@ -1,47 +1,27 @@
+import turns from '../../electron/conversation-turns.cjs';
+const { cloneHistoricalMessages, isForkableAnswer } = turns;
+
 export function newChatRecord(projectId = '', mode = 'answer', now = new Date().toISOString()) {
   return { id: crypto.randomUUID(), title: '新对话', projectId, mode, draft: '', pinned: false, unreadResult: false, archivedAt: null, createdAt: now, updatedAt: now, messages: [] };
 }
 
-export function forkChatRecord(source, projectId = source.projectId || '', now = new Date().toISOString()) {
-  const next = { ...structuredClone(source), id: crypto.randomUUID(), title: (source.title + ' · 分叉').slice(0, 100), projectId,
-    parentId: source.id, createdAt: now, updatedAt: now, pinned: false, unreadResult: false, archivedAt: null,
-    queuedMessages: undefined, queuePaused: true };
-  const messageIds = new Map();
-  const cloneMessages = values => values.map(m => {
-    if (!messageIds.has(m.id)) messageIds.set(m.id, next.id + '-m-' + messageIds.size);
-    return ({ ...m, id: messageIds.get(m.id), fileChanges: undefined, pending: false, approval: null,
-    ...(m.pending ? { cancelled: true, phase: '' } : {}),
-    ...(m.operations ? { operations: m.operations.map(o => o.status === 'running' ? { ...o, status: 'interrupted' } : o) } : {}) }); });
-  next.messages = cloneMessages(next.messages);
-  if (next.revisions) next.revisions = next.revisions.map(v => ({ ...v, messages: cloneMessages(v.messages) }));
-  const remapOrigin = origin => origin && ({ ...origin,
-    sourceMessageId: messageIds.get(origin.sourceMessageId) || origin.sourceMessageId,
-    sourceUserMessageId: messageIds.get(origin.sourceUserMessageId) || origin.sourceUserMessageId,
-  });
-  if (next.revisionOrigin) next.revisionOrigin = remapOrigin(next.revisionOrigin);
-  if (next.revisions) next.revisions = next.revisions.map(version => version.revisionOrigin ? { ...version, revisionOrigin: remapOrigin(version.revisionOrigin) } : version);
-  return next;
+function createFork(source, messages, projectId, now) {
+  const id = crypto.randomUUID();
+  return { id, title: `${(source.title || '新对话').slice(0, 95)} · 分支`, projectId, parentId: source.id,
+    createdAt: now, updatedAt: now, pinned: false, unreadResult: false, archivedAt: null, draft: '', queuePaused: true,
+    mode: source.mode, planMode: source.planMode, modelMode: source.modelMode, model: source.model,
+    modelSelections: source.modelSelections ? { ...source.modelSelections } : undefined, reasoningEffort: source.reasoningEffort,
+    messages: cloneHistoricalMessages(messages, id) };
 }
 
-// Create a new chat from one completed assistant answer. The copied history is
-// display-only: any live request/approval state is cleared and no operation is
-// replayed in the new chat.
+export function forkChatRecord(source, projectId = source.projectId || '', now = new Date().toISOString()) {
+  return createFork(source, source.messages, projectId, now);
+}
+
 export function forkChatAtMessage(source, messageId, projectId = source.projectId || '', now = new Date().toISOString()) {
-  const index = (source.messages || []).findIndex((message) => message.id === messageId);
-  if (index < 0 || source.messages[index]?.role !== 'assistant') throw Error('请选择一条回答消息。');
-  const next = { ...structuredClone(source), id: crypto.randomUUID(), title: (source.title + ' · 从回答分支').slice(0, 100), projectId,
-    parentId: source.id, createdAt: now, updatedAt: now, pinned: false, unreadResult: false, archivedAt: null,
-    queuedMessages: undefined, queuePaused: true,
-    revisionId: undefined, revisionLabel: undefined, revisionCreatedAt: undefined, revisions: undefined };
-  const messageIds = new Map();
-  next.messages = source.messages.slice(0, index + 1).map((message) => {
-    const id = next.id + '-m-' + messageIds.size;
-    messageIds.set(message.id, id);
-    return { ...structuredClone(message), id, fileChanges: undefined, pending: false, approval: null,
-      ...(message.pending ? { cancelled: true, phase: '' } : {}),
-      ...(message.operations ? { operations: message.operations.map((operation) => operation.status === 'running' ? { ...operation, status: 'interrupted' } : operation) } : {}) };
-  });
-  return next;
+  const index = source.messages.findIndex(message => message.id === messageId);
+  if (index < 0 || !isForkableAnswer(source.messages[index])) throw Error('请选择一条已完成的回答。');
+  return createFork(source, source.messages.slice(0, index + 1), projectId, now);
 }
 
 export function applyConversationAction(library, action, { runningIds = [], projects = [], activeProjectId = '' } = {}) {
@@ -68,13 +48,26 @@ export function applyConversationAction(library, action, { runningIds = [], proj
   else throw Error('不支持此聊天操作。');
   let activeId = library.activeId;
   const active = conversations.find(c => c.id === activeId);
-  if (!active || active.archivedAt || action.type === 'move' && activeId === source.id && action.value !== activeProjectId) {
-    let fallback = conversations.find(c => !c.archivedAt && (!c.projectId || c.projectId === activeProjectId));
-    if (!fallback) { fallback = newChatRecord(activeProjectId); conversations = [fallback, ...conversations]; }
-    activeId = fallback.id;
+  if (activeId && (!active || active.archivedAt || action.type === 'move' && activeId === source.id && action.value !== activeProjectId)) {
+    activeId = conversations.find(c => !c.archivedAt && (!c.projectId || c.projectId === activeProjectId))?.id || null;
   }
   if (created && (!created.projectId || created.projectId === activeProjectId)) activeId = created.id;
   return { library: { ...library, activeId, conversations }, created };
+}
+
+const CONVERSATION_TEXT_LIMIT = 4 * 1024 * 1024;
+const CONVERSATION_TEXT_TRUNCATION = '\n\n[聊天记录超出4 MiB，后续内容已省略]';
+
+function utf8Prefix(value, maxBytes) {
+  let index = 0, bytes = 0;
+  while (index < value.length) {
+    const point = value.codePointAt(index);
+    const size = point <= 0x7f ? 1 : point <= 0x7ff ? 2 : point <= 0xffff ? 3 : 4;
+    if (bytes + size > maxBytes) break;
+    bytes += size;
+    index += point > 0xffff ? 2 : 1;
+  }
+  return value.slice(0, index);
 }
 
 export function conversationText(chat, project, plain = false) {
@@ -89,5 +82,8 @@ export function conversationText(chat, project, plain = false) {
     if (m.cancelled) lines.push('', '此回复已停止。');
     lines.push('');
   }
-  return lines.join('\n');
+  const text = lines.join('\n');
+  if (new TextEncoder().encode(text).byteLength <= CONVERSATION_TEXT_LIMIT) return text;
+  const markerBytes = new TextEncoder().encode(CONVERSATION_TEXT_TRUNCATION).byteLength;
+  return utf8Prefix(text, CONVERSATION_TEXT_LIMIT - markerBytes) + CONVERSATION_TEXT_TRUNCATION;
 }

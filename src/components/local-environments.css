@@ -1,0 +1,19 @@
+.local-environments { display: grid; gap: 18px; min-width: 0; }
+.local-environments .settings-section { margin: 0; }
+.environment-platforms { display: flex; gap: 4px; flex-wrap: wrap; border-bottom: 1px solid var(--border-color, #d6dcda); }
+.environment-platforms button { border: 0; background: transparent; color: inherit; padding: 9px 12px; cursor: pointer; }
+.environment-platforms button.active { border-bottom: 2px solid currentColor; font-weight: 650; }
+.environment-script-list, .environment-actions { display: grid; gap: 14px; }
+.environment-script-list label, .environment-action { display: grid; gap: 7px; min-width: 0; }
+.environment-script-list textarea, .environment-action textarea { width: 100%; min-height: 78px; box-sizing: border-box; resize: vertical; font: 13px/1.5 Consolas, monospace; }
+.environment-section-heading, .environment-action-heading, .environment-footer { display: flex; align-items: center; gap: 8px; }
+.environment-section-heading { justify-content: space-between; }
+.environment-section-heading h2 { margin: 0; }
+.environment-action { border-bottom: 1px solid var(--border-color, #d6dcda); padding-bottom: 12px; }
+.environment-action-heading input { flex: 1; min-width: 0; }
+.environment-footer { justify-content: flex-end; flex-wrap: wrap; }
+.environment-result pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 220px; overflow: auto; }
+.environment-hook-command { grid-column: 1 / -1; white-space: pre-wrap; overflow-wrap: anywhere; max-height: 160px; overflow: auto; font: 12px/1.5 Consolas, monospace; }
+.environment-hook-actions { flex-wrap: wrap; justify-content: flex-end; }
+.environment-hook-confirm { margin-top: 8px; }
+@media (max-width: 680px) { .environment-action-heading { flex-wrap: wrap; } .environment-action-heading input { flex-basis: 100%; } }

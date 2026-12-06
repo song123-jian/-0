@@ -22,10 +22,10 @@ function response(value) { return new Response('data: ' + JSON.stringify({ choic
 let id = 0;
 const call = (name, args = {}) => ({ tool_calls: [{ id: 'call-' + ++id, index: 0, type: 'function', function: { name, arguments: JSON.stringify(args) } }] });
 const definitions = ['write_file', 'read_file'].map(name => ({ type: 'function', function: { name, parameters: { type: 'object' } } }));
-function switching(auto, protocol = 'native') { return () => { const d = auto.takeDecision(); if (!d) return null; auto.commit(d); return { connection: { ...connection(d.candidate.mode), toolProtocol: d.candidate.mode === 'advisor' ? protocol : 'native' }, continuationNote: d.kind === 'return' ? '模式一核验完善并继续' : '较高等级模型接手' }; }; }
+function switching(auto, protocol = 'native') { return () => { const d = auto.takeDecision(); if (!d) return null; auto.commit(d); return { connection: { ...connection(d.candidate.mode), toolProtocol: d.candidate.mode === 'advisor' ? protocol : 'native' }, continuationNote: d.kind === 'return' ? '模型1核验完善并继续' : '较高等级模型接手' }; }; }
 
 test('old settings remain opt-in and capability levels validate without guessing model names', () => {
-  assert.deepEqual(normalizeAutoHandoff(), { autoHandoffEnabled: false, modelCapabilityLevels: { main: 0, subagent: 0, advisor: 0 } });
+  assert.deepEqual(normalizeAutoHandoff(), { autoHandoffEnabled: false, modelCapabilityLevels: { main: 0, subagent: 0, advisor: 0, mode4: 0, mode5: 0, mode6: 0 } });
   assert.throws(() => normalizeAutoHandoff({ autoHandoffEnabled: 'yes' }));
   assert.throws(() => normalizeAutoHandoff({ modelCapabilityLevels: { main: 4 } }));
   assert.throws(() => normalizeAutoHandoff({ modelCapabilityLevels: [] }));
@@ -39,7 +39,7 @@ test('settings survive actual save and fresh connection store while role credent
     const store = createModelConnection(file, { encryption });
     await store.save({ ...config(), apiKey: 'main-test', subagentApiKey: 'sub-test', advisorApiKey: 'advisor-test' });
     const reopened = createModelConnection(file, { encryption }); const saved = await reopened.get();
-    assert.equal(saved.autoHandoffEnabled, true); assert.deepEqual(saved.modelCapabilityLevels, { main: 1, subagent: 2, advisor: 3 });
+    assert.equal(saved.autoHandoffEnabled, true); assert.deepEqual(saved.modelCapabilityLevels, { main: 1, subagent: 2, advisor: 3, mode4: 0, mode5: 0, mode6: 0 });
     assert.equal((await reopened.request(undefined, undefined, 'advisor', 'advisor')).apiKey, 'advisor-test');
     assert.equal(saved.hasCredential, true);
   } finally { await fs.rm(dir, { recursive: true, force: true }); }
@@ -109,9 +109,9 @@ test('runtime performs handoff after the complete batch and mode-one refinement 
         }
         assert.equal(writes, 1); assert.match(JSON.stringify(body.messages), /real-result/);
         if (body.model === 'advisor') return response({ content: protocol === 'json' ? JSON.stringify({ type: 'final', content: '接手总结' }) : '接手总结' });
-        assert.match(JSON.stringify(body.messages), /接手总结/); return response({ content: '模式一完善并继续完成' });
+        assert.match(JSON.stringify(body.messages), /接手总结/); return response({ content: '模型1完善并继续完成' });
       } });
-    assert.deepEqual(seen, ['main', 'advisor', 'main']); assert.equal(writes, 1); assert.match(result.text.slice(result.finalContentOffset), /模式一完善/);
+    assert.deepEqual(seen, ['main', 'advisor', 'main']); assert.equal(writes, 1); assert.match(result.text.slice(result.finalContentOffset), /模型1完善/);
   }
 });
 

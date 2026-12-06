@@ -6,6 +6,7 @@ import os from 'node:os';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { DEFAULT_CONNECTION, normalizeAddress, normalizeConnection, createModelConnection } = require('../electron/model-connection.cjs');
+const { MODEL_MODES, modeField, modeRoutingError, effectiveModelMode, independentWorkEnabled, singleModeDirectMode } = require('../electron/model-modes.cjs');
 const { normalizeLibrary, createConversation } = require('../electron/conversations.cjs');
 const encryption = { isEncryptionAvailable: () => true, encryptString: (text) => Buffer.from('controlled:' + text), decryptString: (bytes) => bytes.toString().slice(11) };
 async function fixture(t, options = {}) { const root = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-model-unit-')); t.after(() => fs.rm(root, { recursive: true, force: true })); const file = path.join(root, 'model-connection.json'); return { file, service: createModelConnection(file, { encryption, ...options }) }; }
@@ -39,8 +40,75 @@ test('explicit chat modes select each complete service profile without changing 
   await assert.rejects(reopened.request(undefined, 'max', 'm1', 'subagent'), /配置列表/);
   await assert.rejects(reopened.request(undefined, 'max', 'c1', 'advisor'), /配置列表/);
   await assert.rejects(reopened.request(undefined, 'max', 'a1', 'main'), /配置列表/);
-  await assert.rejects(reopened.request(undefined, 'max', 'm1', 'unknown'), /模式无效/);
+  await assert.rejects(reopened.request(undefined, 'max', 'm1', 'unknown'), /执行模型无效/);
   await assert.rejects(reopened.request(undefined, 'invalid', 'c1', 'subagent'), /推理强度无效/);
+});
+
+const routes = (...active) => Object.fromEntries(MODEL_MODES.map(mode => [modeField(mode.id, 'routeEnabled'), active.includes(mode.id)]));
+
+test('exactly one enabled route is direct; additional routes require explicit multi-model opt-in', () => {
+  for (const mode of MODEL_MODES) {
+    const config = routes(mode.id);
+    assert.equal(singleModeDirectMode(config), mode.id);
+    assert.equal(effectiveModelMode(config, 'main'), mode.id);
+    assert.equal(modeRoutingError(config, mode.id), '');
+    assert.match(modeRoutingError(config, MODEL_MODES.find(item => item.id !== mode.id).id), /路由已停用/);
+    assert.equal(independentWorkEnabled(config, { modelMode: mode.id, toolsEnabled: true }), false);
+  }
+  const multi = routes('main', 'subagent');
+  assert.equal(singleModeDirectMode(multi), '');
+  assert.equal(independentWorkEnabled(multi, { modelMode: 'main', toolsEnabled: true }), false);
+  assert.equal(independentWorkEnabled({ ...multi, multiModelEnabled: true }, { modelMode: 'main', toolsEnabled: true }), true);
+  assert.equal(modeRoutingError(multi, 'subagent'), '');
+});
+
+test('route migration preserves configured legacy modes and converts legacy direct selection to one route', () => {
+  const legacy = { ...DEFAULT_CONNECTION, model: 'main-model', subagentModel: 'child-model', advisorModel: 'advisor-model', advisorEnabled: false, mode4Model: 'four-model' };
+  for (const mode of MODEL_MODES) delete legacy[modeField(mode.id, 'routeEnabled')];
+  delete legacy.singleModeDirectEnabled;
+  delete legacy.singleModeDirectMode;
+  const migrated = normalizeConnection(legacy);
+  assert.deepEqual(MODEL_MODES.filter(mode => migrated[modeField(mode.id, 'routeEnabled')]).map(mode => mode.id), ['main', 'subagent', 'advisor', 'mode4']);
+  assert.equal(migrated.advisorModel, 'advisor-model');
+
+  legacy.singleModeDirectEnabled = true;
+  legacy.singleModeDirectMode = 'advisor';
+  const migratedDirect = normalizeConnection(legacy);
+  assert.deepEqual(MODEL_MODES.filter(mode => migratedDirect[modeField(mode.id, 'routeEnabled')]).map(mode => mode.id), ['advisor']);
+  assert.equal('singleModeDirectEnabled' in migratedDirect, false);
+});
+
+test('route flags persist, reject disabled requests, and cannot disable every route', async (t) => {
+  const { file, service } = await fixture(t);
+  const onlyMain = { ...DEFAULT_CONNECTION, apiKey: 'route-fixture-key', ...routes('main') };
+  await service.save(onlyMain);
+  const reopened = createModelConnection(file, { encryption });
+  assert.equal((await reopened.get()).subagentRouteEnabled, false);
+  assert.equal((await reopened.get()).advisorRouteEnabled, false);
+  assert.equal((await reopened.request(undefined, '', DEFAULT_CONNECTION.model, 'main')).model, DEFAULT_CONNECTION.model);
+  await assert.rejects(reopened.request(undefined, '', '', 'subagent'), /路由已停用/);
+  await assert.rejects(reopened.request('subagent'), /路由已停用/);
+
+  const onlySubagent = { ...await reopened.get(), ...routes('subagent') };
+  await reopened.save(onlySubagent);
+  assert.equal((await reopened.get()).routeEnabled, false);
+  assert.equal((await reopened.request(undefined, '', '', 'subagent')).model, DEFAULT_CONNECTION.model);
+  await assert.rejects(reopened.request('subagent'), /不允许子模型委派/);
+  await assert.rejects(reopened.save({ ...await reopened.get(), ...routes() }), /至少启用一个/);
+  assert.equal(singleModeDirectMode(await createModelConnection(file, { encryption }).get()), 'subagent');
+});
+
+test('a sole independently configured mode needs no mode-one model or credential', async (t) => {
+  for (const { id } of MODEL_MODES.slice(1)) {
+    const { service } = await fixture(t, { blankOnMissing: true });
+    const result = await service.save({ ...await service.get(), ...routes(id), [modeField(id, 'baseUrl')]: 'https://sole.example/v1',
+      [modeField(id, 'model')]: id + '-fixture', [id + 'ApiKey']: 'sole-fixture-key' });
+    assert.equal(result.hasCredential, false);
+    const request = await service.request();
+    assert.equal(request.model, id + '-fixture');
+    assert.equal(request.endpoint, 'https://sole.example/v1/chat/completions');
+    await assert.rejects(service.request(undefined, '', '', 'main'), /路由已停用/);
+  }
 });
 
 test('chat mode three requires its own credential for a separate service even without team collaboration', async (t) => {
@@ -52,6 +120,16 @@ test('chat mode three requires its own credential for a separate service even wi
 
 test('model output token settings are not rejected by a fixed application ceiling', () => {
   assert.equal(normalizeConnection({ ...DEFAULT_CONNECTION, maxOutputTokens: 200000 }).maxOutputTokens, 200000);
+});
+
+test('one-million-token context windows persist across all configured model roles', async t => {
+  const { file, service } = await fixture(t);
+  const fields = MODEL_MODES.map(({ id }) => modeField(id, 'contextWindowTokens'));
+  await service.save({ ...DEFAULT_CONNECTION, apiKey: 'context-window-fixture-key', ...Object.fromEntries(fields.map(field => [field, 1_000_000])) });
+  const reopened = createModelConnection(file, { encryption });
+  const saved = await reopened.get();
+  for (const field of fields) assert.equal(saved[field], 1_000_000, field);
+  assert.doesNotMatch(await fs.readFile(file, 'utf8'), /context-window-fixture-key/);
 });
 
 test('addresses normalize root and known suffixes and reject credential or unsafe URLs', () => {
@@ -107,6 +185,17 @@ test('same-address modes keep separate model lists through saving, reopening and
   assert.deepEqual(inherited.models, ['glm-5.3']);
   assert.deepEqual(inherited.subagentModels, ['glm-5.3', 'grok-4.7']);
   assert.deepEqual(inherited.advisorModels, ['glm-5.3']);
+});
+
+test('the same model ID in separate modes never borrows another mode credential', async (t) => {
+  const { file, service } = await fixture(t);
+  await service.save({ ...DEFAULT_CONNECTION, baseUrl: 'https://shared.example/v1', model: 'same-model', models: ['same-model'], apiKey: 'main-key',
+    subagentBaseUrl: 'https://shared.example/v1', subagentModel: 'same-model', subagentModels: ['same-model'], subagentApiKey: 'subagent-key',
+    advisorBaseUrl: 'https://shared.example/v1', advisorModel: 'same-model', advisorModels: ['same-model'], advisorApiKey: 'advisor-key' });
+  const reopened = createModelConnection(file, { encryption });
+  assert.equal((await reopened.request(undefined, undefined, undefined, 'main')).apiKey, 'main-key');
+  assert.equal((await reopened.request(undefined, undefined, undefined, 'subagent')).apiKey, 'subagent-key');
+  assert.equal((await reopened.request(undefined, undefined, undefined, 'advisor')).apiKey, 'advisor-key');
 });
 
 test('main and subagent credentials route independently and never expose either credential', async (t) => {
@@ -222,7 +311,7 @@ test('automatic routing persists for both roles while explicit legacy protocols 
   assert.equal(normalizeConnection().toolProtocol,'auto');
   assert.throws(()=>normalizeConnection({...DEFAULT_CONNECTION,toolProtocol:'unknown'}),/通道/);
   const {file,service}=await fixture(t,{legacyKey:()=> 'legacy-unit-key'});
-  await service.save({...DEFAULT_CONNECTION,toolProtocol:'native'});
+  await service.save({...DEFAULT_CONNECTION,toolProtocol:'native',subagentRouteEnabled:true});
   assert.equal((await service.request()).toolProtocol,'native');
   const reopened=createModelConnection(file,{encryption,legacyKey:()=> 'legacy-unit-key'});
   assert.equal((await reopened.get()).toolProtocol,'native');
@@ -237,7 +326,7 @@ test('legacy configs keep model choices and normalize all model roles to full ex
   assert.equal(result.model, 'existing-model'); assert.equal(result.subagentModel, 'existing-child');
   assert.equal(result.subagentMaxConcurrent, 2); assert.equal(result.subagentAllowEdits, true);
   assert.equal(result.advisorEnabled, false); assert.equal(result.advisorModel, '');
-  assert.equal(normalizeConnection({ ...DEFAULT_CONNECTION, subagentMaxConcurrent: 999 }).subagentMaxConcurrent, 3);
+  assert.equal(normalizeConnection({ ...DEFAULT_CONNECTION, subagentMaxConcurrent: 999 }).subagentMaxConcurrent, 6);
 });
 
 test('advisor uses its independently encrypted connection and selected protocol without tools', async t => {
@@ -277,5 +366,40 @@ test('advisor discovery routes its own address and key and validates independent
   assert.deepEqual((await service.models(input, 'advisor')).models, ['advisor']);
   assert.deepEqual(seen, { url: 'https://advisor.example/v1/models', key: 'Bearer advisor-key' });
   assert.throws(() => normalizeConnection({ ...input, advisorReasoningEffort: 'invented' }), /推理强度/);
-  assert.throws(() => normalizeConnection({ ...input, advisorToolProtocol: 'invented' }), /模型三任务执行通道/);
+  assert.throws(() => normalizeConnection({ ...input, advisorToolProtocol: 'invented' }), /模型3任务执行通道/);
+});
+
+
+test('quick greeting, separate effort error and credential-free network timings do not change the saved route', async (t) => {
+  const baseUrl = 'https://latency.example/v1';
+  const attempts = [];
+  const { service } = await fixture(t, {
+    fetchImpl: async (url, request) => {
+      attempts.push({ url, method:request.method, credentials:request.credentials, redirect:request.redirect, fallback:request.allowTransportFallback, headerNames:Object.keys(request.headers || {}) });
+      request.onTransportAttempt?.({transport:'system'});
+      return new Response(null, { status:405 });
+    },
+    runConnectionTask: async ({ connection, emit }) => {
+      if (connection.reasoning_effort !== 'max') throw Object.assign(new Error('fixture upstream'), {httpStatus:400});
+      emit({ type:'request-metrics', httpStatus:200, responseHeadersMs:2300, firstVisibleTextMs:2590, durationMs:3648 });
+      return { text:'你好' };
+    },
+  });
+  await service.save({ ...DEFAULT_CONNECTION, baseUrl, model:'timing', models:['timing'], reasoningEffort:'max', apiKey:'fixture-key' });
+  const saved = await service.get();
+  const quick = await service.test({ ...saved, probeReasoning:false });
+  assert.deepEqual(quick.timing, { responseHeadersMs:2300, firstVisibleTextMs:2590, durationMs:3648 });
+  assert.equal(quick.reasoningProbe.status,'not-run');
+  const full = await service.test({ ...saved, probeReasoning:true });
+  assert.equal(full.httpStatus,200);
+  assert.deepEqual(full.timing,quick.timing);
+  assert.equal(full.reasoningProbe.status,'incomplete');
+  assert.equal(full.reasoningProbe.httpStatus,400);
+  assert.equal(full.reasoningProbe.attempts,1);
+  const net = await service.networkProbe(baseUrl);
+  assert.equal(net.httpStatus,405);
+  assert.equal(net.transport,'system');
+  assert.ok(Number.isFinite(net.responseHeadersMs));
+  assert.deepEqual(attempts,[{url:baseUrl,method:'HEAD',credentials:'omit',redirect:'error',fallback:false,headerNames:[]}]);
+  assert.equal((await service.get()).reasoningEffort,'max');
 });

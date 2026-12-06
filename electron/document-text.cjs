@@ -58,21 +58,24 @@ async function archive(bytes) {
       zip.readEntry();
     });
   } catch (error) { zip.close(); throw error; }
+  async function readBytes(name) {
+    const entry = entries.get(name);
+    if (!entry) throw failure('invalid');
+    const stream = await new Promise((resolve, reject) => zip.openReadStream(entry, (error, value) => error ? reject(error) : resolve(value)));
+    const parts = []; let count = 0;
+    for await (const chunk of stream) {
+      count += chunk.length;
+      if (count > MAX_ENTRY_BYTES || count > entry.uncompressedSize) { stream.destroy(); throw failure('resource-limit'); }
+      parts.push(chunk);
+    }
+    if (count !== entry.uncompressedSize) throw failure('invalid');
+    return Buffer.concat(parts, count);
+  }
   return {
     entries,
     close: () => zip.close(),
-    async read(name) {
-      const entry = entries.get(name);
-      if (!entry) throw failure('invalid');
-      const stream = await new Promise((resolve, reject) => zip.openReadStream(entry, (error, value) => error ? reject(error) : resolve(value)));
-      const parts = []; let count = 0;
-      for await (const chunk of stream) {
-        count += chunk.length;
-        if (count > MAX_ENTRY_BYTES || count > entry.uncompressedSize) { stream.destroy(); throw failure('resource-limit'); }
-        parts.push(chunk);
-      }
-      return Buffer.concat(parts).toString('utf8');
-    },
+    readBytes,
+    async read(name) { return (await readBytes(name)).toString('utf8'); },
   };
 }
 

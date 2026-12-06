@@ -24,38 +24,79 @@ function libraryWithDraft(draft = '中文草稿 🚀') {
 test('settings accept supported appearance and behavior values and reject malformed input', () => {
   const defaults = normalizePreferences();
   assert.equal(defaults.defaultFileOpen, 'vscode');
+  assert.equal(defaults.browserPanelOpen, false);
+  assert.equal(normalizePreferences({ browserPanelOpen: true }).browserPanelOpen, true);
   assert.equal(defaults.fontFamily, 'Microsoft YaHei');
+  assert.equal(defaults.contentFontFamily, 'inherit');
+  assert.equal(defaults.fontVariant, 'default');
+  assert.equal(defaults.contentFontVariant, 'default');
+  assert.equal(defaults.codeFontVariant, 'default');
   assert.equal(defaults.themeMode, 'system');
   assert.equal(defaults.compressHistory, false);
   assert.equal(defaults.autoArchiveDays, 0);
   assert.equal(defaults.skillsEnabled, true);
   assert.equal(defaults.notifyOnPermissions, true);
+  assert.equal(defaults.chatInputFontSize, 13);
+  assert.equal(defaults.chatOutputFontSize, 14);
+  assert.equal(defaults.reduceMotion, 'system');
+  assert.equal(defaults.homeSuggestions, false);
+  assert.equal(defaults.defaultIndependentChat, false);
+  assert.equal(defaults.claudeImportDirectory, null);
+  assert.equal(defaults.claudeAutoSync, false);
   const saved = normalizePreferences({ themeMode: 'dark', themeStyle: 'high-contrast', accentColor: '#abcdef',
     backgroundColor: '#112233', foregroundColor: '#f1f2f3', fontFamily: 'SimSun', fontSize: 20,
+    chatInputFontSize: 12, chatOutputFontSize: 18,
     defaultFileOpen: 'git-bash', terminalShell: 'cmd', sendShortcut: 'enter', closeConfirmation: 'always',
-    defaultFullView: true, showEditorStatusBar: false, skillsEnabled: false, notifyOnPermissions: false,
+    defaultFullView: true, homeSuggestions: true, defaultIndependentChat: true, showEditorStatusBar: false, skillsEnabled: false, notifyOnPermissions: false, reduceMotion: 'on',
+    computerAllowedApps: ['word', 'excel', 'other'], computerControlAppIds: ['edge', 'chrome', 'edge', 'other'], shortcuts: { newChat: '' },
     compressHistory: true, autoArchiveDays: 90, extra: 'discard' });
   assert.equal(saved.accentColor, '#ABCDEF');
   assert.equal(saved.foregroundColor, '#F1F2F3');
   assert.equal(saved.fontFamily, 'SimSun');
+  assert.equal(saved.chatInputFontSize, 12);
+  assert.equal(saved.chatOutputFontSize, 18);
   assert.equal(saved.defaultFileOpen, 'git-bash');
   assert.equal(saved.terminalShell, 'cmd');
   assert.equal(saved.sendShortcut, 'enter');
   assert.equal(saved.defaultFullView, true);
+  assert.equal(saved.homeSuggestions, true);
+  assert.equal(saved.defaultIndependentChat, true);
   assert.equal(saved.showEditorStatusBar, false);
+  assert.equal(saved.reduceMotion, 'on');
+  assert.equal(Object.hasOwn(saved, 'computerAllowedApps'), false);
+  assert.deepEqual(saved.computerControlAppIds, ['edge', 'chrome']);
+  assert.equal(saved.shortcuts.newChat, '');
   assert.equal(saved.extra, undefined);
+  const oldDesktopSettings = normalizePreferences({ computerControlEnabled: 'false', computerAllowedApps: ['word'] });
+  assert.equal(oldDesktopSettings.computerControlEnabled, false);
+  assert.deepEqual(oldDesktopSettings.computerControlAppIds, []);
+  assert.equal(normalizePreferences({ claudeImportDirectory: 'relative/path', claudeAutoSync: true }).claudeImportDirectory, null);
   for (const family of FONT_FAMILIES) assert.equal(normalizePreferences({ fontFamily: family }).fontFamily, family);
   const invalid = normalizePreferences({ themeMode: 'unknown', accentColor: 'red', backgroundColor: '#123',
-    foregroundColor: 'url(x)', fontFamily: 'x; color:red', fontSize: 12, autoArchiveDays: 31,
+    foregroundColor: 'url(x)', fontFamily: 'x; color:red', fontSize: 12, chatInputFontSize: 11, chatOutputFontSize: 21, autoArchiveDays: 31,
     defaultFileOpen: 'execute', terminalShell: 'arbitrary.exe', closeConfirmation: 'never', sendShortcut: 'shift' });
   assert.equal(invalid.accentColor, defaults.accentColor);
   assert.equal(invalid.backgroundColor, null);
   assert.equal(invalid.foregroundColor, null);
   assert.equal(invalid.fontFamily, defaults.fontFamily);
-  assert.equal(invalid.fontSize, 16);
+  const typography = normalizePreferences({ fontVariant: 'bold', contentFontFamily: 'Calibri', contentFontVariant: 'italic', codeFontVariant: 'bold-italic',
+    themePalettes: { light: { contentFontFamily: 'Georgia', codeFontVariant: 'bold' }, dark: { fontVariant: '__proto__', contentFontFamily: 'var(--ink)', codeFontVariant: 700 } } });
+  assert.equal(typography.fontVariant, 'bold');
+  assert.equal(typography.contentFontFamily, 'Calibri');
+  assert.equal(typography.contentFontVariant, 'italic');
+  assert.equal(typography.codeFontVariant, 'bold-italic');
+  assert.equal(typography.themePalettes.light.contentFontFamily, 'Georgia');
+  assert.equal(typography.themePalettes.light.codeFontVariant, 'bold');
+  assert.equal(typography.themePalettes.dark.fontVariant, null);
+  assert.equal(typography.themePalettes.dark.contentFontFamily, null);
+  assert.equal(typography.themePalettes.dark.codeFontVariant, null);
+  assert.equal(invalid.fontSize, 14);
+  assert.equal(invalid.chatInputFontSize, 13);
+  assert.equal(invalid.chatOutputFontSize, 14);
   assert.equal(invalid.autoArchiveDays, 0);
   assert.equal(invalid.terminalShell, 'powershell');
   assert.equal(invalid.closeConfirmation, 'busy');
+  assert.equal(normalizePreferences({ closeConfirmation: 'keyboardOnly' }).closeConfirmation, 'keyboardOnly');
   assert.equal(invalid.defaultFileOpen, 'vscode');
   assert.equal(normalizePreferences({ defaultFileOpen: 'system' }).defaultFileOpen, 'default');
   assert.equal(normalizePreferences({ defaultFileOpen: 'builtin' }).defaultFileOpen, 'vscode');
@@ -90,13 +131,25 @@ test('integration preferences validate Git branches, include Chinese Git guidanc
   assert.match(instruction, /不会因此执行 Git 命令/);
 });
 
+test('code review requests carry the display preference without unrelated generation instructions', () => {
+  const prefs = normalizePreferences({ gitReviewResultMode: 'separate', gitCommitInstructions: 'COMMIT_ONLY', gitPullRequestInstructions: 'PR_ONLY' });
+  for (const prompt of ['请审查本次改动', '这次代码评审请列出问题', 'Please review the current changes']) {
+    const instruction = gitTaskInstruction(prefs, { prompt });
+    assert.match(instruction, /单独的审查报告/);
+    assert.doesNotMatch(instruction, /COMMIT_ONLY|PR_ONLY/);
+  }
+  assert.equal(gitTaskInstruction(prefs, { prompt: 'Please review this invoice', messages:[{role:'assistant',content:'I can do a code review'}] }), '');
+});
+
 test('browser site rules gate navigation and device permissions per requesting host', () => {
   const preferences = normalizePreferences({ browserSiteRules: [
-    { host: 'allowed.example', browse: 'allow', download: 'allow', camera: true, microphone: false },
+    { host: 'allowed.example', browse: 'allow', download: 'allow', cdp: 'block', camera: true, microphone: false },
     { host: 'blocked.example', browse: 'block', download: 'block', camera: true, microphone: true },
   ] });
   assert.equal(siteRuleFor(preferences, 'https://allowed.example/page').host, 'allowed.example');
   assert.equal(siteRuleFor(preferences, 'https://sub.allowed.example/page'), null);
+  assert.equal(siteRuleFor(preferences, 'https://allowed.example/page').cdp, 'block');
+  assert.equal(siteRuleFor(preferences, 'https://blocked.example/page').cdp, 'allow');
   assert.equal(browserPermissionAllowed(preferences, 'camera', { requestingUrl: 'https://allowed.example/' }), true);
   assert.equal(browserPermissionAllowed(preferences, 'microphone', { requestingUrl: 'https://allowed.example/' }), false);
   assert.equal(browserPermissionAllowed(preferences, 'camera', { requestingUrl: 'https://blocked.example/' }), false);

@@ -1,9 +1,8 @@
 // Controlled GitHub-compatible HTTP service. No public repository is mutated.
 const http = require('node:http');
 const crypto = require('node:crypto');
-async function startGitHubFixture({ head, repository = 'scodex-fixture/workbench' }) {
+async function startGitHubFixture({ head, repository = 'scodex-fixture/workbench', token = 'fixture_' + crypto.randomBytes(24).toString('hex'), port = 0 }) {
   const state = { head, repository, pulls: [], requests: [], writes: [], memoryWrites: [], memoryFile: null, confirmed: [], ahead: 1, failStatus: 0, failReadback: false, mismatch: false, more: false };
-  const token = 'fixture_' + crypto.randomBytes(24).toString('hex');
   const route = '/repos/' + repository;
   const server = http.createServer(async (req, res) => {
     const url = new URL(req.url, 'http://127.0.0.1');
@@ -83,7 +82,10 @@ async function startGitHubFixture({ head, repository = 'scodex-fixture/workbench
       send(404, {});
     } catch { if (!res.headersSent) send(500, {}); else res.end(); }
   });
-  await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+  await new Promise((resolve, reject) => {
+    server.once('error', reject);
+    server.listen(port, '127.0.0.1', () => { server.off('error', reject); resolve(); });
+  });
   return { state, token, endpoint: 'http://127.0.0.1:' + server.address().port, close: async () => { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); } };
 }
 module.exports = { startGitHubFixture };

@@ -4,11 +4,27 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { chatContextExcerpt, chatSearchPattern } from '../src/lib/chat-search.js';
 const require = createRequire(import.meta.url);
 const { searchWorkspace } = require('../electron/workspace-search.cjs');
 const { normalizePreferences, assertContextAccess } = require('../electron/preferences.cjs');
 const { normalizeLibrary } = require('../electron/conversations.cjs');
 const { goalInstruction } = require('../electron/chat-policy.cjs');
+
+test('composer chat search attaches a bounded sent excerpt, never an unsent draft or operation body', () => {
+  const chat = { title: '报价方案', draft: 'draft-private', messages: [
+    { role: 'user', content: 'a'.repeat(500) + '报价单核对' + 'b'.repeat(700), operations: [{ output: 'private-output' }] },
+    { role: 'assistant', content: 'draft-private', pending: true },
+  ] };
+  const quote = chatContextExcerpt(chat, chatSearchPattern('报价单核对'));
+  assert.equal(quote.kind, 'chat');
+  assert.equal(quote.truncated, true);
+  assert.match(quote.content, /报价单核对/);
+  assert.doesNotMatch(quote.content, /private/);
+  assert.ok(quote.content.length < 700);
+  assert.equal(chatContextExcerpt(chat, chatSearchPattern('draft-private')), null);
+  assert.equal(chatContextExcerpt({ ...chat, archivedAt: '2026-11-28' }, chatSearchPattern('报价单核对')), null);
+});
 
 test('permission defaults are compatible and chat-only rejects local context before model requests', () => {
   assert.equal(normalizePreferences({ contextAccess: 'full' }).contextAccess, 'manual');
@@ -22,23 +38,32 @@ test('permission defaults are compatible and chat-only rejects local context bef
   }
 });
 
-test('conversation goals survive save/load, default safely and have a fixed size limit', () => {
+test('conversation goals survive save/load without silent truncation and default safely', () => {
   const input = { conversations: [{ id: 'goal-chat', goal: '完成本次任务 🚀', messages: [] }] };
   const normalized = normalizeLibrary(input);
   assert.equal(normalized.conversations[0].goal, '完成本次任务 🚀');
   assert.deepEqual(normalizeLibrary(JSON.parse(JSON.stringify(normalized))), normalized);
   assert.equal(normalizeLibrary({ conversations: [{ goal: {} }] }).conversations[0].goal, '');
-  assert.equal(normalizeLibrary({ conversations: [{ goal: 'a'.repeat(2100) }] }).conversations[0].goal.length, 2000);
+  for (const goal of ['a'.repeat(2100), '🚀'.repeat(4000), '🚀'.repeat(4001)]) {
+    assert.equal(normalizeLibrary({ conversations: [{ goal }] }).conversations[0].goal, goal);
+  }
 });
 
-test('goals use a separate bounded instruction without consuming the message limit', () => {
+test('Codex goal validation trims whitespace and counts Unicode scalar values without truncation', () => {
+  const { validateConversationGoal } = require('../electron/conversation-goals.cjs');
+  const atLimit = '🚀'.repeat(3999) + '完';
+  assert.deepEqual(validateConversationGoal('\u0085' + atLimit + ' \n'), { objective: atLimit, error: '' });
+  assert.match(validateConversationGoal(' \n').error, /目标不能为空/);
+  assert.deepEqual(validateConversationGoal(atLimit + 'X'), { objective: atLimit + 'X', error: '目标最多 4000 个字符。' });
+});
+
+test('goals use a separate instruction without consuming the message limit', () => {
   assert.equal(goalInstruction(null), '');
   assert.equal(goalInstruction({ goal: 'invalid' }), '');
   assert.equal(goalInstruction('   '), '');
   assert.match(goalInstruction('  交付目标 🚀  '), /目标：\n交付目标 🚀\n/);
   const instruction = goalInstruction('g'.repeat(2100));
-  assert.ok(instruction.includes('g'.repeat(2000)));
-  assert.ok(!instruction.includes('g'.repeat(2001)));
+  assert.ok(instruction.includes('g'.repeat(2100)));
   assert.match(instruction, /不宣称在后台持续执行/);
 });
 

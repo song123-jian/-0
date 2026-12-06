@@ -194,7 +194,7 @@ test('execution supervision returns structured corrections and marks the repeate
     takeover: async input => { handoffs.push(input); return { status: 'succeeded', summary: input.role + '已执行接手片段', evidence: [{ tool: 'read_file', ok: true }] }; },
   });
   const first = await team.afterTool('write_file', { path: 'target.txt' }, { ok: true, output: 'actual evidence' }, 'succeeded');
-  assert.match(first, /execution-supervision/); assert.match(first, /模型二/); assert.match(first, /模型三/); assert.doesNotMatch(first, /takeover-requested/);
+  assert.match(first, /execution-supervision/); assert.match(first, /模型2/); assert.match(first, /模型3/); assert.doesNotMatch(first, /takeover-requested/);
   const second = await team.afterTool('read_file', { path: 'target.txt' }, { ok: true, output: 'actual evidence 2' }, 'succeeded');
   assert.match(second, /"status":"succeeded"/); assert.match(second, /已执行接手片段/); assert.equal(handoffs.length, 2);
   assert.deepEqual(seen.map(item => item.role), ['explorer', 'advisor', 'explorer', 'advisor']);

@@ -13,13 +13,14 @@ const vm = require('node:vm');
 const stamp = { id: 'tab1', generation: 2, url: 'https://example.com/' };
 const base = { owner: 'project-chat', enabled: () => true, policy: () => 'on-request', urlAllowed: () => true,
   browser: { describe: () => ({ stamp }), verify: () => true, list: () => [] }, approve: async () => {} };
-test('browser is opt-in; chat policy and planning restrict the actual catalog and execution', async () => {
+test('browser is opt-in and planning restricts the actual catalog and execution', async () => {
   assert.equal(normalizePreferences().browserAiEnabled, false);
   assert.equal(normalizePreferences({ browserAiEnabled: true }).browserAiEnabled, true);
-  for (const overrides of [{ enabled: () => false }, { policy: () => 'never' }]) {
+  for (const overrides of [{ enabled: () => false }]) {
     const t = createBrowserTools({ ...base, ...overrides }); assert.equal(t.definitions.length, 0);
     await assert.rejects(t.execute('browser_tabs', {}), /关闭|策略/);
   }
+  assert.ok(createBrowserTools({ ...base, policy: () => 'never' }).definitions.length);
   const plan = createBrowserTools({ ...base, readOnly: true });
   for (const name of ['browser_click','browser_fill','browser_press_key']) {
     assert.equal(plan.definitions.some((v) => v.function.name === name), false);
@@ -37,6 +38,22 @@ test('full access with never opens enabled browser and still enforces network ru
   assert.equal(opened, 1);
 });
 
+test('web search records the query even when network rules reject navigation', async () => {
+  const query = 'Scodex 任务记录';
+  const url = 'https://www.bing.com/search?q=' + encodeURIComponent(query);
+  const seen = [];
+  const options = { ...base, browser: { ...base.browser,
+    open: async (_owner, address) => { assert.equal(address, url); return { id: 'tab1', url, title: '搜索结果' }; } } };
+  const result = await createBrowserTools(options).execute('browser_search', { query }, { onProgress: item => seen.push(item) });
+  assert.deepEqual(seen, [{ title: '搜索网页', detail: query, path: url }]);
+  assert.equal(result.needs_snapshot, true);
+  assert.deepEqual(JSON.parse(result.activity.output).tab, { id: 'tab1', url, title: '搜索结果' });
+  const blocked = createBrowserTools({ ...options, urlAllowed: () => false, approve: async () => assert.fail('blocked search must not be approved'),
+    browser: { open: async () => assert.fail('blocked search must not navigate') } });
+  await assert.rejects(blocked.execute('browser_search', { query }, { onProgress: item => seen.push(item) }), /禁止此网址/);
+  assert.deepEqual(seen[1], seen[0]);
+});
+
 test('invalid or unexpected arguments fail before approval or effects; fixed DOM code escapes injected text', async () => {
   let approved = 0; const t = createBrowserTools({ ...base, approve: async () => approved++ });
   for (const [name,args] of [['browser_click',{ tab_id:'tab1',snapshot_id:'snap1',ref:'e1',javascript:'alert(1)' }],['browser_scroll',{tab_id:'tab1',y:2001}],['browser_press_key',{tab_id:'tab1',snapshot_id:'snap1',ref:'e1',key:'Ctrl+V'}]]) await assert.rejects(t.execute(name,args));
@@ -45,12 +62,23 @@ test('invalid or unexpected arguments fail before approval or effects; fixed DOM
   assert.throws(() => domScript('evaluate',{}));
   new vm.Script(domScript('fill',{text:"中文');globalThis.polluted=true;//\n\\",snapshotId:'snapshot',ref:'e1'}));
 });
-test('refusal, cancellation and changed policy never open the requested page', async () => {
+test('refusal, cancellation and disabling the browser never open the requested page', async () => {
   let opened=0; const browser={...base.browser,open:async()=>{opened++;}};
   await assert.rejects(createBrowserTools({...base,browser,approve:async()=>{throw Error('用户拒绝');}}).execute('browser_open',{url:'https://example.com/'}),/拒绝/);
-  let policy='on-request'; await assert.rejects(createBrowserTools({...base,browser,policy:()=>policy,approve:async()=>{policy='never';}}).execute('browser_open',{url:'https://example.com/'}),/策略/);
+  let enabled=true; await assert.rejects(createBrowserTools({...base,browser,enabled:()=>enabled,approve:async()=>{enabled=false;}}).execute('browser_open',{url:'https://example.com/'}),/关闭|策略/);
   const c=new AbortController(); c.abort(); await assert.rejects(createBrowserTools({...base,browser}).execute('browser_open',{url:'https://example.com/'},{signal:c.signal}),/停止/);
   assert.equal(opened,0);
+});
+test('site CDP permission is checked before and after approval', async () => {
+  let allowed = true, calls = 0;
+  const options = { ...base, cdpEnabled: () => true, cdpAllowed: () => allowed,
+    browser: { ...base.browser, cdp: async () => { calls++; return { result: {} }; } } };
+  allowed = false;
+  await assert.rejects(createBrowserTools(options).execute('browser_cdp', { tab_id: 'tab1', method: 'Runtime.evaluate' }), /此网站.*CDP/);
+  allowed = true;
+  await assert.rejects(createBrowserTools({ ...options, approve: async () => { allowed = false; } }).execute('browser_cdp',
+    { tab_id: 'tab1', method: 'Runtime.evaluate' }), /审批期间.*CDP/);
+  assert.equal(calls, 0);
 });
 test('approved target fingerprint is rechecked; external page cannot silently replace target', async () => {
   let acted=false,version=2;

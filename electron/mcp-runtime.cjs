@@ -12,6 +12,7 @@ const { commandEnvironment, stopProcessTree } = require('./agent-command.cjs');
 const { createMcpContext, contextCapabilities } = require('./mcp-context.cjs');
 const { createMcpOAuth } = require('./mcp-oauth.cjs');
 const { oauthConfigKey } = require('./mcp-store.cjs');
+const { mcpPolicyAllowed } = require('./permission-policy.cjs');
 const MAX_TOOLS = 96;
 const MAX_RESULT = 64_000;
 const hash = (value) => crypto.createHash('sha256').update(value).digest('hex').slice(0, 10);
@@ -96,7 +97,7 @@ function createMcpRuntime({ store, getWorkspaceRoot, environment = async () => p
   async function connectNow(id) {
     if (entries.get(id)?.status === 'connected') return snapshot();
     await dispose(entries.get(id));
-    const { config, secrets } = await store.load(id);
+    const { config, secrets, oauthRevision } = await store.load(id);
     await authorizeConnect(config);
     const secretValues = [...Object.values(secrets.env), ...Object.values(secrets.headers), secrets.token].filter(Boolean);
     const entry = { config, generation: crypto.randomUUID(), revision: 0, status: 'connecting', tools: [], calls: new Set(), secretValues,
@@ -121,7 +122,7 @@ function createMcpRuntime({ store, getWorkspaceRoot, environment = async () => p
         entry.transport.stderr?.on('data', () => {});
       } else if(config.authMode==='oauth') {
         if(!secrets.oauth?.tokens?.access_token)throw new Error('此MCP服务需要网页登录，请点击“授权并连接”。');
-        entry.oauthSession=oauth.client(config,secrets,{secretValues,onSseEnd:()=>{if(['connecting','connected'].includes(entry.status))void entry.transport?.close();},guard:async()=>{if(entries.get(id)!==entry||!['connecting','connected'].includes(entry.status))throw new Error('MCP连接已变化。');}});
+        entry.oauthSession=oauth.client(config,secrets,{oauthRevision,secretValues,onSseEnd:()=>{if(['connecting','connected'].includes(entry.status))void entry.transport?.close();},guard:async()=>{if(entries.get(id)!==entry||!['connecting','connected'].includes(entry.status))throw new Error('MCP连接已变化。');}});
         const Transport = config.transport === 'sse' ? SSEClientTransport : StreamableHTTPClientTransport;
         entry.transport=new Transport(new URL(config.url),{authProvider:entry.oauthSession.provider,requestInit:{redirect:'error'},reconnectionOptions:{maxRetries:0},fetch:entry.oauthSession.transportFetch});
       } else {
@@ -163,7 +164,7 @@ function createMcpRuntime({ store, getWorkspaceRoot, environment = async () => p
   }
   function agentTools({ readOnly = false, guard, approve, policy, fullAccess = () => false }) {
     const captured = new Map();
-    if (!require('./permission-policy.cjs').toolPolicyAllowed(policy(), fullAccess())) return { definitions: [], execute: async () => { throw new Error('当前策略不允许 MCP 工具。'); } };
+    if (!mcpPolicyAllowed(policy(), fullAccess())) return { definitions: [], execute: async () => { throw new Error('当前策略不允许 MCP 工具。'); } };
     for (const entry of entries.values()) if (entry.status === 'connected') for (const tool of entry.tools) {
       if (captured.size >= MAX_TOOLS) break;
       if (readOnly && !(tool.annotations?.readOnlyHint === true && entry.config.readOnlyTools.includes(tool.name))) continue;
@@ -171,7 +172,7 @@ function createMcpRuntime({ store, getWorkspaceRoot, environment = async () => p
       captured.set(name, { entry, tool, generation: entry.generation, revision: entry.revision, validate: validator.getValidator(tool.inputSchema) });
     }
     function current(item) {
-      if (!require('./permission-policy.cjs').toolPolicyAllowed(policy(), fullAccess())) throw new Error('当前策略不允许 MCP 调用。');
+      if (!mcpPolicyAllowed(policy(), fullAccess())) throw new Error('当前策略不允许 MCP 调用。');
       if (entries.get(item.entry.config.id) !== item.entry || item.entry.status !== 'connected' || item.entry.generation !== item.generation || item.entry.revision !== item.revision) throw new Error('MCP 连接或工具目录已变化，请重新发起任务。');
     }
     const contextual = contexts.agentTools({ readOnly, guard, approve, policy, fullAccess, limit: Math.max(0, MAX_TOOLS - captured.size) });

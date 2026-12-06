@@ -1,11 +1,59 @@
-import React, { useEffect, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { ChevronLeft, ChevronRight, ExternalLink, FileText, FolderOpen, LoaderCircle, RotateCw, Search } from 'lucide-react';
 import { MessageContent } from './message-content.jsx';
-import { messagePathName } from '../lib/message-paths.js';
+import { messagePathName, sourceLocationLabel } from '../lib/message-paths.js';
 const readable = error => String(error.message || error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
 const parent = value => value.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '') || value;
 
-export function MessageFilesPanel({ workspaceRoot, request, onPath }) {
+function SourceReference({ request, workspaceRoot, active }) {
+  const [result, setResult] = useState(null);
+  const [error, setError] = useState('');
+  const targetRow = useRef(null);
+  useEffect(() => {
+    let current = true;
+    window.scodex.previewSourceReference(request.reference, workspaceRoot).then(value => {
+      if (current) setResult(value);
+    }).catch(caught => { if (current) setError(readable(caught)); });
+    return () => { current = false; };
+  }, [request, workspaceRoot]);
+  useLayoutEffect(() => {
+    if (!active || !result || !targetRow.current) return;
+    targetRow.current.scrollIntoView({ block: 'center', inline: 'nearest' });
+    targetRow.current.focus({ preventScroll: true });
+  }, [active, result]);
+  const label = sourceLocationLabel(request.reference);
+  return <section className="workspace-file-tool source-reference" aria-label="源码定位" aria-busy={!result && !error}>
+    <div className="message-file-preview-toolbar"><FileText size={15} aria-hidden="true" />
+      <strong title={result?.path || request.reference.path}>{result?.displayPath || request.reference.path}</strong>
+      <span className="source-reference-label">{label || '只读源码'}</span>
+    </div>
+    {error ? <p className="workspace-file-status error" role="alert">{error}</p> : !result
+      ? <div className="workspace-file-status" role="status"><LoaderCircle size={16} className="spin" />正在定位源码</div>
+      : <>
+        <div className="source-reference-lines" tabIndex={0} role="region" aria-label="源码片段">
+          {result.lines.map(row => {
+            const isAnchor = row.number === (result.line || 1);
+            const selected = result.line && row.number >= result.line && row.number <= (result.endLine || result.line);
+            return <div className={'source-reference-row' + (selected ? ' is-target' : '')} key={row.number} data-line={row.number}
+              ref={isAnchor ? targetRow : undefined} tabIndex={isAnchor ? -1 : undefined}>
+              <span className="source-reference-number" aria-label={`第 ${row.number} 行`}>{row.number}</span>
+              <code>{row.clippedBefore && '…'}{row.cursor === undefined ? row.text : <>{row.text.slice(0, row.cursor)}<mark className="source-reference-column">{row.text[row.cursor] || ' '}</mark>{row.text.slice(row.cursor + 1)}</>}{row.clippedAfter && '…'}</code>
+            </div>;
+          })}
+        </div>
+        <div className="source-reference-footer">显示第 {result.lines[0].number}–{result.lines.at(-1).number} 行 / 共 {result.totalLines} 行 · 只读{result.rangeClipped && ' · 引用范围仅预览起始部分'}</div>
+      </>}
+  </section>;
+}
+
+export function MessageFilesPanel({ workspaceRoot, request, onPath, active }) {
+  const current = !request?.workspaceRoot || request.workspaceRoot === workspaceRoot ? request : null;
+  return current?.reference
+    ? <SourceReference key={current.id} workspaceRoot={workspaceRoot} request={current} active={active} />
+    : <BrowseMessageFiles workspaceRoot={workspaceRoot} request={current} onPath={onPath} />;
+}
+
+function BrowseMessageFiles({ workspaceRoot, request, onPath }) {
   const [grant, setGrant] = useState(null);
   const [directory, setDirectory] = useState('');
   const [listing, setListing] = useState(null);

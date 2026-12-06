@@ -15,7 +15,14 @@ const layoutOnly = process.env.SCODEX_WORKSPACE_LAYOUT_ONLY === '1';
 let app, socket, page, server, base, chunks = 0;
 const persist = () => fs.writeFile(path.join(output, 'workspace-model-ui.json'), json(report, null, 2));
 async function check(name, fn) { report.checks.push({ name, status: 'passed', evidence: await fn() }); await persist(); console.log('PASS ' + name); }
-async function click(css, text) { await wait(() => page.evaluate('(()=>{const e=[...document.querySelectorAll(' + json(css) + ')].find(e=>' + (text ? 'e.textContent.trim()===' + json(text) : 'true') + ');if(!e||e.disabled)return false;e.click();return true})()'), 'Click ' + (text || css)); }
+async function click(css, text) {
+  if (css === '[aria-label="模型与连接"]') {
+    await click('.task-topbar [aria-label="聊天选项"]');
+    await click('.workspace-chat-header-menu [data-action="chat-tools"]');
+    css = '.workspace-chat-header-submenu [data-action="model-dialog"]';
+  }
+  await wait(() => page.evaluate('(()=>{const e=[...document.querySelectorAll(' + json(css) + ')].find(e=>' + (text ? 'e.textContent.trim()===' + json(text) : 'true') + ');if(!e||e.disabled)return false;e.click();return true})()'), 'Click ' + (text || css));
+}
 async function input(css, value) { await page.evaluate('(()=>{const e=document.querySelector(' + json(css) + ');if(!e)throw Error("Missing input");e.focus();const p=e instanceof HTMLSelectElement?HTMLSelectElement.prototype:e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(p,"value").set.call(e,' + json(value) + ');e.dispatchEvent(new Event(e instanceof HTMLSelectElement?"change":"input",{bubbles:true}));})()'); }
 const getSaved = () => page.evaluate('window.scodex.getModelConnection()');
 const values = () => page.evaluate('Object.fromEntries(["model-api-key","model-subagent-api-key","model-advisor-api-key","model-default","model-subagent","model-advisor"].map(id=>[id,document.getElementById(id).value]))');
@@ -56,20 +63,20 @@ async function main() {
     await input('#model-api-key', nextKeys.main); await input('#model-subagent-api-key', nextKeys.subagent); await input('#model-advisor-api-key', nextKeys.advisor);
     await input('#model-default', 'm2'); await input('#model-subagent', 'c2'); await input('#model-advisor', 'a2'); await input('#model-service-note', '主模型备注已更改');
     await input('#model-base-url', base + '/main-edited/v1'); await input('#model-subagent-base-url', base + '/child-edited/v1'); await input('#model-advisor-base-url', base + '/advisor-edited/v1');
-    await click('.model-role-save', '保存模型一'); await wait(async () => (await getSaved()).model === 'm2', 'Main persisted');
+    await click('.model-role-save', '保存模型1'); await wait(async () => (await getSaved()).model === 'm2', 'Main persisted');
     let draft = await values(), saved = await getSaved(); assert.equal(draft['model-api-key'], ''); assert.equal(draft['model-subagent-api-key'], nextKeys.subagent); assert.equal(draft['model-advisor-api-key'], nextKeys.advisor); assert.equal(draft['model-subagent'], 'c2'); assert.equal(saved.subagentModel, 'c1'); assert.equal(saved.advisorModel, 'a1'); assert.equal(saved.note, '主模型备注已更改');
-    await input('#model-subagent-base-url', 'invalid-address'); await click('.model-role-save', '保存模型二'); await wait(() => page.evaluate('Boolean(document.querySelector(".model-message.error"))'), 'Rejected invalid URL');
+    await input('#model-subagent-base-url', 'invalid-address'); await click('.model-role-save', '保存模型2'); await wait(() => page.evaluate('Boolean(document.querySelector(".model-message.error"))'), 'Rejected invalid URL');
     draft = await values(); assert.equal(draft['model-subagent-api-key'], nextKeys.subagent); assert.equal(draft['model-advisor-api-key'], nextKeys.advisor); assert.equal((await getSaved()).subagentModel, 'c1');
-    await input('#model-subagent-base-url', base + '/child-edited/v1'); await click('.model-role-save', '保存模型二'); await wait(async () => (await getSaved()).subagentModel === 'c2', 'Child persisted');
+    await input('#model-subagent-base-url', base + '/child-edited/v1'); await click('.model-role-save', '保存模型2'); await wait(async () => (await getSaved()).subagentModel === 'c2', 'Child persisted');
     draft = await values(); assert.equal(draft['model-subagent-api-key'], ''); assert.equal(draft['model-advisor-api-key'], nextKeys.advisor); assert.equal((await getSaved()).advisorModel, 'a1');
-    await click('.model-role-save', '保存模型三'); await wait(async () => (await getSaved()).advisorModel === 'a2', 'Advisor persisted');
+    await click('.model-role-save', '保存模型3'); await wait(async () => (await getSaved()).advisorModel === 'a2', 'Advisor persisted');
     const disk = await fs.readFile(path.join(profile, 'model-connection.json'), 'utf8'); for (const key of [...Object.values(keys), ...Object.values(nextKeys)]) assert.ok(!disk.includes(key));
     return { independentRoles: 3, errorRetainsInputs: true, encrypted: true };
   });
   await check('all-role-model-discovery-and-complete-config-persist', async () => {
     await click('.model-small-button', '获取模型列表'); await wait(() => page.evaluate('document.querySelector("#model-default option")?.value==="main-discovered"'), 'Main discovery');
-    await click('.model-small-button', '获取模型二列表'); await wait(() => page.evaluate('Boolean(document.querySelector("#model-subagent option[value=subagent-discovered]"))'), 'Child discovery');
-    await click('.model-small-button', '获取模型三列表'); await wait(() => page.evaluate('Boolean(document.querySelector("#model-advisor option[value=advisor-discovered]"))'), 'Advisor discovery');
+    await click('.model-small-button', '获取模型2列表'); await wait(() => page.evaluate('Boolean(document.querySelector("#model-subagent option[value=subagent-discovered]"))'), 'Child discovery');
+    await click('.model-small-button', '获取模型3列表'); await wait(() => page.evaluate('Boolean(document.querySelector("#model-advisor option[value=advisor-discovered]"))'), 'Advisor discovery');
     await input('#model-subagent', 'subagent-discovered'); await input('#model-advisor', 'advisor-discovered');
     await click('.model-save-button'); await wait(async () => (await getSaved()).advisorModel === 'advisor-discovered', 'All saved');
     await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }); await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 }); await wait(() => page.evaluate('!document.querySelector("dialog.model-connection-dialog")'), 'Escape closes');

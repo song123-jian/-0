@@ -1,15 +1,14 @@
-export const MODEL_MODES = [
-  { id: 'main', label: '模式一' },
-  { id: 'subagent', label: '模式二' },
-  { id: 'advisor', label: '模式三' },
-];
+import modeDefinitions from '../../electron/model-modes.cjs';
+
+const { MODEL_MODES, modeField, credentialField, modeRoutingError, singleModeDirectMode, effectiveModelMode } = modeDefinitions;
+export { MODEL_MODES, modeRoutingError, singleModeDirectMode, effectiveModelMode };
 
 export function chatModelMode(value) {
   return MODEL_MODES.some((mode) => mode.id === value) ? value : 'main';
 }
 
 export function configuredConnectionModels(state, mode = 'main') {
-  const field = mode === 'subagent' ? 'subagentModels' : mode === 'advisor' ? 'advisorModels' : 'models';
+  const field = modeField(mode, 'models');
   if (state?.connection) return Array.isArray(state.connection[field]) ? state.connection[field] : [];
   return mode === 'main' && state?.model ? [state.model] : [];
 }
@@ -23,21 +22,30 @@ export function connectionModels(state, mode = 'main') {
 
 export function chatModel(state, chat, mode = chatModelMode(chat?.modelMode)) {
   const models = connectionModels(state, mode);
-  const field = mode === 'subagent' ? 'subagentModel' : mode === 'advisor' ? 'advisorModel' : 'model';
+  const field = modeField(mode, 'model');
   const candidates = [chat?.modelSelections?.[mode], ...(chatModelMode(chat?.modelMode) === mode ? [chat?.model] : []), state?.connection?.[field]];
   return candidates.find((model) => models.includes(model)) || models[0] || '';
 }
 
 export function modelModeError(state, mode) {
-  const label = MODEL_MODES.find((item) => item.id === mode)?.label || '所选模式';
-  const credential = mode === 'subagent' ? 'hasSubagentCredential' : mode === 'advisor' ? 'hasAdvisorCredential' : 'hasCredential';
-  if (!configuredConnectionModels(state, mode).length || state?.connection?.[credential] === false || mode === 'advisor' && !state?.connection?.advisorModel) return `${label}尚未配置完整，请在“模型与连接”中配置对应模型和 API Key。`;
+  const label = MODEL_MODES.find((item) => item.id === mode)?.label || '所选模型';
+  const routeError = modeRoutingError(state?.connection, mode);
+  if (routeError) return routeError;
+  const credential = credentialField(mode), model = state?.connection?.[modeField(mode, 'model')];
+  if (!configuredConnectionModels(state, mode).length || state?.connection?.[credential] === false || mode !== 'main' && !model) return `${label}尚未配置完整，请在“模型与连接”中配置对应模型和 API Key。`;
   return '';
 }
 
-export function replaceModelList(connection, fetched) {
+export function replaceModelList(connection, fetched, mode = 'main') {
   const models = [...new Set(fetched)];
   if (!models.length) throw new Error('服务返回的模型列表为空。');
+  if (mode !== 'main') {
+    const modelField = modeField(mode, 'model'), modelsField = modeField(mode, 'models');
+    const endpointField = modeField(mode, 'baseUrl');
+    const separate = connection[endpointField] && connection.baseUrl && connection[endpointField] !== connection.baseUrl;
+    const current = connection[modelField] || (mode === 'subagent' && !separate ? connection.model : '');
+    return { ...connection, [modelsField]: models, [modelField]: models.includes(current) ? current : models[0] };
+  }
   const model = models.includes(connection.model) ? connection.model : models[0];
   const separate = connection.subagentBaseUrl && connection.baseUrl && connection.subagentBaseUrl !== connection.baseUrl;
   const childModels = Array.isArray(connection.subagentModels) ? connection.subagentModels : models;

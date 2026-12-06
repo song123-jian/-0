@@ -1,0 +1,33 @@
+.agents-settings-entry { display:flex; align-items:center; gap:12px; width:100%; min-width:0; padding:18px 16px; border:1px solid var(--line); border-radius:10px; background:var(--paper); color:var(--ink); font:inherit; text-align:left; cursor:pointer; }
+.agents-settings-entry:hover { background:var(--surface); }
+.agents-settings-entry > svg { flex-shrink:0; }
+.agents-settings-entry > span { display:flex; flex:1; min-width:0; flex-direction:column; gap:4px; }
+.agents-settings-entry strong { font-size:14px; line-height:20px; font-weight:500; }
+.agents-settings-entry small { color:var(--muted); font-size:12px; line-height:18px; }
+.agents-settings-notice { font-size:13px; line-height:20px; color:var(--muted); }
+.agents-editor-dialog { width:min(880px, calc(100vw - 48px)); max-width:none; height:min(740px, calc(100vh - 64px)); max-height:none; box-sizing:border-box; margin:auto; padding:0; border:1px solid var(--line); border-radius:14px; background:var(--paper, #fff); color:var(--ink, #24272b); font-family:var(--ui-font-family, inherit); box-shadow:0 18px 60px #0003; }
+.agents-editor-dialog[open] { display:flex; flex-direction:column; }
+.agents-editor-dialog::backdrop { background:#0005; }
+.agents-editor-heading { display:flex; flex-shrink:0; align-items:flex-start; justify-content:space-between; gap:16px; padding:22px 24px 12px; }
+.agents-editor-heading h2 { margin:0 0 6px; font-size:20px; font-weight:600; line-height:28px; }
+.agents-editor-heading p { margin:0; color:var(--muted); font-size:12px; line-height:18px; }
+.agents-editor-toolbar { display:flex; flex-shrink:0; align-items:center; justify-content:space-between; gap:12px; padding:0 24px 12px; border-bottom:1px solid var(--line); }
+.agents-editor-toolbar > span { min-width:0; overflow:hidden; text-overflow:ellipsis; white-space:nowrap; color:var(--muted); font-size:12px; }
+.agents-editor-toolbar button { flex-shrink:0; font-size:13px; }
+.agents-editor-content { display:flex; flex:1; min-height:100px; overflow:hidden; padding:18px 24px; font-size:14px; line-height:22px; }
+.agents-editor-content textarea { display:block; flex:1; box-sizing:border-box; width:100%; height:100%; min-width:0; min-height:100px; resize:none; padding:12px; border:1px solid var(--line); border-radius:8px; background:var(--paper); color:inherit; font:14px/22px Consolas, 'Cascadia Code', 'Microsoft YaHei UI', monospace; tab-size:2; }
+.agents-editor-content textarea:focus-visible { outline:2px solid var(--accent); outline-offset:2px; }
+.agents-editor-preview { flex:1; min-width:0; overflow:auto; overflow-wrap:anywhere; }
+.agents-editor-preview .assistant-message-content { font:inherit; }
+.agents-editor-placeholder { margin:0; color:var(--muted); }
+.agents-editor-warning, .agents-editor-note { flex-shrink:0; margin:12px 24px 0; font-size:12px; line-height:18px; overflow-wrap:anywhere; }
+.agents-editor-warning { padding:10px 12px; border:1px solid #d5b774; border-radius:8px; color:var(--ink); background:color-mix(in srgb, #c79628 12%, var(--paper)); }
+.agents-editor-warning span { display:block; color:var(--muted); }
+.agents-editor-note { color:var(--muted); }
+.agents-editor-error { display:flex; flex-shrink:0; align-items:center; justify-content:space-between; gap:12px; margin:0 24px 12px; padding:10px 12px; border:1px solid #d49a94; border-radius:8px; font-size:13px; line-height:20px; overflow-wrap:anywhere; }
+.agents-editor-error p { margin:0; }
+.agents-editor-error button { flex-shrink:0; }
+.agents-editor-footer { display:flex; flex-shrink:0; align-items:center; gap:10px; padding:14px 24px; border-top:1px solid var(--line); }
+.agents-editor-footer > span { flex:1; color:var(--muted); font-size:12px; line-height:18px; }
+.agents-editor-footer button { font-size:13px; }
+@media(max-width:600px) { .agents-editor-dialog { width:calc(100vw - 20px); height:calc(100vh - 32px); } .agents-editor-heading { padding:16px 16px 12px; } .agents-editor-toolbar { padding:0 16px 10px; } .agents-editor-content { padding:14px 16px; } .agents-editor-warning, .agents-editor-note { margin-left:16px; margin-right:16px; } .agents-editor-error { margin-left:16px; margin-right:16px; flex-wrap:wrap; } .agents-editor-footer { padding:12px 16px; } }

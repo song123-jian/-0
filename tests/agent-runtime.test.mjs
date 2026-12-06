@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const { readCompletion, runModelTask } = require('../electron/agent-runtime.cjs');
+const { readCompletion, runModelTask, trackWriteVerification } = require('../electron/agent-runtime.cjs');
 const { normalizeLibrary } = require('../electron/conversations.cjs');
 const { createVisualizationTools } = require('../electron/visualization-tools.cjs');
 const connection = { endpoint: 'http://127.0.0.1/v1/chat/completions', model: 'fixture', apiKey: 'test-only' };
@@ -16,6 +16,43 @@ const delta = (value, finish_reason = null) => ({ choices: [{ delta: value, fini
 const toolReply = (name = 'read_file', args = '{"path":"文件.txt"}') => stream([
   delta({ tool_calls: [{ index: 0, id: 'call_中文'.replace('中文', 'file'), type: 'function', function: { name, arguments: args } }] }), delta({}, 'tool_calls'),
 ]);
+
+test('a role removed from a new round cannot run, and the next selector sees completed work', async () => {
+  const verification = { type: 'function', function: { name: 'run_command' } };
+  let committed = false;
+  const allowed = [], requested = [];
+  await runModelTask({ connection, messages: [{ role: 'system', content: 'original rules' }],
+    tools: [...tools, verification],
+    selectRoundControls: available => ({
+      tools: available.filter(tool => tool.function.name === (committed ? 'run_command' : 'read_file')),
+      instruction: committed ? 'verify' : 'collect evidence',
+    }),
+    executeTool: async name => { allowed.push(name); if (name === 'read_file') committed = true; return { ok: true }; },
+    fetchImpl: async (_, init) => {
+      const body = JSON.parse(init.body);
+      requested.push(body);
+      if (requested.length < 3) return toolReply();
+      if (requested.length === 3) return toolReply('run_command', '{}');
+      return stream([delta({ content: 'checked' }), delta({}, 'stop')]);
+    },
+  });
+  assert.deepEqual(allowed, ['read_file', 'run_command']);
+  assert.deepEqual(requested.map(body => body.tools.map(tool => tool.function.name)),
+    [['read_file'], ['run_command'], ['run_command'], ['run_command']]);
+  assert.equal(requested[0].messages[0].content, 'original rules\n\ncollect evidence');
+  assert.equal(requested[1].messages[0].content, 'original rules\n\nverify');
+  assert.match(requested[2].messages.at(-1).content, /当前模式没有开放此工具/);
+});
+
+test('resumed GUI logs use the actual test command and ignore unrelated successful commands', () => {
+  const logs = [
+    { status: 'succeeded', name: 'edit_file', path: 'app.cjs', endedAt: '2026-12-05T01:00:00Z' },
+    { status: 'succeeded', name: 'run_command', detail: 'Get-Location', exitCode: 0, endedAt: '2026-12-05T01:00:01Z' },
+  ];
+  assert.equal(trackWriteVerification(undefined, logs).missing(), 'app.cjs');
+  logs.push({ status: 'succeeded', name: 'run_command', detail: 'node --test app.test.cjs', exitCode: 0, endedAt: '2026-12-05T01:00:02Z' });
+  assert.equal(trackWriteVerification(undefined, logs).missing(), '');
+});
 
 test('completed tool calls execute without waiting for a gateway to close its stream', async () => {
   let cancelled = false, requests = 0; const events = [];
@@ -31,6 +68,106 @@ test('completed tool calls execute without waiting for a gateway to close its st
   assert.ok(events.some(event => event.type === 'phase' && event.phase === 'tool-input'));
 });
 
+test('implementation request cannot finish with a plan before using a tool', async () => {
+  let requests = 0, executed = 0;
+  const actionTools = [...tools, { type: 'function', function: { name: 'write_file', parameters: { type: 'object' } } }];
+  const result = await runModelTask({ connection, messages: [{ role: 'user', content: '按方案实施' }], tools: actionTools,
+    requireToolAction: true, executeTool: async () => { executed++; return { ok: true }; },
+    fetchImpl: async () => {
+      requests++;
+      if (requests === 1) return stream([delta({ content: '实施方案：先检查文件。' }), delta({}, 'stop')]);
+      if (requests === 2) return toolReply();
+      if (requests === 3) return stream([delta({ content: '文件已读取，下一步修改。' }), delta({}, 'stop')]);
+      if (requests === 4) return toolReply('write_file');
+      return stream([delta({ content: '文件已修改并核对。' }), delta({}, 'stop')]);
+    } });
+  assert.equal(requests, 5);
+  assert.equal(executed, 2);
+  assert.equal(result.operations, 2);
+});
+
+test('repeated plan-only answers fail honestly instead of claiming implementation', async () => {
+  let requests = 0;
+  await assert.rejects(runModelTask({ connection, messages: [{ role: 'user', content: '按方案实施' }], tools, requireToolAction: true,
+    executeTool: async () => ({ ok: true }), fetchImpl: async () => { requests++; return stream([delta({ content: '我会实施。' }), delta({}, 'stop')]); } }), /没有成功执行实施操作/);
+  assert.ok(requests >= 2 && requests <= 3);
+});
+
+test('registering an implementation plan does not satisfy an implementation request', async () => {
+  let requests = 0;
+  const actionTools = [...tools, { type: 'function', function: { name: 'register_implementation_plan', parameters: { type: 'object' } } },
+    { type: 'function', function: { name: 'write_file', parameters: { type: 'object' } } }];
+  const result = await runModelTask({ connection, messages: [{ role: 'user', content: '请实施文件修改' }], tools: actionTools,
+    requireToolAction: true, executeTool: async () => ({ ok: true }),
+    fetchImpl: async () => {
+      requests++;
+      if (requests === 1) return toolReply('register_implementation_plan', '{"fragments":[]}');
+      if (requests === 2) return stream([delta({ content: '方案已登记，任务完成。' }), delta({}, 'stop')]);
+      if (requests === 3) return toolReply('write_file');
+      return stream([delta({ content: '文件已修改。' }), delta({}, 'stop')]);
+    } });
+  assert.equal(requests, 4);
+  assert.equal(result.operations, 2);
+});
+
+test('external browser reads do not satisfy an implementation request', async () => {
+  let requests = 0;
+  const actionTools = ['external_browser_snapshot', 'external_browser_screenshot', 'write_file']
+    .map(name => ({ type: 'function', function: { name, parameters: { type: 'object' } } }));
+  const result = await runModelTask({ connection, messages: [{ role: 'user', content: '按方案实施' }], tools: actionTools,
+    requireToolAction: true, executeTool: async () => ({ ok: true }),
+    fetchImpl: async () => {
+      requests++;
+      if (requests === 1) return toolReply('external_browser_snapshot');
+      if (requests === 2) return toolReply('external_browser_screenshot');
+      if (requests === 3) return stream([delta({ content: '已查看页面，稍后实施。' }), delta({}, 'stop')]);
+      if (requests === 4) return toolReply('write_file');
+      return stream([delta({ content: '修改已完成。' }), delta({}, 'stop')]);
+    } });
+  assert.equal(requests, 5);
+  assert.equal(result.operations, 3);
+});
+
+test('browser navigation does not satisfy an implementation request', async () => {
+  let requests = 0;
+  const navigation = ['browser_open', 'browser_scroll', 'browser_close'];
+  const actionTools = [...navigation, 'write_file']
+    .map(name => ({ type: 'function', function: { name, parameters: { type: 'object' } } }));
+  const result = await runModelTask({ connection, messages: [{ role: 'user', content: '按方案实施' }], tools: actionTools,
+    requireToolAction: true, executeTool: async () => ({ ok: true }),
+    fetchImpl: async () => {
+      requests++;
+      if (requests <= navigation.length) return toolReply(navigation[requests - 1]);
+      if (requests === 4) return stream([delta({ content: '已查看网页，实施完成。' }), delta({}, 'stop')]);
+      if (requests === 5) return toolReply('write_file');
+      return stream([delta({ content: '文件已修改。' }), delta({}, 'stop')]);
+    } });
+  assert.equal(requests, 6);
+  assert.equal(result.operations, 4);
+});
+
+test('goal completion waits for an implementation action but an honest block can finish', async () => {
+  let requests = 0;
+  const events = [];
+  const actionTools = [{ type: 'function', function: { name: 'write_file', parameters: { type: 'object' } } }];
+  const result = await runModelTask({ connection, messages: [{ role: 'user', content: '请实施文件修改' }], tools: actionTools,
+    goal: {}, requireToolAction: true, executeTool: async () => ({ ok: true }), emit: event => events.push(event),
+    fetchImpl: async () => {
+      requests++;
+      return requests === 1 ? toolReply('goal_finish', '{"status":"completed","summary":"已完成","evidence":"方案"}')
+        : requests === 2 ? toolReply('write_file')
+          : toolReply('goal_finish', '{"status":"completed","summary":"已完成","evidence":"文件已写入"}');
+    } });
+  assert.equal(requests, 3);
+  assert.equal(result.goalStatus, 'completed');
+  assert.ok(events.some(event => event.type === 'operation' && event.operation.name === 'goal_finish' && event.operation.status === 'failed'));
+
+  const blocked = await runModelTask({ connection, messages: [{ role: 'user', content: '请实施文件修改' }], tools: actionTools,
+    goal: {}, requireToolAction: true, executeTool: async () => ({ ok: true }),
+    fetchImpl: async () => toolReply('goal_finish', '{"status":"blocked","summary":"无法写入","evidence":"目标文件只读"}') });
+  assert.equal(blocked.goalStatus, 'blocked');
+});
+
 test('reasoning activity is visible as a phase without exposing private reasoning text', async () => {
   const events = [];
   await runModelTask({ connection, messages: [], emit: event => events.push(event), fetchImpl: async () => stream([
@@ -38,6 +175,16 @@ test('reasoning activity is visible as a phase without exposing private reasonin
   assert.ok(events.some(event => event.type === 'phase' && event.phase === 'reasoning'));
   assert.ok(!JSON.stringify(events).includes('private-chain-do-not-display'));
   assert.notEqual(events.find(event => event.type === 'request-metrics').firstTokenMs, null);
+});
+
+test('an optional usage-tail socket reset cannot invalidate already completed SSE content', async () => {
+  let failTail;
+  const response = new Response(new ReadableStream({ start(controller) {
+    failTail = () => controller.error(new TypeError('terminated', { cause: Object.assign(new Error('closed'), { code: 'UND_ERR_SOCKET' }) }));
+    controller.enqueue(Buffer.from('data: ' + JSON.stringify(delta({ content: 'done' }, 'stop')) + '\n\n'));
+  } }), { headers: { 'content-type': 'text/event-stream' } });
+  const message = await readCompletion(response, { usageGraceMs: 150, onDelta: failTail });
+  assert.equal(message.content, 'done');
 });
 
 test('incomplete optional usage trailers cannot block or invalidate a completed response', async () => {

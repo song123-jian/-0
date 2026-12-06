@@ -35,6 +35,29 @@ test('planning mode cannot start analysis or edit subagent tasks', async () => {
   assert.equal(started, 0);
 });
 
+test('App Server delegation exposes checkpoint-aware message, followup and resume with the saved scope', async () => {
+  const calls = [], prepared = [];
+  const saved = { id: 'sub_scope', mode: 'edit', paths: ['src/owned.txt'], status: 'cancelled' };
+  const coordinator = { list: id => { calls.push(['list', id]); return [saved]; },
+    read: async (id, parent) => { calls.push(['read', id, parent]); return saved; },
+    message: async (id, message, parent) => { calls.push(['message', id, message, parent]); return { id, queued: true }; },
+    followup: async (id, task, parent) => { calls.push(['followup', id, task, parent]); return { ...saved, status: 'running' }; } };
+  const delegation = createSubagentTools({ coordinator, parentRequestId: 'engine-parent', prepare: async args => prepared.push(args) });
+  assert.deepEqual(delegation.definitions.map(item => item.function.name),
+    ['subagent_start', 'subagent_list', 'subagent_message', 'subagent_followup', 'subagent_resume', 'subagent_wait', 'subagent_read', 'subagent_cancel']);
+  assert.deepEqual((await delegation.execute('subagent_list')).tasks, [saved]);
+  assert.equal((await delegation.execute('subagent_message', { task_id: saved.id, message: '核对当前文件后再继续' })).queued, true);
+  for (const name of ['subagent_followup', 'subagent_resume']) {
+    assert.equal((await delegation.execute(name, { task_id: saved.id, task: '从保存结果继续，避免重放' })).status, 'running');
+  }
+  assert.deepEqual(prepared, [{ mode: 'edit', paths: ['src/owned.txt'] }, { mode: 'edit', paths: ['src/owned.txt'] }]);
+  assert.ok(calls.every(call => call[0] === 'list' ? call[1] === 'engine-parent' : call.at(-1) === 'engine-parent'));
+  const restricted = createSubagentTools({ coordinator, parentRequestId: 'engine-parent', allowEdits: false });
+  await assert.rejects(restricted.execute('subagent_resume', { task_id: saved.id, task: '继续' }), /不允许恢复写入型子任务/);
+  saved.status = 'complete';
+  await assert.rejects(delegation.execute('subagent_resume', { task_id: saved.id, task: '继续' }), /已完成/);
+});
+
 test('main model delegates an edit, child uses its own connection, and main integrates the verified result', async (t) => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-subagent-runtime-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));

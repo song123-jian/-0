@@ -4,31 +4,59 @@ const { normalizeChatImages } = require('./chat-images.cjs');
 const { normalizeAttachmentRecords } = require('./chat-attachments.cjs');
 const { MAX_VISUALIZATIONS_PER_MESSAGE, normalizeVisualizationHtml, normalizeWidgetState } = require('./visualization-contract.cjs');
 const { normalizeCheckpoint } = require('./context-compaction.cjs');
+const { normalizeContextCycle } = require('./context-cycle.cjs');
+const { MODEL_MODES } = require('./model-modes.cjs');
+const { normalizeConversationGoal } = require('./conversation-goals.cjs');
+const { cloneHistoricalMessages } = require('./conversation-turns.cjs');
+const { isLegacyRecoverableNetworkMessage } = require('./model-network-errors.cjs');
 
 const MODES = ['answer', 'plan', 'code', 'office'];
+const CHAT_OUTPUT_KINDS = ['document', 'presentation', 'spreadsheet', 'site'];
+const SUMMARY_PAGE_LIMIT = 128_000;
+const OPERATION_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 const validMode = (mode) => MODES.includes(mode) ? mode : 'answer';
 const validEffort = (effort) => REASONING_EFFORTS.includes(effort) || ['none', 'minimal'].includes(effort);
 const validId = (id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(id) ? id : crypto.randomUUID();
 const validProjectId = (id) => typeof id === 'string' && /^[a-zA-Z0-9_-]{1,120}$/.test(id) ? id : '';
 const validModel = (model) => typeof model === 'string' && model.trim() && model.trim().length <= 200 && !/[\x00-\x20\x7f]/.test(model) ? model.trim() : '';
-const MODEL_MODES = ['main', 'subagent', 'advisor'];
-const validModelMode = (mode) => MODEL_MODES.includes(mode) ? mode : 'main';
-const normalizeModelSelections = (value) => Object.fromEntries(MODEL_MODES.filter((mode) => validModel(value?.[mode])).map((mode) => [mode, validModel(value[mode])]));
+const MODEL_MODE_IDS = MODEL_MODES.map(mode => mode.id);
+const validModelMode = (mode) => MODEL_MODE_IDS.includes(mode) ? mode : 'main';
+const normalizeModelSelections = (value) => Object.fromEntries(MODEL_MODE_IDS.filter((mode) => validModel(value?.[mode])).map((mode) => [mode, validModel(value[mode])]));
 
-function normalizeOperations(value) {
-  const previewIds = new Set((Array.isArray(value) ? value : []).filter((item) => item?.screenshot).slice(-4).map((item) => item.id));
+function normalizeOperations(value, contentLength) {
   let visualizationCount = 0;
-  return (Array.isArray(value) ? value : []).filter((item) => item && typeof item === 'object' && typeof item.name === 'string').map((item) => {
+  const items = (Array.isArray(value) ? value : []).filter((item) => item && typeof item === 'object' && typeof item.name === 'string');
+  const screenshots = new Map();
+  let screenshotBytes = 0;
+  for (let index = items.length - 1; index >= 0; index -= 1) {
+    if (!items[index].name.startsWith('image_') && index < items.length - 4) continue;
+    const screenshot = normalizeChatImages([items[index].screenshot])[0];
+    if (!screenshot) continue;
+    const bytes = Buffer.byteLength(screenshot.dataUrl, 'utf8');
+    if (screenshotBytes + bytes > OPERATION_SCREENSHOT_BYTES) continue;
+    screenshots.set(index, screenshot);
+    screenshotBytes += bytes;
+  }
+  return items.map((item, index) => {
     const operation = {
       id: validId(item.id), name: item.name.slice(0, 100), title: String(item.title || '').slice(0, 160),
       status: item.status === 'running' ? 'interrupted' : ['succeeded', 'failed', 'cancelled', 'interrupted', 'deferred'].includes(item.status) ? item.status : 'interrupted',
+      ...(Number.isInteger(item.contentOffset) && item.contentOffset >= 0 && item.contentOffset <= contentLength ? { contentOffset: item.contentOffset } : {}),
       detail: String(item.detail || ''), path: String(item.path || ''),
       output: String(item.output || ''), diff: String(item.diff || ''),
       startedAt: Number.isFinite(Date.parse(item.startedAt)) ? item.startedAt : '',
       endedAt: Number.isFinite(Date.parse(item.endedAt)) ? item.endedAt : '',
       ...(Number.isInteger(item.exitCode) || item.exitCode === null ? { exitCode: item.exitCode } : {}),
+      ...(typeof item.progressTarget === 'string' && !/[\u0000-\u001f\u007f]/u.test(item.progressTarget)
+        ? { progressTarget: item.progressTarget.slice(0, 120) } : {}),
+      ...(Array.isArray(item.readPaths) ? { readPaths: item.readPaths
+        .filter(value => typeof value === 'string' && value.length > 0 && value.length <= 32_767 && !/[\u0000-\u001f\u007f]/u.test(value)).slice(0, 6) } : {}),
+      ...(item.incompleteRead === true ? { incompleteRead: true } : {}),
       ...(item.truncated ? { truncated: true } : {}),
-      ...(previewIds.has(item.id) && typeof item.screenshot?.dataUrl === 'string' && item.screenshot.dataUrl.length <= 130000 && normalizeChatImages([item.screenshot]).length ? { screenshot: normalizeChatImages([item.screenshot])[0] } : {}),
+      ...(item.status === 'deferred' && ['duplicate', 'loop', 'directory-rules'].includes(item.deferredReason) ? { deferredReason: item.deferredReason } : {}),
+      ...(item.status === 'succeeded' && typeof item.completedEffectKey === 'string' && /^[a-f0-9]{64}$/.test(item.completedEffectKey)
+        ? { completedEffectKey: item.completedEffectKey } : {}),
+      ...(screenshots.has(index) ? { screenshot: screenshots.get(index) } : {}),
       ...(Array.isArray(item.plan) ? { plan: item.plan.filter((step) => step && typeof step.text === 'string' && ['pending', 'in_progress', 'completed'].includes(step.status)).map((step) => ({ text: step.text, status: step.status })) } : {}),
     };
     const value = item.visualization;
@@ -45,8 +73,15 @@ function normalizeOperations(value) {
 }
 
 function normalizeElapsed(message) {
-  const value = message.pending && Number.isFinite(message.startedAt) ? Math.max(0, Date.now() - message.startedAt) : message.elapsedMs;
+  const value = message.pending && Number.isFinite(message.startedAt) ? Math.max(0, Number(message.elapsedBeforeResume) || 0) + Math.max(0, Date.now() - message.startedAt) : message.elapsedMs;
   return Number.isFinite(value) && value >= 0 ? Math.min(604800000, Math.floor(value)) : null;
+}
+
+function normalizeReplyReference(value) {
+  if (!value || typeof value.messageId !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(value.messageId)
+    || !['user', 'assistant'].includes(value.role)) return null;
+  return { messageId: value.messageId, role: value.role,
+    excerpt: String(value.excerpt || '').replace(/\s+/g, ' ').trim().slice(0, 180) };
 }
 
 function normalizeMessage(message) {
@@ -57,7 +92,13 @@ function normalizeMessage(message) {
   try { attachments = normalizeAttachmentRecords(message.attachments); } catch { /* Keep the message if an old attachment is invalid. */ }
   return {
     id: validId(message.id), role: message.role, content: message.content,
+    ...(message.role === 'user' && typeof message.queueItemId === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(message.queueItemId) ? { queueItemId: message.queueItemId } : {}),
+    ...(message.role === 'assistant' && message.runtimeNarrative === true ? { runtimeNarrative: true } : {}),
+    ...(typeof message.createdAt === 'string' && Number.isFinite(Date.parse(message.createdAt)) ? { createdAt: new Date(message.createdAt).toISOString() } : {}),
+    ...(message.role === 'assistant' && !message.pending && typeof message.finishedAt === 'string' && Number.isFinite(Date.parse(message.finishedAt))
+      ? { finishedAt: new Date(message.finishedAt).toISOString() } : {}),
     ...(message.contextAction === true ? { contextAction: true } : {}),
+    ...(message.role === 'assistant' && normalizeContextCycle(message.contextCycle) && { contextCycle: normalizeContextCycle(message.contextCycle) }),
     ...(message.role === 'assistant' && normalizeCheckpoint(message.contextCheckpoint) ? { contextCheckpoint: normalizeCheckpoint(message.contextCheckpoint) } : {}),
     ...(message.role === 'assistant' && message.contextUsage && Number.isFinite(message.contextUsage.sentTokens) ? { contextUsage: {
       sentTokens: Math.max(0, Math.floor(message.contextUsage.sentTokens)),
@@ -65,15 +106,20 @@ function normalizeMessage(message) {
     } } : {}),
     ...(message.role === 'user' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(message.steering?.id || '') && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(message.steering?.requestId || '') ? { steering: {
       id: message.steering.id, requestId: message.steering.requestId,
-      status: ['accepted', 'expired', 'failed'].includes(message.steering.status) ? message.steering.status : 'expired',
+      status: ['accepted', 'expired', 'failed'].includes(message.steering.status) ? message.steering.status
+        : message.steering.status === 'queued' && message.steering.workspaceRoot ? 'queued' : 'expired',
+      ...(message.steering.status === 'queued' && typeof message.steering.workspaceRoot === 'string' && message.steering.workspaceRoot.length <= 32768
+        && !message.steering.workspaceRoot.includes('\0') ? { workspaceRoot: message.steering.workspaceRoot, scopeProjectId: validProjectId(message.steering.scopeProjectId) } : {}),
     } } : {}),
     ...(message.role === 'assistant' && Number.isInteger(message.finalContentOffset) && message.finalContentOffset > 0 && message.finalContentOffset < message.content.length ? { finalContentOffset: message.finalContentOffset } : {}),
-    ...(message.executionEnabled === true ? { executionEnabled: true } : {}),
-    ...(message.role === 'assistant' && Array.isArray(message.operations) && message.operations.length ? { operations: normalizeOperations(message.operations) } : {}),
+    ...(typeof message.executionEnabled === 'boolean' ? { executionEnabled: message.executionEnabled } : {}),
+    ...(message.role === 'assistant' && Array.isArray(message.operations) && message.operations.length ? { operations: normalizeOperations(message.operations, message.content.length) } : {}),
     ...(message.role === 'assistant' && /^[0-9a-f-]{36}$/i.test(message.fileChanges?.id || '') ? { fileChanges: { id: message.fileChanges.id } } : {}),
     mode: validMode(message.mode), skillName: String(message.skillName || '').slice(0, 160),
     ...(typeof message.skillId === 'string' && message.skillId.length <= 1024 && !/[\x00-\x1f\x7f]/.test(message.skillId) ? { skillId: message.skillId } : {}),
     contextName: String(message.contextName || '').slice(0, 200),
+    ...(message.role === 'user' && typeof message.fileContext === 'string' && !message.fileContext.includes('\0') ? { fileContext: message.fileContext.slice(0, 2 * 1024 * 1024) } : {}),
+    ...(message.role === 'user' && normalizeReplyReference(message.replyTo) ? { replyTo: normalizeReplyReference(message.replyTo) } : {}),
     ...(images.length ? { images } : {}),
     ...(attachments.length ? { attachments } : {}),
     modelMode: validModelMode(message.modelMode),
@@ -81,15 +127,11 @@ function normalizeMessage(message) {
     ...(validEffort(message.reasoningEffort) ? { reasoningEffort: message.reasoningEffort } : {}),
     ...(message.error ? { error: String(message.error) } : {}),
     ...(message.cancelled || message.pending ? { cancelled: true } : {}),
+    ...(message.role === 'assistant' && (message.resumable === true
+      || (!message.contextAction && isLegacyRecoverableNetworkMessage(message.error))) ? { resumable: true } : {}),
     ...(message.role === 'assistant' && elapsed !== null ? { elapsedMs: elapsed } : {}),
     ...(Number.isFinite(message.stoppedAfter) ? { stoppedAfter: Math.max(0, Math.min(3600, Math.floor(message.stoppedAfter))) } : {}),
   };
-}
-
-function normalizeRevisionOrigin(value) {
-  if (!value || !['edit', 'regenerate'].includes(value.kind)) return null;
-  const parentId = validProjectId(value.parentId), sourceMessageId = validProjectId(value.sourceMessageId), sourceUserMessageId = validProjectId(value.sourceUserMessageId);
-  return parentId && sourceMessageId && sourceUserMessageId ? { kind: value.kind, parentId, sourceMessageId, sourceUserMessageId } : null;
 }
 
 function createConversation(mode = 'answer', now = new Date().toISOString(), reasoningEffort) {
@@ -102,45 +144,51 @@ function createConversation(mode = 'answer', now = new Date().toISOString(), rea
 
 function normalizeQueuedMessages(value, now) {
   const seen = new Set();
-  return (Array.isArray(value) ? value : []).filter(item => {
+  const queued = [];
+  for (const item of Array.isArray(value) ? value : []) {
     if (!item || typeof item.id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(item.id) || seen.has(item.id)
-      || typeof item.text !== 'string' || !item.text.trim() || item.text.length > 64000 || item.text.includes('\0') || !validModel(item.model)) return false;
-    seen.add(item.id); return true;
-  }).slice(0, 20).map(item => ({ id: item.id, text: item.text.trim(), mode: validMode(item.mode),
-    modelMode: validModelMode(item.modelMode), model: validModel(item.model), executionEnabled: item.executionEnabled === true,
-    scopeProjectId: validProjectId(item.scopeProjectId), workspaceRoot: typeof item.workspaceRoot === 'string' && item.workspaceRoot.length <= 32768 && !item.workspaceRoot.includes('\0') ? item.workspaceRoot : '',
-    createdAt: Number.isFinite(Date.parse(item.createdAt)) ? item.createdAt : now,
-    ...(validEffort(item.reasoningEffort) ? { reasoningEffort: item.reasoningEffort } : {}) }));
+      || typeof item.text !== 'string' || item.text.length > 64000 || item.text.includes('\0') || !validModel(item.model)) continue;
+    const images = normalizeChatImages(item.images);
+    let attachments;
+    try { attachments = normalizeAttachmentRecords(item.attachments); } catch { continue; }
+    const fileContext = typeof item.fileContext === 'string' && item.fileContext.length <= 1_048_576 && !item.fileContext.includes('\0') ? item.fileContext.trim() : '';
+    if (!(item.text.trim() || images.length || attachments.length || fileContext)) continue;
+    seen.add(item.id);
+    queued.push({ id: item.id, text: item.text.trim(), mode: validMode(item.mode),
+      modelMode: validModelMode(item.modelMode), model: validModel(item.model), executionEnabled: item.executionEnabled === true,
+      scopeProjectId: validProjectId(item.scopeProjectId), workspaceRoot: typeof item.workspaceRoot === 'string' && item.workspaceRoot.length <= 32768 && !item.workspaceRoot.includes('\0') ? item.workspaceRoot : '',
+      createdAt: Number.isFinite(Date.parse(item.createdAt)) ? item.createdAt : now,
+      ...(validEffort(item.reasoningEffort) ? { reasoningEffort: item.reasoningEffort } : {}),
+      ...(images.length ? { images } : {}), ...(attachments.length ? { attachments } : {}), ...(fileContext ? { fileContext } : {}) });
+    if (queued.length === 20) break;
+  }
+  return queued;
 }
 
 function normalizeLibrary(value, now = new Date().toISOString()) {
   const legacy = Array.isArray(value);
-  const input = legacy ? [{ ...createConversation('answer', now), title: '导入的历史对话', messages: value }] : value?.conversations;
+  const input = legacy && value.length ? [{ ...createConversation('answer', now), title: '导入的历史对话', messages: value }] : value?.conversations;
   const seen = new Set();
-  const conversations = (Array.isArray(input) ? input : []).filter((entry) => entry && typeof entry === 'object').map((entry) => {
+  const entries = (Array.isArray(input) ? input : []).filter((entry) => entry && typeof entry === 'object');
+  const conversations = entries.map((entry) => {
     let id = validId(entry.id);
     if (seen.has(id)) id = crypto.randomUUID();
     seen.add(id);
     const messages = (Array.isArray(entry.messages) ? entry.messages : []).map(normalizeMessage).filter(Boolean);
     const queuedMessages = normalizeQueuedMessages(entry.queuedMessages, now);
-    const revisionId = validProjectId(entry.revisionId) || "initial", versionIds = new Set([revisionId]);
-    const revisionOrigin = normalizeRevisionOrigin(entry.revisionOrigin);
-    const revisions = (Array.isArray(entry.revisions) ? entry.revisions : []).slice(0, 19).filter(item => {
-      if (!item || !validProjectId(item.id) || versionIds.has(item.id)) return false; versionIds.add(item.id); return true;
-    }).map(item => {
-      const origin = normalizeRevisionOrigin(item.revisionOrigin);
-      return { id: item.id, label: String(item.label || "历史版本").replace(/[\r\n\x00-\x1f]+/g, " ").slice(0, 100),
-        createdAt: Number.isFinite(Date.parse(item.createdAt)) ? item.createdAt : now,
-        messages: (Array.isArray(item.messages) ? item.messages : []).map(normalizeMessage).filter(Boolean), ...(origin ? { revisionOrigin: origin } : {}) };
-    });
     return {
       id, title: String(entry.title || messages.find((item) => item.role === 'user')?.content || '新对话').replace(/[\r\n]+/g, ' ').slice(0, 100),
       createdAt: Number.isFinite(Date.parse(entry.createdAt)) ? entry.createdAt : now,
       updatedAt: Number.isFinite(Date.parse(entry.updatedAt)) ? entry.updatedAt : now,
       mode: validMode(entry.mode), draft: String(entry.draft || ''),
+      ...(entry.planMode === true ? { planMode: true } : {}),
+      ...(entry.draft && CHAT_OUTPUT_KINDS.includes(entry.draftOutputKind) ? { draftOutputKind: entry.draftOutputKind } : {}),
+      ...(typeof entry.summaryPage === 'string' ? { summaryPage: entry.summaryPage.slice(0, SUMMARY_PAGE_LIMIT), summaryPageOpen: entry.summaryPageOpen === true } : {}),
+      ...(normalizeReplyReference(entry.replyTo) && messages.some(message => message.id === entry.replyTo.messageId)
+        ? { replyTo: normalizeReplyReference(entry.replyTo) } : {}),
       ...(queuedMessages.length ? { queuedMessages, queuePaused: true } : {}),
       ...(entry.executionEnabled === true ? { executionEnabled: true } : {}),
-      goal: typeof entry.goal === 'string' ? entry.goal : '',
+      goal: normalizeConversationGoal(entry.goal),
       ...(entry.goalRun && typeof entry.goalRun === 'object' ? { goalRun: { status: ['completed','blocked','paused'].includes(entry.goalRun.status) ? entry.goalRun.status : 'paused', rounds: Math.max(0, Math.floor(Number(entry.goalRun.rounds) || 0)), summary: String(entry.goalRun.summary || '') } } : {}),
       ...(validEffort(entry.reasoningEffort) ? { reasoningEffort: entry.reasoningEffort } : {}),
       modelMode: validModelMode(entry.modelMode),
@@ -149,13 +197,60 @@ function normalizeLibrary(value, now = new Date().toISOString()) {
       ...(validProjectId(entry.projectId) ? { projectId: entry.projectId } : {}),
       ...(validProjectId(entry.parentId) && entry.parentId !== id ? { parentId: entry.parentId } : {}),
       pinned: Boolean(entry.pinned), unreadResult: entry.unreadResult === true, messages,
-      ...(entry.revisionId || revisions.length ? { revisionId, revisionLabel: String(entry.revisionLabel || '初始版本').replace(/[\r\n\x00-\x1f]+/g, ' ').slice(0, 100),
-        revisionCreatedAt: Number.isFinite(Date.parse(entry.revisionCreatedAt)) ? entry.revisionCreatedAt : now, revisions, ...(revisionOrigin ? { revisionOrigin } : {}) } : {}),
       archivedAt: Number.isFinite(Date.parse(entry.archivedAt)) ? entry.archivedAt : null,
     };
   });
-  if (!conversations.some((entry) => !entry.archivedAt)) conversations.unshift(createConversation('answer', now));
-  return { version: 2, activeId: conversations.some((entry) => entry.id === value?.activeId && !entry.archivedAt) ? value.activeId : conversations.find((entry) => !entry.archivedAt).id, conversations };
+  // Consume legacy alternatives as ordinary archived chats. The active chat's
+  // data is untouched, and the stable IDs also handle a partially migrated input.
+  entries.forEach((entry, index) => {
+    const chat = conversations[index];
+    for (const version of Array.isArray(entry.revisions) ? entry.revisions : []) {
+      if (!version || !validProjectId(version.id) || version.id === (entry.revisionId || 'initial') || !Array.isArray(version.messages)) continue;
+      const messages = version.messages.map(normalizeMessage).filter(Boolean);
+      if (!messages.some(message => message.content.trim() || message.error || message.operations?.length
+        || message.fileChanges || message.attachments?.length || message.images?.length || message.fileContext)) continue;
+      const id = 'legacy-' + crypto.createHash('sha256').update(JSON.stringify([chat.id, version.id])).digest('hex').slice(0, 32);
+      if (seen.has(id)) continue;
+      seen.add(id);
+      const time = Number.isFinite(Date.parse(version.createdAt)) ? version.createdAt : chat.updatedAt;
+      const label = String(version.label || '聊天记录').replace(/[\r\n\x00-\x1f]+/g, ' ').trim().slice(0, 39) || '聊天记录';
+      conversations.push({ id, title: `${chat.title.slice(0, 58)} · ${label}`, createdAt: time, updatedAt: time,
+        mode: chat.mode, draft: '', ...(chat.planMode ? { planMode: true } : {}), goal: '',
+        ...(chat.reasoningEffort ? { reasoningEffort: chat.reasoningEffort } : {}), modelMode: chat.modelMode,
+        ...(chat.modelSelections ? { modelSelections: chat.modelSelections } : {}), ...(chat.model ? { model: chat.model } : {}),
+        ...(chat.projectId ? { projectId: chat.projectId } : {}), parentId: chat.id, pinned: false, unreadResult: false,
+        messages: cloneHistoricalMessages(messages, id).map(normalizeMessage), archivedAt: time });
+    }
+  });
+  const activeId = value?.activeId === null || conversations.some(entry => entry.id === value?.activeId && !entry.archivedAt)
+    ? value.activeId : conversations.find(entry => !entry.archivedAt)?.id || null;
+  const draft = value?.composerDraft;
+  const composerDraft = typeof draft?.text === 'string' && draft.text.trim() ? {
+    text: draft.text,
+    projectId: validProjectId(draft.projectId),
+    mode: validMode(draft.mode),
+    ...(validEffort(draft.reasoningEffort) ? { reasoningEffort: draft.reasoningEffort } : {}),
+    modelMode: validModelMode(draft.modelMode),
+    ...(validModel(draft.model) ? { model: draft.model } : {}),
+    ...(draft.planMode === true ? { planMode: true } : {}),
+    ...(CHAT_OUTPUT_KINDS.includes(draft.draftOutputKind) ? { draftOutputKind: draft.draftOutputKind } : {}),
+  } : null;
+  return { version: 2, activeId, conversations, ...(composerDraft && { composerDraft }) };
 }
 
-module.exports = { createConversation, normalizeLibrary, normalizeOperations, validMode };
+function recoverQueuedSteering(library, isRequestActive = () => false) {
+  return { ...library, conversations: library.conversations.map(chat => {
+    const pending = new Set(chat.messages.filter(message => message.steering?.status === 'queued'
+      && !isRequestActive(message.steering.requestId)));
+    if (!pending.size) return chat;
+    const recoverable = [...pending].filter(message => message.steering.workspaceRoot).map(message => ({ ...message,
+      id: message.steering.id, text: message.content, scopeProjectId: message.steering.scopeProjectId, workspaceRoot: message.steering.workspaceRoot }));
+    const queuedMessages = normalizeQueuedMessages([...(chat.queuedMessages || []), ...recoverable], new Date().toISOString());
+    const recovered = new Set(queuedMessages.map(item => item.id));
+    const messages = chat.messages.filter(message => !pending.has(message) || !recovered.has(message.steering.id))
+      .map(message => pending.has(message) ? { ...message, steering: { ...message.steering, status: 'expired' } } : message);
+    return { ...chat, messages, ...(queuedMessages.length ? { queuedMessages, queuePaused: true } : {}) };
+  }) };
+}
+
+module.exports = { createConversation, normalizeLibrary, normalizeOperations, recoverQueuedSteering, validMode };

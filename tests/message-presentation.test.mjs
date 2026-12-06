@@ -69,6 +69,15 @@ test('nested lists, quotes and tables keep content while long cells remain separ
   assert.equal(parseInline(blocks[2].rows[0][0])[0].text, '文件|名');
 });
 
+test('task list markers expose checked state and leave task text intact', () => {
+  const blocks = parseMessageBlocks('1. 状态\n   - [ ] 未完成\n   - [x] 已完成\n   - 普通子项');
+  const tasks = blocks[0].items[0][1];
+  assert.deepEqual(tasks.taskItems, [false, true, null]);
+  assert.equal(tasks.items[0][0].text, '未完成');
+  assert.equal(tasks.items[1][0].text, '已完成');
+  assert.equal(tasks.items[2][0].text, '普通子项');
+});
+
 test('raw HTML remains text and incomplete markup does not discard answer content', () => {
   const input = '<img src=x onerror=alert(1)>\n未闭合 **强调\n' + String.fromCharCode(96) + 'inline';
   const blocks = parseMessageBlocks(input);
@@ -76,22 +85,43 @@ test('raw HTML remains text and incomplete markup does not discard answer conten
   assert.equal(parseInline(blocks[0].text).map((item) => item.text || '').join(''), input);
 });
 
+test('only explicit Markdown hard breaks create break tokens outside code spans', () => {
+  const input = ['普通', '同段  ', '两空格\\', '反斜杠 ' + String.fromCharCode(96) + 'a  ', 'b' + String.fromCharCode(96)].join('\n');
+  const tokens = parseInline(input);
+  assert.deepEqual(tokens.map(token => token.type), ['text', 'break', 'text', 'break', 'text', 'code']);
+  assert.equal(tokens[0].text, '普通\n同段');
+  assert.equal(tokens.at(-1).text, 'a   b');
+});
+
+test('heading closing markers require a separating space and preserve levels', () => {
+  const blocks = parseMessageBlocks('## C#\n### 层级 ###\n#### 保留##');
+  assert.deepEqual(blocks.map(({ level, text }) => [level, text]), [[2, 'C#'], [3, '层级'], [4, '保留##']]);
+});
+
+test('table code spans preserve literal pipes, including escaped pipes and multi-backtick spans', () => {
+  const line = '| `a\\|b` | ``c|d ` e`` |';
+  const table = parseMessageBlocks('| 左 | 右 |\n| --- | --- |\n' + line)[0];
+  assert.equal(table.rows[0].length, 2);
+  assert.deepEqual(table.rows[0].map(cell => parseInline(cell)), [[{ type: 'code', text: 'a|b' }], [{ type: 'code', text: 'c|d ` e' }]]);
+  assert.equal(parseMessageBlocks('| 左 | 右 |\n| --- |')[0].type, 'paragraph');
+});
+
 test('operation summaries distinguish failed, cancelled, interrupted and running work from success', () => {
-  assert.equal(operationCaption({ name: 'run_command', status: 'succeeded' }), '已运行');
+  assert.equal(operationCaption({ name: 'run_command', status: 'succeeded' }), '已运行命令');
   assert.equal(operationCaption({ name: 'read_file', status: 'running' }), '正在读取');
-  assert.equal(operationCaption({ name: 'run_command', status: 'failed' }), '运行 · 失败');
+  assert.equal(operationCaption({ name: 'run_command', status: 'failed' }), '运行命令 · 失败');
   assert.match(operationCaption({ name: 'service_start', status: 'cancelled' }), /已停止/);
   assert.match(operationCaption({ name: 'read_file', status: 'interrupted' }), /已中断/);
 });
 
 test('model debate operations keep role titles and merge structured completion details', () => {
-  const proposal = { name: 'model_debate_proposal', title: '模型三 · 独立提案', detail: '只读模型请求；无工具和文件访问' };
-  assert.equal(operationCaption({ ...proposal, status: 'running' }), '正在模型三 · 独立提案');
-  assert.equal(operationCaption({ ...proposal, status: 'succeeded', detail: '独立提案已返回结构化结果' }), '正在模型三 · 独立提案已返回结构化结果');
-  assert.equal(operationCaption({ name: 'model_debate_proposal', title: '模型一 · 独立提案', status: 'succeeded', detail: '独立提案已返回结构化结果' }), '模型一 · 独立提案已返回结构化结果');
-  assert.equal(operationCaption({ name: 'model_debate_proposal', title: '模型二 · 独立提案', status: 'succeeded', detail: '独立提案已返回结构化结果' }), '模型二 · 独立提案已返回结构化结果');
-  assert.equal(operationCaption({ name: 'model_debate_result', title: '三模型讨论完成 · 模型一 100%', status: 'succeeded', detail: '自动份额合计 100%；模型一独占实际执行' }), '三模型讨论完成 · 模型一 100% · 自动份额合计 100%；模型一独占实际执行');
-  assert.equal(operationCaption({ ...proposal, status: 'failed', detail: '模型三等待超过时限。' }), '模型三 · 独立提案 · 失败');
+  const proposal = { name: 'model_debate_proposal', title: '模型3 · 独立提案', detail: '只读模型请求；无工具和文件访问' };
+  assert.equal(operationCaption({ ...proposal, status: 'running' }), '正在模型3 · 独立提案');
+  assert.equal(operationCaption({ ...proposal, status: 'succeeded', detail: '独立提案已返回结构化结果' }), '模型3 · 独立提案已返回结构化结果');
+  assert.equal(operationCaption({ name: 'model_debate_proposal', title: '模型1 · 独立提案', status: 'succeeded', detail: '独立提案已返回结构化结果' }), '模型1 · 独立提案已返回结构化结果');
+  assert.equal(operationCaption({ name: 'model_debate_proposal', title: '模型2 · 独立提案', status: 'succeeded', detail: '独立提案已返回结构化结果' }), '模型2 · 独立提案已返回结构化结果');
+  assert.equal(operationCaption({ name: 'model_debate_result', title: '三模型讨论完成 · 模型1 100%', status: 'succeeded', detail: '自动份额合计 100%；模型1独占实际执行' }), '三模型讨论完成 · 模型1 100% · 自动份额合计 100%；模型1独占实际执行');
+  assert.equal(operationCaption({ ...proposal, status: 'failed', detail: '模型3等待超过时限。' }), '模型3 · 独立提案 · 失败');
 });
 
 test('Skill notices list only actual successful loads, once per name and including preloaded guidance', () => {

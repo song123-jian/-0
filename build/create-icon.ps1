@@ -8,31 +8,30 @@ function New-ScodexIconBitmap([int]$size) {
     $graphics.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
     $graphics.Clear([Drawing.Color]::Transparent)
     $graphics.ScaleTransform($size / 256.0, $size / 256.0)
-    $gradient = [Drawing.Drawing2D.LinearGradientBrush]::new(
-        [Drawing.Rectangle]::new(16, 8, 224, 240),
-        [Drawing.ColorTranslator]::FromHtml('#6D28D9'),
-        [Drawing.ColorTranslator]::FromHtml('#0284C7'), 45.0)
-    $command = [Drawing.Pen]::new([Drawing.Color]::White, 17)
-    $command.StartCap = $command.EndCap = [Drawing.Drawing2D.LineCap]::Round
-    $command.LineJoin = [Drawing.Drawing2D.LineJoin]::Round
-    $cursor = [Drawing.Pen]::new([Drawing.ColorTranslator]::FromHtml('#A5F3FC'), 15)
-    $cursor.StartCap = $cursor.EndCap = [Drawing.Drawing2D.LineCap]::Round
+    $background = [Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml('#2D303B'))
+    $orbit = [Drawing.Pen]::new([Drawing.ColorTranslator]::FromHtml('#D2E1E2'), 7)
+    $orbit.StartCap = $orbit.EndCap = [Drawing.Drawing2D.LineCap]::Round
+    $node = [Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml('#D2E1E2'))
     try {
-        $hexagon = [Drawing.PointF[]]@(
-            [Drawing.PointF]::new(128, 8), [Drawing.PointF]::new(232, 68),
-            [Drawing.PointF]::new(232, 188), [Drawing.PointF]::new(128, 248),
-            [Drawing.PointF]::new(24, 188), [Drawing.PointF]::new(24, 68))
-        $graphics.FillPolygon($gradient, $hexagon)
-        $graphics.DrawLines($command, [Drawing.PointF[]]@(
-            [Drawing.PointF]::new(77, 87), [Drawing.PointF]::new(117, 127),
-            [Drawing.PointF]::new(77, 167)))
-        $graphics.DrawLine($cursor, 137, 167, 181, 167)
+        $graphics.FillEllipse($background, 8, 8, 240, 240)
+        foreach ($angle in @(-24, 54, 122)) {
+            $state = $graphics.Save()
+            $graphics.TranslateTransform(128, 128)
+            $graphics.RotateTransform($angle)
+            $graphics.DrawEllipse($orbit, -92, -48, 184, 96)
+            $graphics.Restore($state)
+        }
+        $graphics.FillEllipse($node, 122, 118, 12, 12)
+        foreach ($point in @(@(119, 31), @(63, 166), @(185, 161))) {
+            $graphics.FillEllipse($background, $point[0] - 12, $point[1] - 12, 24, 24)
+            $graphics.DrawEllipse($orbit, $point[0] - 9, $point[1] - 9, 18, 18)
+        }
         return ,$bitmap
     } catch {
         $bitmap.Dispose()
         throw
     } finally {
-        $graphics.Dispose(); $gradient.Dispose(); $command.Dispose(); $cursor.Dispose()
+        $graphics.Dispose(); $background.Dispose(); $orbit.Dispose(); $node.Dispose()
     }
 }
 
@@ -68,11 +67,17 @@ try {
 
 $svg = @"
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <defs><linearGradient id="brand" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#6D28D9"/><stop offset="1" stop-color="#0284C7"/></linearGradient></defs>
-  <path d="M128 8 232 68 232 188 128 248 24 188 24 68Z" fill="url(#brand)"/>
-  <path d="m77 87 40 40-40 40" fill="none" stroke="white" stroke-width="17" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M137 167h44" fill="none" stroke="#A5F3FC" stroke-width="15" stroke-linecap="round"/>
+  <circle cx="128" cy="128" r="120" fill="#2D303B"/>
+  <g fill="none" stroke="#D2E1E2" stroke-width="7" stroke-linecap="round">
+    <ellipse cx="128" cy="128" rx="92" ry="48" transform="rotate(-24 128 128)"/>
+    <ellipse cx="128" cy="128" rx="92" ry="48" transform="rotate(54 128 128)"/>
+    <ellipse cx="128" cy="128" rx="92" ry="48" transform="rotate(122 128 128)"/>
+    <circle cx="119" cy="31" r="9" fill="#2D303B"/>
+    <circle cx="63" cy="166" r="9" fill="#2D303B"/>
+    <circle cx="185" cy="161" r="9" fill="#2D303B"/>
+  </g>
+  <circle cx="128" cy="124" r="6" fill="#D2E1E2"/>
 </svg>
 "@
 [IO.File]::WriteAllText((Join-Path $PSScriptRoot 'icon.svg'), $svg + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
-Write-Output ('Created hexagonal terminal icon: PNG 512px; ICO sizes ' + ($sizes -join ', '))
+Write-Output ('Created orbital app icon: PNG 512px; ICO sizes ' + ($sizes -join ', '))

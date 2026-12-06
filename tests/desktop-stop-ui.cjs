@@ -15,11 +15,13 @@ const output = path.resolve(process.env.SCODEX_DESKTOP_STOP_OUTPUT || path.join(
 const scope = process.env.SCODEX_DESKTOP_STOP_SCOPE || 'full';
 const temporary = path.join(os.tmpdir(), 'scodex-desktop-stop-' + crypto.randomUUID());
 const profile = path.join(temporary, 'profile'), workspace = path.join(temporary, 'project'), home = path.join(temporary, 'home');
+const referenceRoot = path.join(workspace, '.desktop-fixture-reference');
 const stateFile = path.join(temporary, 'desktop.json'), stopFile = path.join(temporary, 'stop'), activateFile = path.join(temporary, 'activate');
-const report = { status: 'running', version: '1.3.29', executable, scope, temporary, checks: [], requests: [],
+const report = { status: 'running', version: require('../package.json').version, executable, scope, temporary, checks: [], requests: [],
   environment: { platform: process.platform, release: os.release(), node: process.version },
   limitations: ['Only model HTTP is supplied by loopback. No public model or advanced browser delivery is claimed.'] };
 const holds = new Map(), bars = new Set();
+const desktopTask = scenario => 'DS-验收:' + scenario + '。请点击测试窗口的输入框，然后输入文字。';
 let app, cdp, socket, port, server, fixture, stage = 'setup', fixtureError = '';
 const terminalTypes = ['complete', 'cancelled', 'error'];
 async function persist() { await fs.mkdir(output, { recursive: true }); await fs.writeFile(path.join(output, 'desktop-stop-ui-verification.json'), json(report, null, 2) + '\n'); }
@@ -53,9 +55,32 @@ async function model(req, res) {
     hold.reached = true; hold.response = res; res.on('close', () => { hold.closed = true; });
     await hold.promise; if (!res.destroyed) reply(res, { content: '无桌面聊天正常完成' }); return;
   }
-  if (!results.length) return reply(res, tool('desktop_screenshot', {}));
-  const last = results.at(-1); assert.equal(last.ok, true, json(last));
-  if (prompt.includes('正常') && results.length === 1 || !prompt.includes('正常') && results.length === 3) {
+  if (!results.length) return reply(res, tool('desktop_list_windows', {}));
+  if (results.length === 1) {
+    const found = results[0].windows.find(window => window.process_id === fixture.pid);
+    assert.ok(found, 'The separately running fixture is discoverable');
+    assert.equal(Object.hasOwn(found, 'executable'), false);
+    if (prompt.includes('正常') && !prompt.includes('重启') || prompt.includes('跨应用Esc') || prompt.includes('撤销')) {
+      assert.equal(found.authorized, false);
+      assert.equal(Object.hasOwn(found, 'name'), false, 'No unapproved window title may reach the model');
+    } else if (!prompt.includes('拒绝')) {
+      assert.equal(found.authorized, true);
+      assert.equal(found.name, 'Scodex desktop acceptance fixture');
+    }
+    return reply(res, tool('desktop_screenshot', { window_handle: found.handle }));
+  }
+  const last = results.at(-1);
+  if (prompt.includes('撤销') || prompt.includes('拒绝')) {
+    assert.equal(last.ok, false);
+    assert.match(last.error, /拒绝/);
+    return reply(res, { content: '应用授权未通过，操控结束。' });
+  }
+  assert.equal(last.ok, true, json(last));
+  assert.equal(last.screenshot.window.process_id, fixture.pid);
+  assert.ok(body.messages.slice(original + 1).some(message => Array.isArray(message.content)
+    && message.content.some(item => item.type === 'image_url' && item.image_url?.url?.startsWith('data:image/jpeg;base64,'))));
+  const actions = results.length - 1;
+  if (prompt.includes('正常') && actions === 1 || !prompt.includes('正常') && actions === 3) {
     hold.reached = true; hold.response = res; res.on('close', () => { hold.closed = true; });
     await hold.promise;
     if (res.destroyed) return;
@@ -63,12 +88,12 @@ async function model(req, res) {
   const desktop = await state();
   assert.equal(desktop.visible, true); assert.equal(desktop.foreground, true, 'Input may only target the foreground fixture');
   const args = { screenshot_id: last.screenshot_id };
-  if (results.length === 1) return reply(res, tool('desktop_click', { ...args, ...point(desktop.input, last) }));
-  if (results.length === 2) return reply(res, tool('desktop_type', { ...args, text: prompt.includes('正常') ? '模型按键测试' : '取消前' }));
+  if (actions === 1) return reply(res, tool('desktop_click', { ...args, ...point(desktop.input, last) }));
+  if (actions === 2) return reply(res, tool('desktop_type', { ...args, text: prompt.includes('正常') ? '模型按键测试' : '取消前' }));
   if (prompt.includes('错误')) { res.writeHead(418, { 'content-type': 'application/json' }); res.end(json({ error: { message: 'controlled model failure' } })); return; }
   if (!prompt.includes('正常')) return reply(res, tool('desktop_type', { ...args, text: '禁止取消后输入' }));
-  if (results.length === 3) return reply(res, tool('desktop_key', { ...args, key: 'ESC' }));
-  if (results.length === 4) return reply(res, tool('desktop_type', { ...args, text: '·继续' }));
+  if (actions === 3) return reply(res, tool('desktop_key', { ...args, key: 'ESC' }));
+  if (actions === 4) return reply(res, tool('desktop_type', { ...args, text: '·继续' }));
   return reply(res, { content: '正常完成，模型 Esc 未取消自己' });
 }
 async function targets() { return fetch('http://127.0.0.1:' + port + '/json/list').then(res => res.json()); }
@@ -88,8 +113,9 @@ async function nativeInput(action, x, y) {
   await execute('powershell.exe', args, { windowsHide: true, timeout: 20000 });
 }
 async function activate() {
-  await fs.writeFile(activateFile, crypto.randomUUID());
-  const visible = await wait(async () => { const value = await state(); return value.visible && value.input.width > 0 && value; }, 'External fixture visible');
+  const activation = crypto.randomUUID();
+  await fs.writeFile(activateFile, activation);
+  const visible = await wait(async () => { const value = await state(); return value.activated === activation && value.visible && value.input.width > 0 && value; }, 'External fixture activated');
   await nativeInput('Click', Math.round(visible.input.x + visible.input.width / 2), Math.round(visible.input.y + visible.input.height / 2));
   await wait(async () => { const value = await state(); return value.visible && value.foreground; }, 'External fixture foreground after native click');
 }
@@ -97,7 +123,7 @@ async function launch() {
   port = await freePort();
   app = spawn(executable, ['--remote-debugging-port=' + port, '--user-data-dir=' + profile, '--disable-gpu'], {
     cwd: path.dirname(executable), windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
-    env: { ...process.env, SCODEX_HOME: home, SCODEX_REFERENCE_HOME: path.join(temporary, 'reference'), SCODEX_REFERENCE_AGENTS_HOME: path.join(temporary, 'agents') },
+    env: { ...process.env, SCODEX_HOME: home, SCODEX_REFERENCE_HOME: referenceRoot, SCODEX_REFERENCE_AGENTS_HOME: path.join(temporary, 'agents') },
   });
   let stderr = ''; app.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-3000); });
   const target = await wait(async () => {
@@ -110,18 +136,33 @@ async function launch() {
   await wait(() => cdp.evaluate('Boolean(window.scodex&&document.querySelector("[aria-label=输入工作内容]"))'), 'React ready');
   const actual = await cdp.evaluate('window.scodex.getAppState().then(s=>({version:s.version,userDataPath:s.userDataPath,workspaceRoot:s.workspaceRoot,desktop:s.preferences.computerControlEnabled,sandbox:s.agentSettings.sandboxMode}))');
   assert.equal(actual.version, report.version); assert.equal(path.resolve(actual.userDataPath), profile); assert.equal(path.resolve(actual.workspaceRoot), workspace);
-  assert.equal(actual.desktop, true); assert.equal(actual.sandbox, 'danger-full-access');
+  assert.equal(actual.desktop, true); assert.equal(actual.sandbox, 'workspace-write');
   await cdp.evaluate('window.__desktopEvents=[];window.scodex.onChatEvent(e=>window.__desktopEvents.push(e))');
   return actual;
 }
-async function start(prompt) {
+async function submit(prompt) {
   await activate();
+  const before = await cdp.evaluate('window.__desktopEvents.length');
   await cdp.evaluate(`(()=>{const e=document.querySelector('[aria-label="输入工作内容"]');Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,${json(prompt)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   await wait(() => cdp.evaluate('(()=>{const e=document.querySelector("[aria-label=发送消息]");if(!e||e.disabled)return false;e.click();return true})()'), 'Send via React');
-  await wait(() => holds.get(prompt)?.reached, 'Desktop model reached hold', 45000);
-  const request = await cdp.evaluate('window.__desktopEvents.findLast(e=>e.requestId)?.requestId');
-  assert.ok(request); return request;
+  return wait(() => cdp.evaluate('window.__desktopEvents.slice(' + before + ').find(e=>e.requestId)?.requestId'), 'Chat request started');
 }
+async function approveApp(label) {
+  await wait(() => cdp.evaluate('Boolean(document.querySelector("[aria-label=电脑操控审批]"))'), 'App approval shown', 20000);
+  const card = await cdp.evaluate('document.querySelector("[aria-label=电脑操控审批]").innerText');
+  assert.match(card, /powershell\.exe/i);
+  assert.match(card, /允许本次任务/);
+  assert.match(card, /始终允许/);
+  assert.equal(await cdp.evaluate('!document.querySelector("[aria-label=电脑操控审批]").scrollWidth || document.querySelector("[aria-label=电脑操控审批]").scrollWidth<=document.querySelector("[aria-label=电脑操控审批]").clientWidth'), true);
+  await cdp.evaluate('Array.from(document.querySelectorAll("[aria-label=电脑操控审批] button")).find(button=>button.textContent===' + json(label) + ').click()');
+}
+async function start(prompt, approval) {
+  const request = await submit(prompt);
+  if (approval) await approveApp(approval);
+  await wait(() => holds.get(prompt)?.reached, 'Desktop model reached hold', 45000);
+  return request;
+}
+async function rememberedApplications() { return cdp.evaluate('window.scodex.getAppState().then(s=>s.preferences.computerControlAllowedExecutables)'); }
 async function terminal(id, type) {
   const event = await wait(() => cdp.evaluate(`window.__desktopEvents.find(e=>e.requestId===${json(id)}&&${json(terminalTypes)}.includes(e.type))`), 'Terminal event', 30000);
   assert.equal(event.type, type, json(event)); await noBanner();
@@ -142,9 +183,9 @@ async function quit() {
 }
 async function main() {
   try {
-    for (const directory of [profile, workspace, home, path.join(temporary, 'reference'), path.join(temporary, 'agents')]) await fs.mkdir(directory, { recursive: true });
-    await fs.writeFile(path.join(profile, 'settings.json'), json({ workspaceRoot: workspace, preferences: { computerControlEnabled: true, trayEnabled: false, closeConfirmation: 'never', browserPanelOpen: false } }));
-    await fs.writeFile(path.join(home, 'codex-settings.json'), json({ workspaceDependencies: false, sandboxMode: 'danger-full-access', approvalPolicy: 'never', networkAccess: true, networkDomains: ['*'], allowLocalBinding: true }));
+    for (const directory of [profile, workspace, home, referenceRoot, path.join(temporary, 'agents')]) await fs.mkdir(directory, { recursive: true });
+    await fs.writeFile(path.join(profile, 'settings.json'), json({ workspaceRoot: workspace, preferences: { computerControlEnabled: true, computerFollowTheme: true, themeMode: 'light', accentColor: '#C43E60', trayEnabled: false, closeConfirmation: 'never', browserPanelOpen: false } }));
+    await fs.writeFile(path.join(home, 'codex-settings.json'), json({ workspaceDependencies: false, sandboxMode: 'workspace-write', approvalPolicy: 'never', networkAccess: true, networkDomains: ['*'], allowLocalBinding: true }));
     server = http.createServer((req, res) => { model(req, res).catch(error => { report.fixtureError = error.stack; if (!res.headersSent) res.writeHead(500); res.end(); }); });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     fixture = spawn('powershell.exe', ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', path.join(__dirname, 'permission-desktop-fixture.ps1'), '-StateFile', stateFile, '-StopFile', stopFile, '-ActivateFile', activateFile], { windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'] });
@@ -158,30 +199,38 @@ async function main() {
     await wait(() => cdp.evaluate(`performance.timeOrigin!==${previousDocument}&&Boolean(window.scodex&&document.querySelector("[aria-label=输入工作内容]"))`), 'Reloaded model setting');
     await cdp.evaluate('window.__desktopEvents=[];window.scodex.onChatEvent(e=>window.__desktopEvents.push(e))');
     await check('Visible nonactivating banner, normal input and model Esc remain functional', async () => {
-      const prompt = 'DS-验收:正常'; const hold = held(prompt); const id = await start(prompt); const bar = await banner();
+      const prompt = desktopTask('正常'); const hold = held(prompt); const id = await start(prompt, '允许本次任务'); const bar = await banner();
       const text = await bar.cdp.evaluate('document.body.innerText'); assert.match(text, /Scodex 正在使用你的电脑/); assert.match(text, /按 Esc 可停止/);
+      const appearance = await bar.cdp.evaluate('({theme:document.documentElement.dataset.theme,accent:getComputedStyle(document.documentElement).getPropertyValue("--accent").trim(),background:getComputedStyle(document.body).backgroundColor})');
+      assert.deepEqual(appearance, { theme: 'light', accent: '#C43E60', background: 'rgb(255, 255, 255)' });
       assert.equal((await state()).foreground, true, 'Banner must not steal external focus');
       const layout = await bar.cdp.evaluate('({width:innerWidth,height:innerHeight,overflow:document.documentElement.scrollWidth>innerWidth})');
       assert.equal(layout.overflow, false);
       hold.release(); const event = await terminal(id, 'complete');
       assert.match((await state()).text, /模型按键测试·继续/); await releasedEscape();
-      return { text, layout, modelEscDidNotCancel: true, terminal: event.type, focusPreserved: true, hookReleased: true };
+      assert.deepEqual(await rememberedApplications(), []);
+      return { text, layout, appearance, modelEscDidNotCancel: true, terminal: event.type, focusPreserved: true, hookReleased: true };
     });
+    await cdp.evaluate('window.scodex.savePreferences({computerFollowTheme:false})');
+    await cdp.evaluate('window.scodex.saveIntegrationConfig({computer:{accentColor:"#267CAB"}})');
     await check('Global Esc works with external focus and preserves an unrelated chat', async () => {
-      const prompt = 'DS-验收:跨应用Esc'; const hold = held(prompt); const id = await start(prompt);
+      const prompt = desktopTask('跨应用Esc'); const hold = held(prompt); const id = await start(prompt, '始终允许');
+      assert.match((await rememberedApplications())[0], /powershell\.exe$/i);
       const unrelated = 'DS-验收:无桌面'; const otherHold = held(unrelated); const otherId = crypto.randomUUID();
       await cdp.evaluate(`window.scodex.sendMessage(${json({ requestId: otherId, mode: 'answer', prompt: unrelated, messages: [] })}).catch(()=>{});true`);
       await wait(() => otherHold.reached, 'Unrelated chat pending');
-      await banner(); assert.equal((await state()).foreground, true); const before = (await state()).text;
+      const independentBar = await banner(); assert.equal((await state()).foreground, true); const before = (await state()).text;
+      const independent = await independentBar.cdp.evaluate('({theme:document.documentElement.dataset.theme,accent:getComputedStyle(document.documentElement).getPropertyValue("--accent").trim(),background:getComputedStyle(document.body).backgroundColor})');
+      assert.deepEqual(independent, { theme: 'dark', accent: '#267CAB', background: 'rgb(23, 27, 35)' });
       await nativeInput('Escape'); await terminal(id, 'cancelled');
       assert.equal(otherHold.closed, false, 'Unrelated chat must continue');
       hold.release(); await wait(() => hold.closed, 'Cancelled model HTTP closed');
       assert.equal((await state()).text, before);
       otherHold.release(); await wait(() => cdp.evaluate(`window.__desktopEvents.some(e=>e.requestId===${json(otherId)}&&e.type==='complete')`), 'Unrelated chat completed');
-      await releasedEscape(); return { cancelled: true, externalFocus: true, noLaterInput: true, unrelatedChatCompleted: true, hookReleased: true };
+      await releasedEscape(); return { cancelled: true, externalFocus: true, noLaterInput: true, unrelatedChatCompleted: true, hookReleased: true, independent };
     });
     await check('Native click on banner Stop cancels and prevents subsequent input', async () => {
-      const prompt = 'DS-验收:按钮停止'; const hold = held(prompt); const id = await start(prompt); const bar = await banner();
+      const prompt = desktopTask('按钮停止'); const hold = held(prompt); const id = await start(prompt); const bar = await banner();
       const before = (await state()).text;
       const location = await bar.cdp.evaluate('(()=>{const r=document.querySelector("#stop").getBoundingClientRect();return {x:Math.round((screenX+r.x+r.width/2)*devicePixelRatio),y:Math.round((screenY+r.y+r.height/2)*devicePixelRatio)}})()');
       if (scope === 'formal') {
@@ -193,14 +242,27 @@ async function main() {
       return { nativeClick: location, cancelled: true, noLaterInput: true, hookReleased: true };
     });
     if (scope !== 'formal') await check('Model error releases banner and global hook', async () => {
-      const prompt = 'DS-验收:错误'; const hold = held(prompt); const id = await start(prompt); hold.release();
+      const prompt = desktopTask('错误'); const hold = held(prompt); const id = await start(prompt); hold.release();
       const event = await terminal(id, 'error'); assert.match(event.message, /controlled model failure|418/); await releasedEscape();
       return { terminal: event.type, hookReleased: true };
     });
     await check('Program restart creates a new protected session and cleans it on completion', async () => {
       await quit(); await launch();
-      const prompt = 'DS-验收:正常重启'; const hold = held(prompt); const id = await start(prompt); await banner(); hold.release();
+      assert.match((await rememberedApplications())[0], /powershell\.exe$/i);
+      const prompt = desktopTask('正常重启'); const hold = held(prompt); const id = await start(prompt); await banner(); hold.release();
       await terminal(id, 'complete'); await releasedEscape(); return { restarted: true, complete: true, hookReleased: true };
+    });
+    await check('Revoking the saved app permission restores the prompt and denial prevents capture or input', async () => {
+      const before = (await rememberedApplications())[0];
+      const original = (await state()).text;
+      await cdp.evaluate('window.scodex.savePreferences({revokeComputerExecutable:' + json(before) + '})');
+      assert.deepEqual(await rememberedApplications(), []);
+      const id = await submit(desktopTask('撤销'));
+      await approveApp('拒绝');
+      const event = await terminal(id, 'complete');
+      assert.match(event.text, /授权未通过/);
+      assert.equal((await state()).text, original);
+      return { revoked: true, captureDenied: true, inputUnchanged: true };
     });
     assert.equal(report.fixtureError, undefined); report.status = 'passed';
   } catch (error) {

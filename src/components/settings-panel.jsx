@@ -1,27 +1,42 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { AppWindow, BookOpen, Bot, Brain, Check, ChevronDown, Clipboard, Code2, Folder, FolderOpen, GitBranch, Globe, Info, Keyboard, LayoutPanelLeft, Monitor, Moon, Palette, RefreshCw, RotateCcw, Search, Settings2, ShieldCheck, Sun, Terminal, X } from 'lucide-react';
+import React, { useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { AppWindow, BookOpen, Bot, Brain, Check, ChevronDown, Clipboard, Code2, Download, FileText, Folder, FolderOpen, GitBranch, Globe, Info, Keyboard, LayoutPanelLeft, Monitor, Moon, Palette, RefreshCw, RotateCcw, Search, Settings2, ShieldCheck, Sun, Terminal, X } from 'lucide-react';
 import { WORK_MODES } from '../lib/modes.js';
-import { DEFAULT_SHORTCUTS, formatShortcut, normalizeShortcuts, shortcutFromEvent } from '../lib/shortcuts.js';
+import { DEFAULT_SHORTCUTS, SHORTCUT_COMMANDS, fixedMenuAction, formatShortcut, normalizeShortcut, normalizeShortcuts, shortcutFromEvent, supportsEmbeddedShortcut } from '../lib/shortcuts.js';
 import { StoragePanel } from './storage-panel.jsx';
 import { ModelConnectionPanel } from './model-connection-panel.jsx';
 import { PluginSettings, ComputerSettings, BrowserSettings, GitSettings } from './integration-settings.jsx';
 import FONT_FAMILIES from '../../electron/font-families.json';
+import { NEUTRAL_ACCENT, resolveAccentColor } from '../../electron/appearance-theme.mjs';
+import { HighlightedCode } from './highlighted-code.jsx';
+import { appearanceDefaults, appearancePresetLabel, appearancePresetOptions, codeFonts, codeSizes, codeThemeOptions, fontVariants, activeTheme, activePresetFont, parseThemeText, resolveWindowBackdrop, themePaletteText, themeText, uiFontSizeRange, visualTheme } from '../lib/appearance.js';
 import { ReferenceSettings } from './reference-settings.jsx';
+import { AgentsSettings } from './agents-settings.jsx';
+import { LocalEnvironments } from './local-environments.jsx';
+import { HookSettings } from './hook-settings.jsx';
+import { miniShortcutFromEvent } from '../../electron/mini-shortcut.mjs';
 
 const CATEGORIES = [
-  { id: 'general', label: '常规', icon: Settings2, group: '个人', search: '权限 工作区 聊天目录 压缩 归档 插件 技能 开源 许可 默认模式 完整视图 底部面板 默认打开终端 shell 语言 关闭窗口 通知 Dot 托盘 驻留 最小化 退出' },
-  { id: 'appearance', label: '外观', icon: Palette, group: '个人', search: '字体 微软雅黑 字号 清晰 主题 模式 强调色 背景 前景' },
+  { id: 'general', label: '常规', icon: Settings2, group: '个人', search: '权限 工作区 聊天目录 压缩 归档 插件 技能 开源 许可 默认模式 完整视图 底部面板 默认打开终端 shell 语言 关闭窗口 通知 Dot 托盘 驻留 最小化 退出 纯文本编辑器 Markdown 上下文窗口 使用情况 后续消息 跟进处理 排队 引导 彩纸礼炮 趣味实验' },
+  { id: 'import', label: '导入', icon: Download, group: '个人', search: 'Claude Code JSONL 历史 聊天 预览' },
+  { id: 'appearance', label: '外观', icon: Palette, group: '个人', search: '字体 微软雅黑 字号 高级 界面字号 代码字号 等宽 代码主题 主题 模式 强调色 背景 前景 侧栏 对比度 动效 差异标记 颜色差异标记 加号/减号差异标记 内容字体 界面字体样式 内容字体样式 代码字体样式 手形光标 导入 导出' },
+  { id: 'archived', label: '已归档的聊天', icon: FolderOpen, group: '个人', search: '聊天 归档 恢复 删除 搜索' },
+  { id: 'personalization', label: '个性化', icon: FileText, group: '个人', search: 'AGENTS.md AGENTS.override.md 规范 规则 自定义 指令 编辑 保存 学习记忆' },
+  { id: 'mini', label: '迷你界面', icon: AppWindow, group: '个人', search: '迷你 窗口 小窗 聊天 独立 显示 Mini 全局快捷键' },
   { id: 'workspace', label: '工作台与标签', icon: LayoutPanelLeft, group: '个人', search: '导航 侧栏 隐藏 第三 页面 标签 状态栏 技能' },
-  { id: 'learning', label: '学习成长', icon: Brain, group: '个人', search: '学习 成长 偏好 纠正 经验 记忆 GitHub 同步 自动保存 删除 清空' },
+  { id: 'learning', label: '学习与成长', icon: Brain, group: '个人', search: '学习成长 云端记忆 本地记忆 技能 导入 偏好 纠正 经验 GitHub 同步 自动保存 删除 清空' },
   { id: 'storage', label: '存储空间', icon: FolderOpen, group: '个人', search: '数据目录 会话 草稿 文件 保存 本地 归档 聊天 子智能体 工作树 清理' },
-  { id: 'shortcuts', label: '键盘快捷键', icon: Keyboard, group: '个人', search: 'Ctrl K P S Enter 快捷键' },
+  { id: 'shortcuts', label: '键盘快捷键', icon: Keyboard, group: '个人', search: 'Ctrl Alt Enter 快捷键 数字快捷键 组合键 搜索' },
   { id: 'model', label: '模型与连接', icon: Globe, group: '集成', search: 'Grok 中转站 服务地址 密钥 凭据 API 网络' },
   { id: 'sync', label: '应用同步', icon: RefreshCw, group: '集成', search: 'Supabase 云同步 应用同步 冲突 离线 副本 Key' },
   { id: 'agent', label: '配置', icon: Bot, group: '集成', search: '智能体 默认 审批 策略 沙盒 权限 网页搜索 输出详细程度 推理摘要 可用推理强度 工作空间依赖 诊断 重新安装 config.toml' },
   { id: 'skills', label: 'SKILL 技能', icon: BookOpen, group: '集成', search: '技能 SKILL 指引 目录 搜索 启用 停用 刷新 自动调用' },
+  { id: 'plugins', label: '插件', icon: Settings2, group: '集成', search: '插件 MCP 启用 停用 管理 技能' },
   { id: 'computer', label: '电脑操控', icon: Monitor, group: '集成', search: '桌面 应用 Chrome Edge Excel 授权 扩展' },
   { id: 'browser', label: '浏览器', icon: Globe, group: '集成', search: '网站 权限 下载 缓存 历史 地址 URL 摄像头 麦克风' },
+  { id: 'hooks', label: '钩子', icon: Code2, group: '编码', search: '生命周期 hooks.json config.toml 刷新' },
   { id: 'git', label: 'Git', icon: GitBranch, group: '集成', search: '分支 前缀 提交 指令 PR Pull Request 合并 压缩 强制推送 草稿 审查 内联' },
+  { id: 'environment', label: '环境', icon: Terminal, group: '编码', search: '工作区 终端 Shell 依赖 Node Python 诊断 项目 设置 清理 脚本 操作' },
+  { id: 'worktrees', label: 'Worktrees', icon: GitBranch, group: '编码', search: '工作树 Git 副本 保留 清理 创建' },
   { id: 'about', label: '关于 Scodex', icon: Info, group: '工作台', search: '版本 Electron 说明 能力' },
 ];
 
@@ -45,6 +60,51 @@ function SettingRow({ label, description, children, wide = false }) {
 
 function SettingsGroup({ title, children }) {
   return <section className="settings-section"><h2>{title}</h2><div className="settings-row-group">{children}</div></section>;
+}
+
+const LOGIN_STARTUP_LABELS = {
+  loading: '正在读取 Windows 状态…', enabled: '开启', disabled: '关闭', unregistered: '尚未登记',
+  unavailable: '无法读取 Windows 启动项', unsupported: '仅适用于 Windows',
+};
+
+function LoginStartupSetting() {
+  const [status, setStatus] = useState('loading');
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  const enabling = useRef(false);
+  const request = useRef(0);
+  useEffect(() => {
+    const refresh = async () => {
+      if (enabling.current) return;
+      const current = ++request.current;
+      const next = await window.scodex.getLoginStartupStatus().catch(() => 'unavailable');
+      if (request.current === current) setStatus(next);
+    };
+    void refresh();
+    window.addEventListener('focus', refresh);
+    return () => { request.current++; window.removeEventListener('focus', refresh); };
+  }, []);
+  const enable = async () => {
+    if (enabling.current) return;
+    enabling.current = true;
+    const current = ++request.current;
+    setError(''); setBusy(true);
+    try {
+      const next = await window.scodex.enableLoginStartup();
+      if (request.current === current) setStatus(next);
+    } catch (cause) {
+      if (request.current === current) setError(String(cause.message || cause));
+    } finally {
+      enabling.current = false;
+      if (request.current === current) setBusy(false);
+    }
+  };
+  return <SettingRow label="登录时启动" description={<><span role="status">{LOGIN_STARTUP_LABELS[status]}</span>{error && <> · <span role="alert">{error}</span></>}</>}>
+    <div className="desktop-action-buttons">
+      {status === 'unregistered' && <button className="secondary-button" disabled={busy} onClick={enable}>启用登录启动</button>}
+      <button className="secondary-button" disabled={status === 'unsupported'} onClick={() => { setError(''); window.scodex.openStartupSettings().catch(cause => setError(String(cause.message || cause))); }}>打开“启动应用”</button>
+    </div>
+  </SettingRow>;
 }
 
 function FileOpenLocationSelect({ value, onChange }) {
@@ -83,14 +143,8 @@ function Switch({ label, checked, onChange, disabled = false }) {
   return <button type="button" className={'settings-switch ' + (checked ? 'checked' : '')} role="switch" aria-label={label} aria-checked={Boolean(checked)} disabled={disabled} onClick={() => onChange(!checked)}><span /></button>;
 }
 
-const SHORTCUT_LABELS = [
-  ['commandPalette', '工具命令搜索'], ['newChat', '新建对话'], ['files', '打开文件面板'], ['terminal', '集成终端'],
-  ['settings', '打开设置'], ['historyBack', '工作台后退'], ['historyForward', '工作台前进'], ['save', '保存当前文件或表格'],
-  ['browser', '显示或隐藏标签工作台'], ['rename', '重命名项目或聊天'], ['pin', '置顶项目或聊天'],
-  ['unread', '标记为未读'], ['archive', '归档项目或聊天'],
-];
 
-function ShortcutField({ label, value, onChange, disabled = false }) {
+function ShortcutField({ label, value, onChange, onClear, disabled = false, fromEvent = shortcutFromEvent, format = formatShortcut }) {
   const [capturing, setCapturing] = useState(false);
   const trigger = useRef(null);
   useEffect(() => {
@@ -99,7 +153,7 @@ function ShortcutField({ label, value, onChange, disabled = false }) {
       event.preventDefault();
       event.stopPropagation();
       if (event.key === 'Escape') { setCapturing(false); trigger.current?.focus(); return; }
-      const next = shortcutFromEvent(event);
+      const next = fromEvent(event);
       if (!next) return;
       onChange(next);
       setCapturing(false);
@@ -107,42 +161,401 @@ function ShortcutField({ label, value, onChange, disabled = false }) {
     };
     window.addEventListener('keydown', onKeyDown, true);
     return () => window.removeEventListener('keydown', onKeyDown, true);
-  }, [capturing, onChange]);
+  }, [capturing, fromEvent, onChange]);
   return <div className="shortcut-field">
-    <kbd>{capturing ? '请按组合键' : formatShortcut(value)}</kbd>
-    <button ref={trigger} type="button" className="secondary-button" disabled={disabled} onClick={() => setCapturing(true)}>{capturing ? '取消' : '修改'}</button>
+    <kbd>{capturing ? '请按组合键' : value ? format(value) : '未设置'}</kbd>
+    <button ref={trigger} type="button" className="secondary-button" disabled={disabled} onClick={() => setCapturing(value => !value)} onBlur={() => setCapturing(false)}>{capturing ? '取消' : '修改'}</button>
+    {value && <button type="button" className="icon-button small" aria-label={`移除${label}快捷键`} title="移除快捷键" disabled={disabled} onClick={onClear}><X size={15} /></button>}
   </div>;
+}
+
+function MiniShortcutSetting() {
+  const [binding, setBinding] = useState(null);
+  const [error, setError] = useState('');
+  const [saving, setSaving] = useState(false);
+  const reportError = failure => setError(String(failure?.message || failure).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, ''));
+  useEffect(() => {
+    let current = true;
+    window.scodex.miniShortcut().then(value => { if (current) setBinding(value); }, failure => { if (current) reportError(failure); });
+    return () => { current = false; };
+  }, []);
+  const change = async (next) => {
+    setSaving(true);
+    setError('');
+    try { setBinding(await window.scodex.miniShortcut(next)); }
+    catch (failure) { reportError(failure); }
+    finally { setSaving(false); }
+  };
+  return <>
+    <SettingRow label="显示 Mini" description="工作台运行时，可在其他窗口按组合键打开当前项目的迷你界面。组合键须包含 Ctrl、Alt 或 Win。">
+      <ShortcutField label="显示 Mini" value={binding?.value || ''} disabled={saving || !binding} fromEvent={miniShortcutFromEvent} format={value => value}
+        onChange={change} onClear={() => change('')} />
+    </SettingRow>
+    {binding?.value && !binding.active && <p className="integration-error" role="status">{binding.value} 未生效，组合键可能已被占用。 <button className="secondary-button" type="button" disabled={saving} onClick={() => change(binding.value)}>重试注册</button></p>}
+    {error && <p className="integration-error" role="alert">{error}</p>}
+  </>;
+}
+
+function KeyboardShortcutSettings({ preferences, onPreference }) {
+  const [search, setSearch] = useState('');
+  const [capturing, setCapturing] = useState(false);
+  const [shortcutError, setShortcutError] = useState('');
+  const searchField = useRef(null);
+  const bindings = normalizeShortcuts(preferences.shortcuts);
+  const sendShortcut = preferences.sendShortcut === 'enter' ? 'Enter' : 'Ctrl+Enter';
+  const numberMode = preferences.numberShortcutMode === 'chats' ? 'chats' : 'tabs';
+  const query = search.trim().toLowerCase();
+  const matches = (label, binding) => capturing
+    ? !query || binding.toLowerCase() === query
+    : `${label} ${binding} ${formatShortcut(binding)}`.toLowerCase().includes(query)
+      || Boolean(binding && query && normalizeShortcut(search) === binding);
+  const visible = SHORTCUT_COMMANDS.filter(({ id, label }) => matches(label, bindings[id]));
+  const showSend = matches('发送当前消息', sendShortcut);
+  const toggleCapture = () => {
+    setCapturing(value => !value);
+    setSearch('');
+    searchField.current?.focus();
+  };
+  const captureKey = (event) => {
+    if (!capturing || event.nativeEvent.isComposing) return;
+    if (event.key === 'Tab' && !event.ctrlKey && !event.altKey && !event.metaKey) return;
+    event.preventDefault();
+    event.stopPropagation();
+    if (event.key === 'Escape') { setCapturing(false); setSearch(''); return; }
+    const shortcut = shortcutFromEvent(event);
+    if (shortcut) setSearch(shortcut);
+  };
+  const updateShortcut = (id, value) => {
+    const conflict = value && Object.entries(bindings).find(([otherId, shortcut]) => otherId !== id && shortcut === value);
+    if (conflict) {
+      const label = SHORTCUT_COMMANDS.find(({ id: otherId }) => otherId === conflict[0])?.label || conflict[0];
+      setShortcutError(`此组合键已分配给“${label}”。`);
+      return;
+    }
+    if (value && (fixedMenuAction(value) || value === sendShortcut)) {
+      setShortcutError('此组合键由工作台或消息发送使用。');
+      return;
+    }
+    if (value && SHORTCUT_COMMANDS.find((item) => item.id === id)?.scope && !supportsEmbeddedShortcut(value)) {
+      setShortcutError('请选择含 Ctrl 或 Alt 的组合键，或使用功能键。');
+      return;
+    }
+    setShortcutError('');
+    onPreference({ shortcuts: { ...bindings, [id]: value } });
+  };
+  return <>
+    <div className="settings-shortcut-search" role="search" aria-label="快捷键列表">
+      <Search size={16} aria-hidden="true" />
+      <input ref={searchField} aria-label="搜索键盘快捷键" placeholder={capturing ? '按下要搜索的组合键' : '搜索命令或组合键'} value={search} readOnly={capturing} onChange={(event) => setSearch(event.target.value)} onKeyDown={captureKey} />
+      <button className="icon-button small" type="button" aria-label="按组合键搜索" aria-pressed={capturing} title="按组合键搜索" onClick={toggleCapture}><Keyboard size={17} /></button>
+    </div>
+    <SettingsGroup title="导航">
+      <SettingRow label="数字快捷键" description={numberMode === 'tabs'
+        ? 'Ctrl+1–9 切换工作台标签，Alt+1–9 选择当前项目的最近聊天。'
+        : 'Ctrl+1–9 选择当前项目的最近聊天，Alt+1–9 切换工作台标签。'}>
+        <select aria-label="数字快捷键" value={numberMode} onChange={(event) => onPreference({ numberShortcutMode: event.target.value })}>
+          <option value="tabs">Ctrl+1–9 切换标签页</option>
+          <option value="chats">Ctrl+1–9 选择聊天</option>
+        </select>
+      </SettingRow>
+    </SettingsGroup>
+    {['常用操作', '聊天和工作台', '浏览器'].map(group => {
+      const commands = visible.filter(item => item.group === group);
+      if (!commands.length && !(showSend && group === '常用操作')) return null;
+      return <SettingsGroup title={group} key={group}>
+        {commands.map(({ id, label }) => <SettingRow key={id} label={label}><ShortcutField label={label} value={bindings[id]} onChange={(value) => updateShortcut(id, value)} onClear={() => updateShortcut(id, '')} /></SettingRow>)}
+        {showSend && group === '常用操作' && <SettingRow label="发送当前消息"><kbd>{sendShortcut}</kbd></SettingRow>}
+      </SettingsGroup>;
+    })}
+    {!visible.length && !showSend && <SettingsGroup title="常用操作"><SettingRow label="没有匹配的快捷键" /></SettingsGroup>}
+    {shortcutError && <p className="integration-error" role="alert">{shortcutError}</p>}
+    <button className="settings-reset-button" type="button" onClick={() => { setShortcutError(''); onPreference({ shortcuts: DEFAULT_SHORTCUTS }); }}><RotateCcw size={16} />恢复默认快捷键</button>
+  </>;
 }
 
 function ColorField({ label, value, onChange }) {
   const [text, setText] = useState(value);
   useEffect(() => setText(value), [value]);
-  const commit = () => { if (/^#[0-9a-f]{6}$/i.test(text)) onChange(text.toUpperCase()); else setText(value); };
+  const commit = () => {
+    if (!/^#[0-9a-f]{6}$/i.test(text)) { setText(value); return; }
+    if (text.toUpperCase() !== value.toUpperCase()) onChange(text.toUpperCase());
+  };
   return <div className="settings-color-field"><input type="color" aria-label={label} value={value} onChange={(event) => onChange(event.target.value.toUpperCase())} /><input className="settings-hex-input" aria-label={'输入' + label} value={text} maxLength={7} spellCheck={false} onChange={(event) => setText(event.target.value)} onBlur={commit} onKeyDown={(event) => { if (event.key === 'Enter') event.currentTarget.blur(); if (event.key === 'Escape') { setText(value); event.stopPropagation(); } }} /></div>;
 }
 
-function AccentSelect({ value, onChange }) {
+function AccentSelect({ value, mode, onChange }) {
   const [open, setOpen] = useState(false);
   const root = useRef(null);
   const trigger = useRef(null);
-  const selected = ACCENT_PRESETS.find(([, , color]) => color === value);
-  useEffect(() => {
+  const menu = useRef(null);
+  const choices = [...ACCENT_PRESETS, [NEUTRAL_ACCENT, mode === 'dark' ? '白色' : '黑色（跟随模式）', NEUTRAL_ACCENT]];
+  const selected = choices.find(([, , choice]) => choice === value);
+  const color = resolveAccentColor(value, mode);
+  useLayoutEffect(() => {
     if (!open) return undefined;
-    root.current?.querySelector('input:checked')?.focus();
+    const button = trigger.current;
+    const popup = menu.current;
+    const scrollArea = root.current.closest('.settings-detail');
+    const gap = Number.parseFloat(getComputedStyle(popup).getPropertyValue('--accent-menu-gap'));
+    const place = () => {
+      const clip = scrollArea?.getBoundingClientRect();
+      const anchor = button.getBoundingClientRect();
+      const top = Math.max(0, clip?.top ?? 0);
+      const bottom = Math.min(window.innerHeight, clip?.bottom ?? window.innerHeight);
+      const before = Math.floor(anchor.top - top - gap);
+      const after = Math.floor(bottom - anchor.bottom - gap);
+      const contentHeight = popup.scrollHeight + popup.offsetHeight - popup.clientHeight;
+      const above = after < contentHeight && before > after;
+      popup.dataset.placement = above ? 'above' : 'below';
+      popup.style.maxHeight = Math.max(0, above ? before : after) + 'px';
+    };
+    place();
+    const selectedRadio = popup.querySelector('input[type="radio"]:checked') || popup.querySelector('input[type="radio"]');
+    selectedRadio?.focus({ preventScroll: true });
+    const selectedLabel = selectedRadio?.closest('label');
+    if (selectedLabel) {
+      const row = selectedLabel.getBoundingClientRect();
+      const view = popup.getBoundingClientRect();
+      if (row.bottom > view.bottom) popup.scrollTop += row.bottom - view.bottom;
+      if (row.top < view.top) popup.scrollTop += row.top - view.top;
+    }
+    scrollArea?.addEventListener('scroll', place, { passive: true });
+    window.addEventListener('resize', place);
     const outside = (event) => { if (!root.current?.contains(event.target)) setOpen(false); };
     const keyboard = (event) => { if (event.key === 'Escape') { setOpen(false); trigger.current?.focus(); } };
     document.addEventListener('pointerdown', outside);
     document.addEventListener('keydown', keyboard);
-    return () => { document.removeEventListener('pointerdown', outside); document.removeEventListener('keydown', keyboard); };
+    return () => {
+      scrollArea?.removeEventListener('scroll', place);
+      window.removeEventListener('resize', place);
+      document.removeEventListener('pointerdown', outside);
+      document.removeEventListener('keydown', keyboard);
+    };
   }, [open]);
-  return <div className="settings-accent-select" ref={root} onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) setOpen(false); }}>
-    <button ref={trigger} type="button" className="settings-accent-trigger" aria-label="强调色" aria-expanded={open} onClick={() => setOpen(!open)}><i style={{ background: value }} /><span>{selected?.[1] || '自定义'}</span><ChevronDown size={16} /></button>
-    {open && <div className="settings-accent-menu" role="radiogroup" aria-label="强调色选项">{ACCENT_PRESETS.map(([key, label, color]) => <label key={key}><input type="radio" name="appearance-accent" value={color} checked={value === color} onChange={() => onChange(color)} /><i style={{ background: color }} /><span>{label}</span>{value === color && <Check size={16} />}</label>)}<div className="settings-accent-custom"><span>自定义</span><ColorField label="自定义强调色" value={value} onChange={onChange} /></div></div>}
+  // Clicking a radio label can blur the previous control before the label activates its input.
+  return <div className="settings-accent-select" ref={root} onBlur={(event) => {
+    if (event.relatedTarget && !event.currentTarget.contains(event.relatedTarget)) setOpen(false);
+  }}>
+    <button ref={trigger} type="button" className="settings-accent-trigger" aria-label="强调色" aria-expanded={open} onClick={() => setOpen(!open)}><i style={{ background: color }} /><span>{selected?.[1] || '自定义'}</span><ChevronDown size={16} /></button>
+    {open && <div ref={menu} className="settings-accent-menu" role="radiogroup" aria-label="强调色选项">{choices.map(([key, label, choice]) => <label key={key}><input type="radio" name="appearance-accent" value={choice} checked={value === choice} onChange={() => onChange(choice)} /><i style={{ background: resolveAccentColor(choice, mode) }} /><span>{label}</span>{value === choice && <Check size={16} />}</label>)}<div className="settings-accent-custom"><span>自定义</span><ColorField label="自定义强调色" value={color} onChange={onChange} /></div></div>}
   </div>;
 }
 
 function AppearanceModes({ value, onChange }) {
   return <div className="settings-mode-choices" role="group" aria-label="外观模式">{[['system', '跟随系统'], ['light', '浅色'], ['dark', '深色']].map(([mode, label]) => <button key={mode} type="button" className={'settings-mode-choice ' + (value === mode ? 'selected' : '')} aria-label={label} aria-pressed={value === mode} onClick={() => onChange(mode)}><span className={'settings-mode-preview preview-' + mode} aria-hidden="true"><span className="preview-sidebar"><i /><i /><i /></span><span className="preview-content"><i /><i /><i /><b /></span></span><span>{label}</span></button>)}</div>;
+}
+
+function ThemeTransfer({ preferences, resolvedTheme, onPreference }) {
+  const [text, setText] = useState('');
+  const [feedback, setFeedback] = useState('');
+  const [busy, setBusy] = useState(false);
+  const field = useRef(null);
+  const selectThemeText = (value, message) => {
+    setText(value);
+    setFeedback(message);
+    requestAnimationFrame(() => { field.current?.focus(); field.current?.select(); });
+  };
+  const exportTheme = () => selectThemeText(themeText(preferences), '主题配置已选中，可复制保存。');
+  const copyPalette = async () => {
+    const value = themePaletteText(preferences, resolvedTheme);
+    setBusy(true);
+    try {
+      await navigator.clipboard.writeText(value);
+      setFeedback('已复制当前配色。');
+    } catch {
+      selectThemeText(value, '剪贴板不可用，已选中当前配色。');
+    } finally { setBusy(false); }
+  };
+  const importTheme = async () => {
+    let update;
+    try { update = parseThemeText(text, preferences, resolvedTheme); }
+    catch { setFeedback('无法读取主题配置，请粘贴从 Scodex 导出的完整内容。'); return; }
+    setBusy(true);
+    try { setFeedback(await onPreference(update) ? '主题已应用。' : '主题保存失败。'); }
+    finally { setBusy(false); }
+  };
+  return <details className="settings-theme-transfer">
+    <summary>导入和导出主题</summary>
+    <label>主题配置<textarea ref={field} aria-label="主题配置" value={text} maxLength={4096} rows={5} spellCheck={false} onChange={event => { setText(event.target.value); setFeedback(''); }} /></label>
+    <div className="settings-theme-actions">
+      <button type="button" className="secondary-button" onClick={exportTheme} disabled={busy}>导出主题</button>
+      <button type="button" className="secondary-button" onClick={copyPalette} disabled={busy}>复制当前配色</button>
+      <button type="button" className="secondary-button" onClick={importTheme} disabled={busy || !text.trim()}>应用主题</button>
+    </div>
+    {feedback && <p className="settings-footnote" role="status">{feedback}</p>}
+  </details>;
+}
+
+function ContrastRange({ value, onChange }) {
+  const [draft, setDraft] = useState(null);
+  const edit = useRef(0);
+  const submitted = useRef(0);
+  const change = event => {
+    edit.current += 1;
+    setDraft(Number(event.currentTarget.value));
+  };
+  const commit = async event => {
+    const revision = edit.current;
+    if (submitted.current === revision) return;
+    submitted.current = revision;
+    try { await onChange(Number(event.currentTarget.value)); }
+    finally { if (edit.current === revision) setDraft(null); }
+  };
+  const display = draft ?? value;
+  return <div className="settings-contrast-control">
+    <input type="range" aria-label="对比度" min={0} max={100} value={display} onChange={change}
+      onPointerUp={commit} onPointerCancel={commit} onKeyUp={commit} onBlur={commit} />
+    <output>{display}</output>
+  </div>;
+}
+
+function FontVariantSetting({ label, value, onChange }) {
+  return <SettingRow label={label}>
+    <select aria-label={label} value={value} onChange={event => onChange(event.target.value)}>
+      {Object.entries(fontVariants).map(([id, variant]) => <option key={id} value={id}>{variant.label}</option>)}
+    </select>
+  </SettingRow>;
+}
+
+function PixelSizeField({ label, value, min, max, placeholder, onChange }) {
+  const [draft, setDraft] = useState(null);
+  const commit = () => {
+    if (draft === null) return;
+    const size = /^[0-9]+$/.test(draft) ? Number(draft) : null;
+    if (size !== null && size >= min && size <= max && size !== value) onChange(size);
+    setDraft(null);
+  };
+  return <div className="settings-pixel-size">
+    <input type="number" aria-label={label} min={min} max={max} step={1} value={draft ?? value ?? ''} placeholder={placeholder}
+      onChange={event => setDraft(event.target.value)} onBlur={commit}
+      onKeyDown={event => {
+        if (event.key === 'Enter') { event.preventDefault(); event.currentTarget.blur(); }
+        if (event.key === 'Escape') { event.stopPropagation(); setDraft(null); }
+      }} />
+    <span aria-hidden="true">px</span>
+  </div>;
+}
+
+function AppearanceSettings({ preferences, resolvedTheme, backdropSupported, onPreference }) {
+  const [localFonts, setLocalFonts] = useState([]);
+  useEffect(() => {
+    let active = true;
+    window.scodex?.listLocalFonts?.().then(fonts => { if (active) setLocalFonts(fonts); }).catch(() => {});
+    return () => { active = false; };
+  }, []);
+  const localOptions = useMemo(() => {
+    const seen = new Set(FONT_FAMILIES.map(([name]) => name.toLowerCase()));
+    const seenCode = new Set(codeFonts.map(([name]) => name.toLowerCase()));
+    const ui = [], code = [];
+    for (const { family, monospace } of localFonts) {
+      const key = family.toLowerCase();
+      if (!seen.has(key)) { seen.add(key); ui.push([family, family]); }
+      if (monospace && !seenCode.has(key)) { seenCode.add(key); code.push([family, family]); }
+    }
+    const sorted = (a, b) => a[1].localeCompare(b[1]);
+    return { ui: [...FONT_FAMILIES, ...ui.sort(sorted)], code: [...codeFonts, ...code.sort(sorted)] };
+  }, [localFonts]);
+  const theme = visualTheme(activeTheme(preferences, resolvedTheme), resolvedTheme);
+  const presetOptions = appearancePresetOptions(resolvedTheme).filter(([id]) => id !== 'chatgpt');
+  const selectedPresetUnavailable = theme.resolvedPreset && theme.resolvedPreset !== theme.appearancePreset;
+  const separate = preferences.separateThemePalettes === true;
+  const advancedOpen = preferences.appearanceAdvancedOpen !== false;
+  const updatePalette = patch => onPreference(separate ? { themePalettes: { [resolvedTheme]: patch } } : patch);
+  const updateTheme = (key, value) => updatePalette({ [key]: value });
+  const updateColor = (key, value) => updatePalette(theme.resolvedPreset
+    ? { appearancePresetColors: { [key]: value } } : { [key]: value });
+  const presetFontLabel = font => font.startsWith('ui-monospace') ? '等宽' : font.split(',')[0].replaceAll('"', '');
+  const fontSelect = (key, label, options) => {
+    const preset = theme.presetFonts?.[key];
+    const value = activePresetFont(theme, key) ? 'preset' : theme[key];
+    return <select aria-label={label} value={value}
+      onChange={event => preset
+        ? updatePalette({ appearancePresetFonts: { [key]: event.target.value === 'preset' ? null : event.target.value } })
+        : updateTheme(key, event.target.value)}>
+      {preset && <option value="preset">跟随主题（{presetFontLabel(preset)}）</option>}
+      {options.map(([value, name]) => <option key={value} value={value}>{name}</option>)}
+      {value && value !== 'preset' && !options.some(([name]) => name === value) && <option value={value}>{value}</option>}
+    </select>;
+  };
+  const presetUi = activePresetFont(theme, 'fontFamily');
+  const themeBackdrop = resolveWindowBackdrop({ ...theme, windowBackdrop: 'theme' }, resolvedTheme, backdropSupported);
+  const themeLabel = resolvedTheme === 'dark' ? '深色' : '浅色';
+  const background = theme.backgroundColor || (resolvedTheme === 'dark' ? '#15191A' : '#F5F7F6');
+  const foreground = theme.foregroundColor || (resolvedTheme === 'dark' ? '#E5EBE8' : '#1B2825');
+  return <>
+    <SettingsGroup title="视觉风格">
+      <SettingRow label="模式" description="跟随系统，或固定使用浅色、深色外观。"><AppearanceModes value={preferences.themeMode} onChange={themeMode => onPreference({ themeMode })} /></SettingRow>
+      <SettingRow label="主题" description="高对比主题加深文字和控件之间的边界。"><select aria-label="主题" value={preferences.themeStyle} onChange={event => onPreference({ themeStyle: event.target.value })}><option value="standard">Scodex 标准</option><option value="high-contrast">高对比</option></select></SettingRow>
+      <SettingRow label="主题预设" description={selectedPresetUnavailable ? '该预设不支持当前模式，暂用 ChatGPT 配色。' : '应用主题配色及主题指定的字体和窗口材质。切回 Scodex 默认可恢复原有配色和字体。'}>
+        <select aria-label="主题预设" value={theme.appearancePreset} onChange={event => updatePalette({ appearancePreset: event.target.value, appearancePresetColors: null, appearancePresetFonts: null })}>
+          <option value="scodex">Scodex 默认</option>
+          <option value="chatgpt">ChatGPT</option>
+          {selectedPresetUnavailable && <option value={theme.appearancePreset} disabled>{appearancePresetLabel(theme.appearancePreset)}（当前模式不可用）</option>}
+          <optgroup label="Codex 主题">{presetOptions.map(([id, label]) => <option key={id} value={id}>{label}</option>)}</optgroup>
+        </select>
+      </SettingRow>
+      <SettingRow label="代码主题" description="用于聊天代码块、编辑器和差异视图。">
+        <select aria-label="代码主题" value={theme.codeTheme} onChange={event => updateTheme('codeTheme', event.target.value)}>
+          {codeThemeOptions.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+        </select>
+      </SettingRow>
+      <SettingRow label="强调色"><AccentSelect key={'accent-' + resolvedTheme} mode={resolvedTheme} value={theme.accentColor} onChange={value => updateColor('accentColor', value)} /></SettingRow>
+      <SettingRow label="背景" description="更改工作台表面背景色。"><ColorField key={'background-' + resolvedTheme} label="背景颜色" value={background} onChange={value => updateColor('backgroundColor', value)} /></SettingRow>
+      <SettingRow label="前景" description="更改主要文字颜色。"><ColorField key={'foreground-' + resolvedTheme} label="前景颜色" value={foreground} onChange={value => updateColor('foregroundColor', value)} /></SettingRow>
+      <SettingRow label="字体" description="未安装的字体会自动回退。">{fontSelect('fontFamily', '界面字体', localOptions.ui)}</SettingRow>
+    </SettingsGroup>
+    <ThemeTransfer preferences={preferences} resolvedTheme={resolvedTheme} onPreference={onPreference} />
+    <section className="settings-section settings-appearance-advanced">
+      <h2><button type="button" className="settings-appearance-toggle" aria-expanded={advancedOpen} aria-controls="appearance-advanced-options" onClick={() => onPreference({ appearanceAdvancedOpen: !advancedOpen })}><ChevronDown size={16} aria-hidden="true" />高级</button></h2>
+      <div id="appearance-advanced-options" hidden={!advancedOpen}>
+        <SettingsGroup title="显示">
+          <SettingRow label="独立明暗主题" description={separate ? `正在调整${themeLabel}主题。切换模式可调整另一套设置。` : '浅色和深色共用配色、侧栏和字体。'}><Switch label="独立明暗主题" checked={separate} onChange={separateThemePalettes => onPreference({ separateThemePalettes })} /></SettingRow>
+          <SettingRow label="半透明侧栏" description="让工作台侧栏透出当前主题的背景色。"><Switch label="半透明侧栏" checked={theme.translucentSidebar} onChange={value => updateTheme('translucentSidebar', value)} /></SettingRow>
+          <SettingRow label="窗口材质" description={backdropSupported ? '适用于主工作台和分离窗口。' : '本机不支持原生 Mica，使用纯色背景。'}>
+            <select aria-label="窗口材质" value={theme.windowBackdrop} onChange={event => updateTheme('windowBackdrop', event.target.value)}>
+              <option value="theme">跟随主题（{themeBackdrop === 'mica' ? 'Mica 云母' : '纯色'}）</option>
+              <option value="mica" disabled={!backdropSupported}>Mica 云母</option>
+              <option value="solid">纯色</option>
+            </select>
+          </SettingRow>
+          <SettingRow label="对比度" description="调整次要文字和边框的深浅。"><ContrastRange key={resolvedTheme + separate} value={theme.contrast} onChange={value => updateColor('contrast', value)} /></SettingRow>
+          <SettingRow label="减少动态效果"><select aria-label="减少动态效果" value={preferences.reduceMotion || 'system'} onChange={event => onPreference({ reduceMotion: event.target.value })}><option value="system">跟随系统</option><option value="on">始终减少</option><option value="off">使用标准动效</option></select></SettingRow>
+        </SettingsGroup>
+        <SettingsGroup title="字体和阅读">
+          <FontVariantSetting label="界面字体样式" value={theme.fontVariant} onChange={value => updateTheme('fontVariant', value)} />
+          <SettingRow label="界面字号" description="调整导航、设置和工具界面。">
+            <select aria-label="字体大小" value={preferences.fontSize} onChange={event => onPreference({ fontSize: Number(event.target.value) })}>
+              <option value={14}>紧凑 · 14</option><option value={16}>标准 · 16</option><option value={18}>大字 · 18</option><option value={20}>更大 · 20</option>
+              {![14, 16, 18, 20].includes(preferences.fontSize) && <option value={preferences.fontSize}>{preferences.fontSize} 像素</option>}
+            </select>
+            <PixelSizeField label="输入界面字号（像素）" value={preferences.fontSize} min={uiFontSizeRange.min} max={uiFontSizeRange.max}
+              onChange={fontSize => onPreference({ fontSize })} />
+          </SettingRow>
+          <SettingRow label="内容字体" description="适用于聊天正文和输入框。">
+            {fontSelect('contentFontFamily', '内容字体', [['inherit', '跟随界面字体'], ...localOptions.ui])}
+          </SettingRow>
+          <FontVariantSetting label="内容字体样式" value={theme.contentFontVariant} onChange={value => updateTheme('contentFontVariant', value)} />
+          <SettingRow label="聊天输入字号"><select aria-label="聊天输入字号" value={preferences.chatInputFontSize ?? 13} onChange={event => onPreference({ chatInputFontSize: Number(event.target.value) })}>{[12, 13, 14, 15, 16, 18, 20].map(size => <option key={size} value={size}>{size} 像素</option>)}</select></SettingRow>
+          <SettingRow label="聊天输出字号"><select aria-label="聊天输出字号" value={preferences.chatOutputFontSize ?? 14} onChange={event => onPreference({ chatOutputFontSize: Number(event.target.value) })}>{[12, 13, 14, 15, 16, 18, 20].map(size => <option key={size} value={size}>{size} 像素</option>)}</select></SettingRow>
+          <SettingRow label="等宽字体" description="用于编辑器、代码块、终端和差异视图。">{fontSelect('codeFontFamily', '等宽字体', localOptions.code)}</SettingRow>
+          <FontVariantSetting label="代码字体样式" value={theme.codeFontVariant} onChange={value => updateTheme('codeFontVariant', value)} />
+          <SettingRow label="代码字号">
+            <select aria-label="代码字号" value={preferences.codeFontSize ?? ''} onChange={event => onPreference({ codeFontSize: event.target.value ? Number(event.target.value) : null })}>
+              <option value="">默认</option>{codeSizes.map(size => <option key={size} value={size}>{size} 像素</option>)}
+            </select>
+            <PixelSizeField label="输入代码字号（像素）" value={preferences.codeFontSize} min={codeSizes[0]} max={codeSizes.at(-1)} placeholder="默认"
+              onChange={codeFontSize => onPreference({ codeFontSize })} />
+          </SettingRow>
+          <SettingRow label="差异行标记" description="为新增和删除的行显示侧边色条。"><Switch label="差异行标记" checked={preferences.diffIndicators} onChange={diffIndicators => onPreference({ diffIndicators })} /></SettingRow>
+          <SettingRow label="颜色差异标记" description="在新增行和删除行上显示不同的底色。"><Switch label="颜色差异标记" checked={preferences.diffColors !== false} onChange={diffColors => onPreference({ diffColors })} /></SettingRow>
+          <SettingRow label="加号/减号差异标记" description="显示新增行和删除行的行首符号。"><Switch label="加号/减号差异标记" checked={preferences.diffSigns !== false} onChange={diffSigns => onPreference({ diffSigns })} /></SettingRow>
+          <SettingRow label="手形光标" description="悬停在按钮、链接和菜单项上时显示手形光标。"><Switch label="手形光标" checked={preferences.pointerCursor !== false} onChange={pointerCursor => onPreference({ pointerCursor })} /></SettingRow>
+        </SettingsGroup>
+        <div className="settings-font-preview"><span>字体预览</span><h2>让每一次阅读，都更清楚。</h2><p>{presetUi ? presetFontLabel(presetUi) : theme.fontFamily} · Scodex 工作台</p><p className="settings-content-font-preview">今天的计划、代码与数据，都在这里。0123456789</p><code><HighlightedCode text={'const workspace = "Scodex";'} language="js" /></code></div>
+      </div>
+    </section>
+    <button className="settings-reset-button" type="button" onClick={() => onPreference(appearanceDefaults)}><RotateCcw size={16} />重置为默认设置</button>
+  </>;
 }
 
 function SupabaseSyncSettings({ appState, chatBusy, onSaved, onSync }) {
@@ -201,7 +614,51 @@ function SupabaseSyncSettings({ appState, chatBusy, onSaved, onSync }) {
   </>;
 }
 
-function LearningMemoryPanel({ appState, chatBusy }) {
+function MemoryLabel({ children, explanation, below = false }) {
+  const id = useId();
+  return <span className="memory-label" data-tooltip-below={below || undefined}>
+    {children}
+    <button type="button" className="memory-info" aria-label={children + '说明'} aria-describedby={id}><Info size={13} aria-hidden="true" /></button>
+    <span className="memory-tooltip" role="tooltip" id={id}>{explanation}</span>
+  </span>;
+}
+
+function LearningMemoryUse({ preferences, onPreference }) {
+  const enabled = preferences.useLearningMemory !== false;
+  const learn = preferences.learnFromChats === true;
+  return <SettingsGroup title="本地学习选项">
+    <SettingRow label="从聊天中生成学习记忆">
+      <Switch label="从聊天中生成学习记忆" checked={enabled && learn} disabled={!enabled} onChange={learnFromChats => onPreference({ learnFromChats })} />
+    </SettingRow>
+    <SettingRow label="允许从使用工具的聊天中生成记忆">
+      <Switch label="允许从使用工具的聊天中生成记忆" checked={enabled && learn && preferences.learnFromToolChats === true} disabled={!enabled || !learn} onChange={learnFromToolChats => onPreference({ learnFromToolChats })} />
+    </SettingRow>
+  </SettingsGroup>;
+}
+
+function PersonalizationMemoryDelete({ chatBusy }) {
+  const [count, setCount] = useState(0);
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState('');
+  useEffect(() => {
+    let current = true;
+    window.scodex.getLearningMemory().then(memory => { if (current) setCount(memory.entries?.length || 0); }).catch(() => {});
+    return () => { current = false; };
+  }, [chatBusy]);
+  const clear = async () => {
+    if (!window.confirm('清空全部学习记忆？')) return;
+    setBusy(true); setError('');
+    try { const memory = await window.scodex.clearLearningMemory(); setCount(memory.entries?.length || 0); }
+    catch (cause) { setError(String(cause?.message || cause)); }
+    finally { setBusy(false); }
+  };
+  return <SettingsGroup title="本机记忆管理">
+    <SettingRow label="删除本机学习记忆"><button type="button" aria-label="删除本机学习记忆" className="secondary-button" disabled={busy || chatBusy || !count} onClick={clear}>删除</button></SettingRow>
+    {error && <p className="settings-agent-error" role="alert">{error}</p>}
+  </SettingsGroup>;
+}
+
+function LearningMemoryPanel({ appState, chatBusy, preferences, onPreference }) {
   const [memory, setMemory] = useState(appState?.learningMemory || { entries: [], sync: { enabled: true, status: 'never' } });
   const [kind, setKind] = useState('preference');
   const [text, setText] = useState('');
@@ -213,7 +670,7 @@ function LearningMemoryPanel({ appState, chatBusy }) {
   useEffect(() => { window.scodex.getLearningMemory().then(setMemory).catch(() => {}); }, []);
   const run = async (operation, success = '') => {
     setWorking(true); setError(''); setNotice('');
-    try { const next = await operation(); if (next) setMemory(next); if (success) setNotice(success); return next; }
+    try { const next = await operation(); if (next) setMemory(next); if (success) setNotice(typeof success === 'function' ? success(next) : success); return next; }
     catch (cause) { setError(String(cause?.message || cause)); return null; }
     finally { setWorking(false); }
   };
@@ -226,9 +683,33 @@ function LearningMemoryPanel({ appState, chatBusy }) {
     return run(() => operation, editing ? '记忆已更新。' : '记忆已保存。').then(next => { if (next) { setText(''); setEditing(''); } });
   };
   const startEdit = (entry) => { setEditing(entry.id); setKind(entry.kind); setText(entry.text); setError(''); setNotice(''); };
-  const sync = () => run(() => window.scodex.syncLearningMemory(), '已完成一次 GitHub 同步尝试。');
+  const sync = () => run(() => window.scodex.syncLearningMemory(), result => ({
+    synced: '云端记忆已同步。', unchanged: '云端记忆已是最新状态。', failed: '同步失败，本地记录已保留。', pending: '同步时内容有变动，请稍后重试。',
+  })[result.status] || '云端同步未执行。');
+  const importCloud = () => run(() => window.scodex.importCloudLearningMemory(), result => ({
+    imported: '已导入并合并云端记忆，未上传本地记录。', unchanged: '没有需要新增的云端记忆。', empty: '云端还没有可导入的记忆。',
+  })[result.status]);
   const syncLabel = { never: '尚未同步', pending: '同步中或待重试', synced: '已同步', failed: '同步失败，已保留本地记录' }[memory.sync?.status] || '尚未同步';
   return <div className="learning-memory-settings">
+    <section className="settings-row-group learning-memory-card" aria-label="记忆设置">
+      <SettingRow label={<MemoryLabel below explanation="对已配置的 GitHub 仓库同步加密记忆。开启后在完整退出工作台时尝试同步；关闭后仍可手动导入。">云端记忆</MemoryLabel>}
+        description="同步保存的偏好和经验，让后续回答更贴合你的习惯。">
+        <Switch label="云端记忆" checked={memory.sync?.enabled === true} disabled={working} onChange={enabled => run(() => window.scodex.configureLearningMemory({ enabled }), enabled ? '已开启退出同步。' : '已关闭退出同步。')} />
+      </SettingRow>
+      <SettingRow label={<MemoryLabel explanation="在本机加密保存用户偏好和项目约定，相关内容可供后续任务参考。自动记录可在下方单独设置；已安装技能仍在 SKILL 技能页管理。">本地记忆与技能</MemoryLabel>}
+        description="在后续任务中参考已保存的本机偏好和项目约定。">
+        <Switch label="本地记忆与技能" checked={preferences.useLearningMemory !== false} disabled={working} onChange={useLearningMemory => onPreference({ useLearningMemory })} />
+      </SettingRow>
+    </section>
+    <section className="settings-row-group learning-memory-card" aria-label="管理云端记忆">
+      <SettingRow label="管理云端记忆" description="从云端读取并合并可解密的记忆；导入不会上传本地记录。">
+        <button className="secondary-button memory-import-button" type="button" disabled={working || chatBusy} onClick={importCloud}>导入</button>
+      </SettingRow>
+    </section>
+    {error && <p className="settings-agent-error" role="alert">{error}</p>}{notice && <p className="learning-memory-status" role="status">{notice}</p>}
+    <details className="learning-memory-details">
+    <summary>查看和编辑记忆</summary>
+    <LearningMemoryUse preferences={preferences} onPreference={onPreference} />
     <SettingsGroup title="记录学习内容">
       <SettingRow label="记忆类型" description="只保存你明确整理的偏好、纠正和经验摘要。"><select aria-label="学习记忆类型" value={kind} disabled={working} onChange={(event) => setKind(event.target.value)}><option value="preference">用户偏好</option><option value="correction">用户纠正</option><option value="lesson">经验摘要</option></select></SettingRow>
       <SettingRow label={editing ? '编辑记忆' : '新增记忆'} description="不会保存完整聊天、密钥、令牌、私密配置或本机路径。"><textarea aria-label="学习记忆内容" maxLength={2000} value={text} disabled={working} onChange={(event) => setText(event.target.value)} placeholder="例如：回答消息中的重试应直接撤回失败版本，不打开编辑框。" /></SettingRow>
@@ -238,13 +719,12 @@ function LearningMemoryPanel({ appState, chatBusy }) {
       {memory.entries?.length ? <div className="learning-memory-list">{memory.entries.map(entry => <article className="learning-memory-item" key={entry.id}><div><span className="learning-memory-kind">{{ preference: '偏好', correction: '纠正', lesson: '经验' }[entry.kind] || entry.kind}</span><p>{entry.text}</p></div><div className="learning-memory-item-actions"><button className="icon-button small" type="button" aria-label="编辑学习记忆" disabled={working} onClick={() => startEdit(entry)}><Clipboard size={15} /></button><button className="icon-button small" type="button" aria-label="删除学习记忆" disabled={working} onClick={() => run(() => window.scodex.removeLearningMemory(entry.id), '记忆已删除。')}><X size={15} /></button></div></article>)}</div> : <p className="settings-empty-note">还没有保存的学习记忆。</p>}
       <SettingRow label="清空全部记忆" description="清空操作会记录删除标记，下一次同步时同步到 GitHub。"><button className="secondary-button" type="button" disabled={working || chatBusy || !memory.entries?.length} onClick={() => { if (window.confirm('清空全部学习记忆？')) run(() => window.scodex.clearLearningMemory(), '学习记忆已清空。'); }}>清空全部</button></SettingRow>
     </SettingsGroup>
-    <SettingsGroup title="退出时同步">
-      <SettingRow label="同步到 GitHub" description="每次完整退出时保存本地加密记忆，并尝试同步到 song123-jian/-0；失败会在下次启动重试。"><Switch label="退出时同步学习记忆" checked={memory.sync?.enabled === true} disabled={working} onChange={(enabled) => run(() => window.scodex.configureLearningMemory({ enabled }), enabled ? '已开启退出同步。' : '已关闭退出同步。')} /></SettingRow>
+    <SettingsGroup title="云端同步状态">
       <SettingRow label="最近同步状态" description={memory.sync?.lastError ? `错误类别：${memory.sync.lastError}` : 'GitHub 只保存加密的结构化记忆文件。'}><span className={'settings-value ' + (memory.sync?.status === 'failed' ? 'settings-error-value' : '')}>{syncLabel}</span></SettingRow>
       <SettingRow label="立即同步"><button className="secondary-button" type="button" disabled={working || chatBusy || memory.sync?.enabled !== true} onClick={sync}><RefreshCw size={16} />立即同步</button></SettingRow>
     </SettingsGroup>
-    {error && <p className="settings-agent-error" role="alert">{error}</p>}{notice && <p role="status">{notice}</p>}
     <p className="settings-footnote">学习记忆只作为相关任务的普通参考，不会覆盖当前用户指令、AGENTS.md 规则或安全边界；程序不会根据记忆修改自身源码。</p>
+    </details>
   </div>;
 }
 
@@ -307,9 +787,27 @@ function ReasoningEffortSelect({ value, onChange }) {
   </details>;
 }
 
-export function SettingsPanel({ onAppSync, onOpenWorktree, initialCategory, onModelConnectionSaved, onSupabaseSyncSaved, onModalChange, appState, workspaceRoot, preferences, resolvedTheme, agentSettings: effectiveAgentSettings, onPreference, onAgentSetting, onIntegrationUpdate, onPluginEnabled, onConfigureConversationStorage, onOpenCodexConfig, onDiagnoseCodex, onOpenCodexDiagnostic, onUpdateCodex, onReinstallTools, onChooseWorkspace, onReveal, onCopyPath, onRefreshSkills, skills = [], inventory, connectionLabel, onView, library, chatBusy, onManageChats }) {
+export function SettingsPanel({ onAppSync, onPreviewConfetti, onImportClaude, onSyncClaude, claudeSyncState, onOpenWorktree, onOpenMini, onEnvironmentSaved, initialCategory, onModelConnectionSaved, onSupabaseSyncSaved, onModalChange, appState, workspaceRoot, preferences, resolvedTheme, agentSettings: effectiveAgentSettings, onPreference, onAgentSetting, onIntegrationUpdate, onPluginEnabled, onConfigureConversationStorage, onOpenCodexConfig, onDiagnoseCodex, onOpenCodexDiagnostic, onUpdateCodex, onReinstallTools, onChooseWorkspace, onReveal, onCopyPath, onRefreshSkills, skills = [], inventory, connectionLabel, onView, library, chatBusy, onManageChats }) {
   const [selected, setSelected] = useState(initialCategory?.id || 'general');
   const [desktopError, setDesktopError] = useState('');
+  const [miniError, setMiniError] = useState('');
+  const [importPreview, setImportPreview] = useState(null);
+  const [importBusy, setImportBusy] = useState(false);
+  const [importError, setImportError] = useState('');
+  const [importResult, setImportResult] = useState('');
+  const chooseClaudeImport = async () => {
+    setImportBusy(true); setImportError(''); setImportResult(''); setImportPreview(null);
+    try { setImportPreview(await window.scodex.previewClaudeImport()); }
+    catch (error) { setImportError(String(error.message || error)); }
+    finally { setImportBusy(false); }
+  };
+  const applyClaudeImport = async () => {
+    if (!importPreview?.token) return;
+    setImportBusy(true); setImportError('');
+    try { const result = await onImportClaude(importPreview.token); setImportResult(`已新增 ${result.added} 个聊天，更新 ${result.updated} 个，跳过 ${result.skipped} 个。`); setImportPreview(null); }
+    catch (error) { setImportError(String(error.message || error)); }
+    finally { setImportBusy(false); }
+  };
   useEffect(() => { if (initialCategory?.id && CATEGORIES.some((item) => item.id === initialCategory.id)) setSelected(initialCategory.id); }, [initialCategory]);
   const [scope, setScope] = useState('shared');
   const [configurationStatus, setConfigurationStatus] = useState(null);
@@ -322,7 +820,6 @@ export function SettingsPanel({ onAppSync, onOpenWorktree, initialCategory, onMo
   const [licensesOpen, setLicensesOpen] = useState(false);
   useEffect(() => { onModalChange?.(licensesOpen); return () => onModalChange?.(false); }, [licensesOpen, onModalChange]);
   const [search, setSearch] = useState('');
-  const [shortcutError, setShortcutError] = useState('');
   const [codexAction, setCodexAction] = useState(null);
   const [workingCodexAction, setWorkingCodexAction] = useState('');
   const [tools, setTools] = useState(appState?.workspaceTools || { installed: false });
@@ -343,31 +840,18 @@ export function SettingsPanel({ onAppSync, onOpenWorktree, initialCategory, onMo
       .catch(() => { if (mounted) setConfigurationStatus({ ok: false, warnings: [], error: '暂时无法读取配置，请刷新或运行诊断。' }); });
     return () => { mounted = false; };
   }, [active, scope, workspaceRoot, configurationRevision]);
-  const updateAgentSetting = async (key, value) => {
+  const updateAgentSetting = async (key, value, targetScope = scope) => {
     setSavingAgent(true);
-    try { return await onAgentSetting(key === null ? null : { [key]: value }, scope); }
+    try { return await onAgentSetting(key === null ? null : { [key]: value }, targetScope); }
     finally { setSavingAgent(false); }
-  };
-  const updateShortcut = (id, value) => {
-    const current = normalizeShortcuts(preferences.shortcuts);
-    const conflict = Object.entries(current).find(([otherId, shortcut]) => otherId !== id && shortcut === value);
-    if (conflict) {
-      const label = SHORTCUT_LABELS.find(([otherId]) => otherId === conflict[0])?.[1] || conflict[0];
-      setShortcutError(`此组合键已分配给“${label}”。`);
-      return;
-    }
-    setShortcutError('');
-    onPreference({ shortcuts: { ...current, [id]: value } });
   };
   const enableFullAccess = async () => {
     setSavingAgent(true);
     setDesktopError('');
     try {
       // Apply to the active workspace so an existing override cannot hide the preset.
-      const saved = await onAgentSetting({ sandboxMode: 'danger-full-access', approvalPolicy: 'never', networkAccess: true, networkDomains: ['*'], allowLocalBinding: true }, 'workspace');
+      const saved = await onAgentSetting({ sandboxMode: 'danger-full-access', approvalPolicy: 'never' }, 'workspace');
       if (!saved) throw new Error('权限保存失败，请重试。');
-      const enabled = await onPreference({ computerControlEnabled: true, browserApprovalMode: 'never_ask' });
-      if (!enabled) throw new Error('权限已保存，电脑操控启用失败，请在电脑操控页开启。');
       setScope('workspace');
     } catch (error) { setDesktopError(String(error.message || error)); }
     finally { setSavingAgent(false); }
@@ -394,25 +878,25 @@ export function SettingsPanel({ onAppSync, onOpenWorktree, initialCategory, onMo
       setWorkingCodexAction('');
     }
   };
-  const backgroundColor = preferences.backgroundColor || (resolvedTheme === 'dark' ? '#15191A' : '#F5F7F6');
-  const foregroundColor = preferences.foregroundColor || (resolvedTheme === 'dark' ? '#E5EBE8' : '#1B2825');
 
   return <section className="settings-view">
     <aside className="settings-sidebar">
       <div className="settings-sidebar-title"><h1>设置</h1><span className="version-badge">v{appState?.version || '—'}</span></div>
       <label className="settings-search"><Search size={18} /><input aria-label="搜索设置" placeholder="搜索设置" value={search} onChange={(event) => setSearch(event.target.value)} />{search && <button className="icon-button small" aria-label="清除设置搜索" onClick={() => setSearch('')}><X size={15} /></button>}</label>
-      <nav className="settings-category-list" aria-label="设置分类">{['个人', '集成', '工作台'].map((group) => {
+      <nav className="settings-category-list" aria-label="设置分类">{['个人', '集成', '编码', '工作台'].map((group) => {
         const items = categories.filter((item) => item.group === group);
         return items.length ? <div className="settings-category-group" key={group}><p>{group}</p>{items.map(({ id, label, icon: Icon }) => <button className={'settings-category ' + (active === id ? 'active' : '')} aria-current={active === id ? 'page' : undefined} key={id} onClick={() => setSelected(id)}><Icon size={18} /><span>{label}</span></button>)}</div> : null;
       })}</nav>
       <div className="settings-sidebar-footer"><Monitor size={17} /><span>本地桌面工作台</span></div>
     </aside>
     <div className="settings-detail" key={active}>
-      {category ? <div className="settings-detail-inner"><header className="settings-detail-heading"><h1>{category.label}</h1>{active !== 'storage' && <p>{active === 'model' ? '配置模型服务，点击“保存配置”后生效。' : active === 'general' ? '管理本地权限、默认行为和通知。' : active === 'appearance' ? '选择舒适清晰的配色和字体。' : active === 'agent' ? '配置新聊天的权限、网页访问和智能体回复。' : '设置会自动保存到当前电脑。'}</p>}</header>
+      {category ? <div className="settings-detail-inner"><header className="settings-detail-heading"><h1>{category.label}</h1>{active !== 'storage' && <p>{active === 'personalization' ? '自定义本机任务使用的规范与指令。' : active === 'model' ? '配置模型服务，点击“保存配置”后生效。' : active === 'general' ? '管理本地权限、默认行为和通知。' : active === 'appearance' ? '选择舒适清晰的配色和字体。' : active === 'agent' ? '配置新聊天的权限、网页访问和智能体回复。' : '设置会自动保存到当前电脑。'}</p>}</header>
+        {active === 'personalization' && <><LearningMemoryUse preferences={preferences} onPreference={onPreference} /><PersonalizationMemoryDelete chatBusy={chatBusy} /><AgentsSettings busy={chatBusy} onModalChange={onModalChange} /></>}
+        {active === 'mini' && <SettingsGroup title="迷你界面"><SettingRow label="当前聊天" description="在紧凑的独立窗口继续当前聊天，发送、停止和审批与主工作台实时同步。"><button className="secondary-button" disabled={!library?.activeId} onClick={() => { setMiniError(''); onOpenMini().catch((error) => setMiniError(String(error.message || error))); }}><AppWindow size={16} />打开迷你界面</button></SettingRow><MiniShortcutSetting />{miniError && <p className="integration-error" role="alert">{miniError}</p>}</SettingsGroup>}
         {['browser', 'computer', 'skills', 'agent'].includes(active) && <ReferenceSettings category={active} preferences={preferences} onPreference={onPreference} onAgentSetting={onAgentSetting} onRefreshSkills={onRefreshSkills} busy={chatBusy} />}
         {active === 'general' && <>
           <SettingsGroup title="权限">
-            <SettingRow label="默认权限" description="完全访问允许选择本机内容随消息提交；仅对话只发送对话内容。"><select aria-label="默认权限" value={preferences.contextAccess} onChange={(event) => onPreference({ contextAccess: event.target.value })}><option value="manual">完全访问</option><option value="chat-only">仅对话</option></select></SettingRow>
+            <SettingRow label="本机上下文" description="是否允许随消息附加文件、图片和技能。"><select aria-label="本机上下文" value={preferences.contextAccess} onChange={(event) => onPreference({ contextAccess: event.target.value })}><option value="manual">允许本机内容</option><option value="chat-only">仅对话</option></select></SettingRow>
             <SettingRow label="完整访问权限" description={runtimeFullAccess ? '工作台本机工具、文件、命令、网络及已启用的浏览器和桌面操控直接执行，不显示工作台审批。仍受 Windows UAC 和当前用户权限限制。' : '当前运行时尚未启用完整访问。'}><span className="settings-value">{runtimeFullAccess ? '直接执行' : '未启用'}</span></SettingRow>
           </SettingsGroup>
           <SettingsGroup title="常规">
@@ -420,14 +904,29 @@ export function SettingsPanel({ onAppSync, onOpenWorktree, initialCategory, onMo
             <SettingRow label="本地工作区" description={workspaceRoot} wide><button className="secondary-button" onClick={onChooseWorkspace}>更改</button></SettingRow>
             <SettingRow label="默认文件打开位置" description="默认打开文件和文件夹的位置。"><FileOpenLocationSelect value={preferences.defaultFileOpen} onChange={(value) => onPreference({ defaultFileOpen: value })} /></SettingRow>
             <SettingRow label="集成终端 Shell" description="从工作台打开终端时使用的程序。"><select aria-label="集成终端 Shell" value={preferences.terminalShell} onChange={(event) => onPreference({ terminalShell: event.target.value })}><option value="powershell">PowerShell</option><option value="cmd">命令提示符</option></select></SettingRow>
+            <SettingRow label="默认终端位置" description="选择快捷键打开终端及项目环境操作显示输出的位置。"><select aria-label="默认终端位置" value={preferences.terminalPlacement || 'right'} onChange={(event) => onPreference({ terminalPlacement: event.target.value })}><option value="bottom">底部</option><option value="right">右侧</option></select></SettingRow>
+            <SettingRow label="底部面板" description="在工作台标题栏显示底部面板按钮。"><Switch label="底部面板" checked={preferences.showBottomPanelControl !== false} onChange={(checked) => onPreference({ showBottomPanelControl: checked })} /></SettingRow>
             <SettingRow label="语言" description="当前桌面界面语言。"><span className="settings-value">简体中文</span></SettingRow>
-            <SettingRow label="退出程序前确认" description="完整退出时检查未保存文件和生成请求；隐藏到托盘不会丢弃编辑。"><select aria-label="关闭窗口前确认" value={preferences.closeConfirmation} onChange={(event) => onPreference({ closeConfirmation: event.target.value })}><option value="busy">有未完成工作时</option><option value="always">每次关闭</option></select></SettingRow>
+            <SettingRow label="关闭窗口前确认" description="完整退出时检查未保存文件和生成请求；隐藏到托盘不会丢弃编辑。">
+              <select aria-label="关闭窗口前确认" value={preferences.closeConfirmation} onChange={(event) => onPreference({ closeConfirmation: event.target.value })}>
+                <option value="busy">有未完成工作时</option>
+                <option value="keyboardOnly">仅在使用关闭快捷键时</option>
+                <option value="always">每次关闭</option>
+              </select>
+            </SettingRow>
             <SettingRow label="默认使用完整视图" description="新建聊天时收起侧栏和标签工作台，将空间留给当前内容。"><Switch label="默认使用完整视图" checked={preferences.defaultFullView} onChange={(checked) => onPreference({ defaultFullView: checked })} /></SettingRow>
+            <SettingRow label="新聊天的内容标签页使用完整视图" description="尚无消息的新聊天从收起状态打开内容标签页时，默认展开标签区；仍可随时还原为并排视图。"><Switch label="新聊天的内容标签页使用完整视图" checked={preferences.defaultFullViewForNewChatTabs === true} onChange={(checked) => onPreference({ defaultFullViewForNewChatTabs: checked })} /></SettingRow>
+            <SettingRow label="首页建议" description="在空白聊天中显示可填入输入框的常用任务建议。"><Switch label="首页建议" checked={preferences.homeSuggestions} onChange={(checked) => onPreference({ homeSuggestions: checked })} /></SettingRow>
+            <LoginStartupSetting />
             <SettingRow label="新对话默认模式" description="已有对话保留各自的工作模式。"><select aria-label="新对话默认模式" value={preferences.defaultMode} onChange={(event) => onPreference({ defaultMode: event.target.value })}>{WORK_MODES.map((mode) => <option key={mode.id} value={mode.id}>{mode.label}</option>)}</select></SettingRow>
             <SettingRow label="底部面板" description="在文件编辑器底部显示路径、编码和编辑状态。"><Switch label="底部面板" checked={preferences.showEditorStatusBar} onChange={(checked) => onPreference({ showEditorStatusBar: checked })} /></SettingRow>
             <SettingRow label="自动归档不活跃聊天" description="启动时归档超过指定天数未更新的聊天；当前和置顶聊天保留，可在存储空间恢复。"><select aria-label="自动归档不活跃聊天" disabled={chatBusy || Boolean(appState?.historyError)} value={preferences.autoArchiveDays} onChange={(event) => onConfigureConversationStorage({ autoArchiveDays: Number(event.target.value) })}><option value={0}>永不</option><option value={30}>30 天后</option><option value={90}>90 天后</option></select></SettingRow>
             <SettingRow label="压缩本地保存的聊天历史记录" description="使用 gzip 节省聊天文件占用，立即生效；关闭后还原为 JSON。"><Switch label="压缩聊天记录" disabled={chatBusy || Boolean(appState?.historyError)} checked={preferences.compressHistory} onChange={(checked) => onConfigureConversationStorage({ compressHistory: checked })} /></SettingRow>
             <SettingRow label="开源许可证" description="查看随工作台使用的开源组件及许可声明。"><button className="secondary-button" onClick={() => setLicensesOpen(true)}>查看</button></SettingRow>
+            <SettingRow label="插件"><Switch label="允许使用已安装的插件" checked={preferences.pluginsEnabled !== false} onChange={(checked) => onPreference({ pluginsEnabled: checked })} /></SettingRow>
+          </SettingsGroup>
+          <SettingsGroup title="弹出窗口">
+            <SettingRow label="默认使用独立聊天" description="新建聊天后同时打开独立窗口；主工作台仍保留聊天入口。"><Switch label="默认使用独立聊天" checked={preferences.defaultIndependentChat} onChange={(checked) => onPreference({ defaultIndependentChat: checked })} /></SettingRow>
           </SettingsGroup>
           <SettingsGroup title="系统托盘">
             <SettingRow label="启用系统托盘" description="在 Windows 通知区域显示 Scodex 图标，单击恢复，右键打开快捷菜单。"><Switch label="启用系统托盘" checked={preferences.trayEnabled !== false} onChange={(checked) => onPreference({ trayEnabled: checked })} /></SettingRow>
@@ -437,49 +936,72 @@ export function SettingsPanel({ onAppSync, onOpenWorktree, initialCategory, onMo
             {desktopError && <p className="tools-inline-error" role="alert">{desktopError}</p>}
           </SettingsGroup>
           <SettingsGroup title="编辑器">
-            <SettingRow label="纯文本编辑器" description="代码、Markdown 和链接均以纯文本编辑。"><span className="settings-value">已启用</span></SettingRow>
-            <SettingRow label="显示上下文窗口使用情况" description="模型与连接中可查看服务返回的token用量；上下文容量比例需服务提供容量。"><span className="settings-value">暂不可用</span></SettingRow>
+            <SettingRow label="纯文本编辑器"><Switch label="纯文本编辑器" checked={preferences.plainTextEditor !== false} onChange={(plainTextEditor) => onPreference({ plainTextEditor })} /></SettingRow>
+            <SettingRow label="显示上下文窗口使用情况" description="在主聊天输入框上方显示估算用量。已知窗口容量时一并显示占比。"><Switch label="显示上下文窗口使用情况" checked={preferences.showContextWindowUsage !== false} onChange={(showContextWindowUsage) => onPreference({ showContextWindowUsage })} /></SettingRow>
             <SettingRow label="发送快捷键" description="Shift Enter 始终换行；中文输入法选词时不会发送。"><select aria-label="发送快捷键" value={preferences.sendShortcut} onChange={(event) => onPreference({ sendShortcut: event.target.value })}><option value="ctrl-enter">Ctrl Enter 发送</option><option value="enter">Enter 发送</option></select></SettingRow>
-            <SettingRow label="跟进处理方式" description="生成过程中可停止当前请求，结束后再发送下一条。"><span className="settings-value">单条处理</span></SettingRow>
+            <SettingRow label="跟进处理方式" description="选择主聊天运行时的默认发送行为。当 Enter 用于发送时，按 Ctrl Enter 可临时使用另一种行为。"><select aria-label="跟进处理方式" value={preferences.followUpMode || 'steer'} onChange={(event) => onPreference({ followUpMode: event.target.value })}><option value="queue">排队</option><option value="steer">引导</option></select></SettingRow>
           </SettingsGroup>
           <SettingsGroup title="通知">
-            <SettingRow label="轮次完成通知" description="设置任务完成后何时提醒。"><select aria-label="任务完成通知" value={preferences.notifyOnComplete ? 'background' : 'off'} onChange={(event) => onPreference({ notifyOnComplete: event.target.value === 'background' })}><option value="background">仅在未聚焦时</option><option value="off">关闭</option></select></SettingRow>
-            <SettingRow label="启用权限通知" description="需要确认附加文件且工作台位于后台时，显示 Windows 通知。"><Switch label="权限通知" checked={preferences.notifyOnPermissions} onChange={(checked) => onPreference({ notifyOnPermissions: checked })} /></SettingRow>
-            <SettingRow label="启用问题通知" description="请求失败且工作台处于后台时显示通知。"><Switch label="问题通知" checked={preferences.notifyOnIssues} onChange={(checked) => onPreference({ notifyOnIssues: checked })} /></SettingRow>
+            <SettingRow label="轮次完成通知" description="设置任务完成后何时提醒。"><select aria-label="任务完成通知"
+              value={!preferences.notifyOnComplete ? 'off' : preferences.notifyOnCompleteWhenFocused ? 'always' : 'background'}
+              onChange={({ target: { value } }) => onPreference({ notifyOnComplete: value !== 'off', notifyOnCompleteWhenFocused: value === 'always' })}>
+              <option value="off">从不</option><option value="background">仅在未聚焦时</option><option value="always">始终</option>
+            </select></SettingRow>
+            <SettingRow label="启用权限通知"><Switch label="权限通知" checked={preferences.notifyOnPermissions} onChange={(checked) => onPreference({ notifyOnPermissions: checked })} /></SettingRow>
+            <SettingRow label="启用问题通知" description="工作台处于后台且对话等待回答时显示提醒。"><Switch label="问题通知" checked={preferences.notifyOnQuestions} onChange={(checked) => onPreference({ notifyOnQuestions: checked })} /></SettingRow>
             <SettingRow label="启用 Dot 通知" description="当前工作台没有接入 Dot 消息服务。"><span className="settings-value">未接入</span></SettingRow>
-            <SettingRow label="通知提示音" description="用于任务完成、权限和问题通知。"><select aria-label="通知提示音" value={preferences.notificationSound} onChange={(event) => onPreference({ notificationSound: event.target.value })}><option value="default">系统默认</option><option value="silent">静音</option></select></SettingRow>
+            <SettingRow label="通知提示音" description="用于任务完成、权限、问题及任务故障提醒。"><select aria-label="通知提示音" value={preferences.notificationSound} onChange={(event) => onPreference({ notificationSound: event.target.value })}><option value="default">系统默认</option><option value="silent">静音</option></select></SettingRow>
+            <SettingRow label="任务故障通知" description="请求失败且工作台处于后台时显示通知。"><Switch label="任务故障通知" checked={preferences.notifyOnIssues} onChange={(checked) => onPreference({ notifyOnIssues: checked })} /></SettingRow>
+          </SettingsGroup>
+          <SettingsGroup title="趣味实验">
+            <SettingRow label="彩纸礼炮" description="在聊天中输入 /confetti 触发彩纸特效。">
+              <div className="desktop-action-buttons">
+                <Switch label="彩纸礼炮" checked={preferences.confettiEffects === true} onChange={confettiEffects => onPreference({ confettiEffects })} />
+                <button type="button" className="secondary-button compact" disabled={preferences.confettiEffects !== true} onClick={onPreviewConfetti}>预览</button>
+              </div>
+            </SettingRow>
           </SettingsGroup>
         </>}
-        {active === 'appearance' && <>
-          <SettingsGroup title="视觉风格">
-            <SettingRow label="模式" description="跟随系统，或使用固定的浅色、深色外观。"><AppearanceModes value={preferences.themeMode} onChange={(themeMode) => onPreference({ themeMode })} /></SettingRow>
-            <SettingRow label="主题" description="标准配色或提高文字与边界对比度。"><select aria-label="主题" value={preferences.themeStyle} onChange={(event) => onPreference({ themeStyle: event.target.value })}><option value="standard">Scodex 标准</option><option value="high-contrast">高对比</option></select></SettingRow>
-            <SettingRow label="强调色"><AccentSelect value={preferences.accentColor} onChange={(accentColor) => onPreference({ accentColor })} /></SettingRow>
-            <SettingRow label="背景" description="更改工作台表面背景色。"><ColorField label="背景颜色" value={backgroundColor} onChange={(color) => onPreference({ backgroundColor: color })} /></SettingRow>
-            <SettingRow label="前景" description="更改主要文字颜色。"><ColorField label="前景颜色" value={foregroundColor} onChange={(color) => onPreference({ foregroundColor: color })} /></SettingRow>
-            <SettingRow label="字体" description="默认使用微软雅黑；未安装的字体自动回退。"><select aria-label="界面字体" value={preferences.fontFamily} onChange={(event) => onPreference({ fontFamily: event.target.value })}>{FONT_FAMILIES.map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></SettingRow>
-            <SettingRow label="字体大小" description="正文默认 16 像素；辅助说明保持清晰可读。"><select aria-label="字体大小" value={preferences.fontSize} onChange={(event) => onPreference({ fontSize: Number(event.target.value) })}><option value={16}>标准 · 16</option><option value={18}>大字 · 18</option><option value={20}>更大 · 20</option></select></SettingRow>
-          </SettingsGroup>
-          <div className="settings-font-preview"><span>字体预览</span><h2>让每一次阅读，都更清楚。</h2><p>{preferences.fontFamily} · Scodex 工作台</p><p>今天的计划、代码与数据，都在这里。0123456789</p></div>
-          <button className="settings-reset-button" type="button" onClick={() => onPreference({ themeMode: 'system', themeStyle: 'standard', accentColor: '#176C5B', backgroundColor: null, foregroundColor: null, fontFamily: 'Microsoft YaHei', fontSize: 16 })}><RotateCcw size={16} />重置为默认设置</button>
-        </>}
+        {active === 'import' && <SettingsGroup title="Claude Code 聊天记录">
+          <SettingRow label="选择历史目录" description="读取目录中的 JSONL 聊天文字，先预览再导入；不执行历史工具操作。"><button className="secondary-button" type="button" disabled={importBusy || chatBusy} onClick={chooseClaudeImport}><FolderOpen size={16} />选择目录</button></SettingRow>
+          <SettingRow label="当前来源目录" description="同步时只读取此目录，不修改 Claude Code 原始文件。"><span className="settings-value">{preferences.claudeImportDirectory || '尚未选择'}</span></SettingRow>
+          <SettingRow label="持续同步" description="工作台空闲时每分钟检查新增文字消息。"><Switch label="持续同步 Claude Code 聊天" checked={preferences.claudeAutoSync === true} disabled={!preferences.claudeImportDirectory || importBusy} onChange={(claudeAutoSync) => onPreference({ claudeAutoSync })} /></SettingRow>
+          <SettingRow label="立即同步"><button className="secondary-button" type="button" disabled={!preferences.claudeImportDirectory || importBusy || chatBusy} onClick={async () => {
+            setImportBusy(true); setImportError('');
+            try { const result = await onSyncClaude(); setImportResult(`新增 ${result.added} 个，更新 ${result.updated} 个聊天。`); }
+            catch (error) { setImportError(String(error.message || error)); }
+            finally { setImportBusy(false); }
+          }}><RefreshCw size={16} />立即同步</button></SettingRow>
+          {claudeSyncState?.status === 'error' && <p className="integration-error" role="alert">同步：{claudeSyncState.message}</p>}
+          {importPreview && <><SettingRow label="导入预览" description={importPreview.directory} wide><span className="settings-value">{importPreview.sessions} 个聊天 · {importPreview.messages} 条文字消息</span></SettingRow>
+            <SettingRow label="跳过的记录" description="工具结果、无法识别的记录和超出大小限制的文件不会导入。"><span className="settings-value">{importPreview.skippedRecords} 条记录 · {importPreview.skippedFiles} 个文件</span></SettingRow>
+            <SettingRow label="确认导入" description={importPreview.titles.join('；') || '没有可导入的聊天'}><button className="primary-button" type="button" disabled={importBusy || chatBusy || !importPreview.sessions} onClick={applyClaudeImport}>导入聊天</button></SettingRow></>}
+          {importResult && <p className="settings-footnote" role="status">{importResult}</p>}
+          {importError && <p className="integration-error" role="alert">{importError}</p>}
+        </SettingsGroup>}
+        {active === 'appearance' && <AppearanceSettings preferences={preferences} resolvedTheme={resolvedTheme} backdropSupported={appState?.windowBackdropSupported === true} onPreference={onPreference} />}
         {active === 'workspace' && <>
-          <SettingsGroup title="布局"><SettingRow label="收起左侧导航" description="仅显示图标，为主工作区留出更多空间。"><Switch label="收起左侧导航" checked={preferences.railCollapsed} onChange={(checked) => onPreference({ railCollapsed: checked })} /></SettingRow><SettingRow label="显示标签工作台" description="右侧第三工作台提供独立网页标签。隐藏后保留已打开页面。"><Switch label="显示标签工作台" checked={preferences.browserPanelOpen} onChange={(checked) => onPreference({ browserPanelOpen: checked })} /></SettingRow><SettingRow label="放大标签工作台" description="暂时收起主区域；可从面板右上角还原。"><Switch label="放大标签工作台" checked={preferences.browserPanelExpanded} onChange={(checked) => onPreference({ browserPanelExpanded: checked, browserPanelOpen: true })} /></SettingRow><SettingRow label="显示编辑器底部状态栏"><Switch label="显示编辑器底部状态栏" checked={preferences.showEditorStatusBar} onChange={(checked) => onPreference({ showEditorStatusBar: checked })} /></SettingRow></SettingsGroup>
-          <SettingsGroup title="网页标签"><SettingRow label="网页隔离" description="网页标签不能调用本地文件或模型接口。"><span className="settings-value status-value"><Check size={16} />已启用</span></SettingRow><SettingRow label="页面保留"><span className="settings-value">最多 10 个标签</span></SettingRow></SettingsGroup>
-        </>}
-        {active === 'learning' && <LearningMemoryPanel appState={appState} chatBusy={chatBusy} />}
-        {active === 'storage' && <>
-          <StoragePanel onOpenWorktree={onOpenWorktree} workspaceRoot={workspaceRoot} library={library} busy={chatBusy} historyError={appState?.historyError} onManageChats={onManageChats} onChooseWorkspace={onChooseWorkspace} onRevealWorkspace={onReveal} onCopyWorkspace={onCopyPath} />
-        </>}
-        {active === 'shortcuts' && <>
-          <SettingsGroup title="常用操作">
-            {SHORTCUT_LABELS.map(([id, label]) => <SettingRow key={id} label={label}><ShortcutField label={label} value={preferences.shortcuts?.[id] || DEFAULT_SHORTCUTS[id]} onChange={(value) => updateShortcut(id, value)} /></SettingRow>)}
-            <SettingRow label="发送当前消息"><kbd>{preferences.sendShortcut === 'enter' ? 'Enter' : 'Ctrl+Enter'}</kbd></SettingRow>
+          <SettingsGroup title="布局">
+            <SettingRow label="收起左侧导航" description="仅显示图标，为主工作区留出更多空间。"><Switch label="收起左侧导航" checked={preferences.railCollapsed} onChange={(checked) => onPreference({ railCollapsed: checked })} /></SettingRow>
+            <SettingRow label="显示导航面板" description="显示左侧的主页、最近、定时任务与设置图标。项目侧栏有独立的开关。"><Switch label="显示导航面板" checked={preferences.showNavigationPanel !== false} onChange={(checked) => onPreference({ showNavigationPanel: checked })} /></SettingRow>
+            <SettingRow label="固定聊天摘要面板" description="在聊天工具栏下方显示该聊天的输出与来源。切换项目时只显示当前聊天的内容。"><Switch label="固定聊天摘要面板" checked={preferences.chatSummaryPinned === true} onChange={(checked) => onPreference({ chatSummaryPinned: checked })} /></SettingRow>
+            <SettingRow label="显示标签工作台" description="右侧第三工作台提供独立网页标签。隐藏后保留已打开页面。"><Switch label="显示标签工作台" checked={preferences.browserPanelOpen} onChange={(checked) => onPreference({ browserPanelOpen: checked })} /></SettingRow>
+            <SettingRow label="放大标签工作台" description="暂时收起主区域；可从面板右上角还原。"><Switch label="放大标签工作台" checked={preferences.browserPanelExpanded} onChange={(checked) => onPreference({ browserPanelExpanded: checked, browserPanelOpen: true })} /></SettingRow>
+            <SettingRow label="显示编辑器底部状态栏"><Switch label="显示编辑器底部状态栏" checked={preferences.showEditorStatusBar} onChange={(checked) => onPreference({ showEditorStatusBar: checked })} /></SettingRow>
           </SettingsGroup>
-          {shortcutError && <p className="integration-error" role="alert">{shortcutError}</p>}
-          <button className="settings-reset-button" type="button" onClick={() => { setShortcutError(''); onPreference({ shortcuts: DEFAULT_SHORTCUTS }); }}><RotateCcw size={16} />恢复默认快捷键</button>
+          <SettingsGroup title="网页标签">
+            <SettingRow label="网页隔离" description="网页标签不能调用本地文件或模型接口。"><span className="settings-value status-value"><Check size={16} />已启用</span></SettingRow>
+            <SettingRow label="页面保留"><span className="settings-value">最多 10 个标签</span></SettingRow>
+          </SettingsGroup>
         </>}
-        {active === 'model' && <ModelConnectionPanel connection={appState?.connection} onSaved={onModelConnectionSaved} busy={chatBusy} />}
+        {active === 'learning' && <LearningMemoryPanel appState={appState} chatBusy={chatBusy} preferences={preferences} onPreference={onPreference} />}
+        {['storage', 'archived', 'worktrees'].includes(active) && <StoragePanel
+          initialScreen={active === 'storage' ? 'overview' : active}
+          onOpenWorktree={onOpenWorktree} workspaceRoot={workspaceRoot} library={library} busy={chatBusy}
+          historyError={appState?.historyError} onManageChats={onManageChats} onChooseWorkspace={onChooseWorkspace}
+          onRevealWorkspace={onReveal} onCopyWorkspace={onCopyPath} />}
+        {active === 'shortcuts' && <KeyboardShortcutSettings preferences={preferences} onPreference={onPreference} />}
+        {active === 'model' && <ModelConnectionPanel connection={appState?.cloudConnection || appState?.connection} onSaved={onModelConnectionSaved} />}
         {active === 'sync' && <SupabaseSyncSettings onSync={onAppSync} appState={appState} chatBusy={chatBusy} onSaved={onSupabaseSyncSaved} />}
         {active === 'agent' && <>
           {appState?.agentSettingsError && <p className="settings-agent-error" role="alert">{appState.agentSettingsError}</p>}
@@ -494,17 +1016,17 @@ export function SettingsPanel({ onAppSync, onOpenWorktree, initialCategory, onMo
             {configurationStatus?.warnings?.map((warning, index) => <div className="settings-config-warning" key={index}><strong>{warning.summary}</strong>{warning.details && <p>{warning.details}</p>}{warning.path && <p>{warning.path}{warning.range?.start?.line ? `:${warning.range.start.line}` : ''}</p>}</div>)}
           </section>
           <SettingsGroup title="智能体默认设置">
-            <SettingRow label="完整访问快捷设置" description="为当前工作空间开启完整访问、不再询问审批、全部网络和电脑操控。使用当前 Windows 账号权限。"><button className="secondary-button" disabled={savingAgent || chatBusy} onClick={enableFullAccess}>启用完整访问</button></SettingRow>
+            <SettingRow label="完全访问快捷设置" description="为当前工作空间关闭命令沙箱和审批。使用当前 Windows 账号权限。"><button className="secondary-button" disabled={savingAgent || chatBusy} onClick={enableFullAccess}>启用完整访问</button></SettingRow>
             {desktopError && <p className="tools-inline-error" role="alert">{desktopError}</p>}
-            <SettingRow label="批准策略" description="同时用于工作台执行任务和新开的 Codex CLI；完整访问配合从不请求审批可直接运行本机工具。"><select aria-label="批准策略" value={agentSettings.approvalPolicy} onChange={(event) => updateAgentSetting('approvalPolicy', event.target.value)}><option value="on-request">按请求</option><option value="never">从不请求审批</option></select></SettingRow>
-            <SettingRow label="沙盒设置" description="选择本机工具的文件访问范围；完整访问允许使用项目外绝对路径。"><select aria-label="沙盒设置" value={agentSettings.sandboxMode} onChange={(event) => updateAgentSetting('sandboxMode', event.target.value)}><option value="read-only">只读</option><option value="workspace-write">工作空间写入</option><option value="danger-full-access">完整访问权限</option></select></SettingRow>
-            <SettingRow label="工作台权限边界" description="同一策略用于本机工具；完整访问可使用项目外文件、命令和已启用的桌面操控。"><span className="settings-value">{agentSettings.sandboxMode === 'read-only' ? '只读' : agentSettings.sandboxMode === 'workspace-write' ? '工作空间写入' : '完整访问'} · {agentSettings.approvalPolicy === 'on-request' ? '按请求审批' : agentSettings.sandboxMode === 'danger-full-access' ? '按授权直接执行' : '直接拒绝越界操作'}</span></SettingRow>
+            <SettingRow label="批准策略" description="请求批准时，只有显式申请越过沙箱的命令才需要批准。"><select aria-label="批准策略" value={agentSettings.approvalPolicy} onChange={(event) => updateAgentSetting('approvalPolicy', event.target.value)}><option value="on-request">请求批准</option><option value="never">从不请求审批</option></select></SettingRow>
+            <SettingRow label="沙盒设置" description="受限命令使用 Codex Windows 原生沙箱；沙箱不可用时不运行。"><select aria-label="沙盒设置" value={agentSettings.sandboxMode} onChange={(event) => updateAgentSetting('sandboxMode', event.target.value)}><option value="read-only">只读</option><option value="workspace-write">工作空间写入</option><option value="danger-full-access">完全访问</option></select></SettingRow>
+            <SettingRow label="工作台权限边界" description="文件工具仍保护应用配置和凭据。Windows 账号权限不变。"><span className="settings-value">{agentSettings.sandboxMode === 'read-only' ? '只读沙箱' : agentSettings.sandboxMode === 'workspace-write' ? '工作空间写入沙箱' : '不使用沙箱'} · {agentSettings.approvalPolicy === 'on-request' ? '请求批准' : '不请求批准'}</span></SettingRow>
             <SettingRow label="网页搜索" description="设置 Codex CLI 的网页搜索模式；工作台网页标签仍由用户手动访问。"><select aria-label="网页搜索" value={agentSettings.webSearch} onChange={(event) => updateAgentSetting('webSearch', event.target.value)}><option value="disabled">禁用</option><option value="cached">缓存</option><option value="indexed">索引</option><option value="live">实时</option></select></SettingRow>
-            <SettingRow label="命令网络访问" description="开启后仍只允许下方域名；未列出的地址保持阻止。"><Switch label="命令网络访问" checked={Boolean(agentSettings.networkAccess)} onChange={(checked) => updateAgentSetting('networkAccess', checked)} /></SettingRow>
+            <SettingRow label="命令网络访问" description="域名限制用于工作台网络工具；受限 Shell 默认断网，只有同时允许全部域名（*）和本机地址才打开其网络。"><Switch label="命令网络访问" checked={Boolean(agentSettings.networkAccess)} onChange={(checked) => updateAgentSetting('networkAccess', checked)} /></SettingRow>
             <SettingRow label="允许网络域名" description="用逗号分隔，例如 api.openai.com, *.example.com。"><input className="integration-prefix" aria-label="允许网络域名" value={(agentSettings.networkDomains || []).join(', ')} onChange={(event) => updateAgentSetting('networkDomains', event.target.value.split(',').map((item) => item.trim()).filter(Boolean))} /></SettingRow>
             <SettingRow label="允许本机和私有地址" description="只在需要访问 localhost 或内网服务时开启。"><Switch label="允许本机和私有地址" checked={Boolean(agentSettings.allowLocalBinding)} onChange={(checked) => updateAgentSetting('allowLocalBinding', checked)} /></SettingRow>
-            <SettingRow label="输出详细程度" description="Codex CLI 原生使用该选项；Grok 工作台按同一偏好调整回复指引。"><select aria-label="输出详细程度" value={agentSettings.outputDetail} onChange={(event) => updateAgentSetting('outputDetail', event.target.value)}><option value="default">模型默认</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></SettingRow>
-            <SettingRow label="推理摘要" description="控制结论依据的呈现方式，不显示隐藏的逐步思维链。"><select aria-label="推理摘要" value={agentSettings.reasoningSummary} onChange={(event) => updateAgentSetting('reasoningSummary', event.target.value)}><option value="auto">自动</option><option value="concise">简洁</option><option value="detailed">详细</option><option value="none">无</option></select></SettingRow>
+            <SettingRow label="输出详细程度" description="调整工作台最终回复的篇幅；Codex CLI 使用对应原生配置，不改变模型推理强度。"><select aria-label="输出详细程度" value={agentSettings.outputDetail} onChange={(event) => updateAgentSetting('outputDetail', event.target.value)}><option value="default">模型默认</option><option value="low">低</option><option value="medium">中</option><option value="high">高</option></select></SettingRow>
+            <SettingRow label="推理摘要" description="调整最终回复中结论依据的详略；关闭后仍保留必要的验证证据。"><select aria-label="推理摘要" value={agentSettings.reasoningSummary} onChange={(event) => updateAgentSetting('reasoningSummary', event.target.value)}><option value="auto">自动</option><option value="concise">简洁</option><option value="detailed">详细</option><option value="none">无</option></select></SettingRow>
           </SettingsGroup>
           <SettingsGroup title="系统权限状态">
             <SettingRow label="Windows 管理员令牌" description={appState?.windowsSecurity?.note || '正在读取当前进程状态。'}><span className="settings-value">{appState?.windowsSecurity?.isElevated ? '已提升' : '普通用户'}</span></SettingRow>
@@ -515,25 +1037,39 @@ export function SettingsPanel({ onAppSync, onOpenWorktree, initialCategory, onMo
             <SettingRow label="默认推理强度" description="新对话默认使用此级别；每个对话可单独调整。"><select aria-label="默认推理强度" value={agentSettings.defaultReasoningEffort} onChange={(event) => updateAgentSetting('defaultReasoningEffort', event.target.value)}>{REASONING_EFFORTS.filter(([effort]) => agentSettings.availableReasoningEfforts.includes(effort)).map(([effort, label]) => <option key={effort} value={effort}>{label}</option>)}</select></SettingRow>
           </SettingsGroup>
           <SettingsGroup title="工作空间依赖项">
-            <SettingRow label="Scodex 依赖项" description="在新开的 CLI 和终端中加载随应用预置的 Node.js、npm、Python 与 pip 工具。"><Switch label="Scodex 依赖项" checked={agentSettings.workspaceDependencies} onChange={(checked) => updateAgentSetting('workspaceDependencies', checked)} /></SettingRow>
+            <SettingRow label="Scodex 依赖项" description="在新开的 CLI 和终端中加载随应用预置的 Node.js、npm、Python、pip 和 Git 工具。"><Switch label="Scodex 依赖项" checked={agentSettings.workspaceDependencies} onChange={(checked) => updateAgentSetting('workspaceDependencies', checked)} /></SettingRow>
             <SettingRow label="诊断 Scodex 工作空间" description="检查当前 CLI 安装、配置、凭据和运行环境，完整报告保存在本机。"><button className="secondary-button" disabled={Boolean(workingCodexAction)} onClick={() => runCodexAction('diagnose', onDiagnoseCodex)}><Search size={16} />{workingCodexAction === 'diagnose' ? '诊断中' : '诊断'}</button></SettingRow>
-            <SettingRow label="工作空间工具状态" description={tools.error || (tools.installed ? `Node.js ${tools.nodeVersion} · Python ${tools.pythonVersion} · pip ${tools.pipVersion}` : '工具已随应用预置；启动时自动离线安装。')}><span className="settings-value">{tools.installed ? '已安装' : tools.error ? '需要修复' : '未安装'}</span></SettingRow>
+            <SettingRow label="工作空间工具状态" description={tools.error || (tools.installed ? `Node.js ${tools.nodeVersion} · Python ${tools.pythonVersion} · pip ${tools.pipVersion}${tools.gitVersion ? ' · Git ' + tools.gitVersion : ''}` : '工具已随应用预置；启动时自动离线安装。')}><span className="settings-value">{tools.installed ? '已安装' : tools.error ? '需要修复' : '未安装'}</span></SettingRow>
             <SettingRow label="工作空间工具" description="使用应用内置工具包离线安装或修复；不会联网，已有项目文件和可用安装会保留。"><button className="secondary-button settings-reinstall-button" disabled={Boolean(workingCodexAction)} onClick={() => runCodexAction('reinstall', onReinstallTools)}><RotateCcw size={16} />{workingCodexAction === 'reinstall' ? '安装中' : '重新安装'}</button></SettingRow>
             <SettingRow label="更新 Codex CLI" description="检查并安装可用的 CLI 新版本；与工作空间工具重装分别管理。"><button className="secondary-button settings-update-button" disabled={Boolean(workingCodexAction)} onClick={() => runCodexAction('update', onUpdateCodex)}><RefreshCw size={16} />{workingCodexAction === 'update' ? '更新中' : '检查更新'}</button></SettingRow>
           </SettingsGroup>
-          <p className="settings-footnote">{scope === 'shared' ? '默认设置由两个 Scodex CLI 启动器共享；工作空间覆盖项优先生效。' : scopeState?.inherited ? '当前工作空间继承 Scodex 默认；修改后只覆盖相应选项。' : '当前工作空间已设置覆盖项；其余选项继续继承 Scodex 默认。'}新开的 CLI 会话读取相同规则。</p>
+          <p className="settings-footnote">{scope === 'shared' ? '默认设置由两个 Scodex CLI 启动器共享；工作空间覆盖项优先生效。' : scopeState?.inherited ? '当前工作空间继承上级工作空间和 Scodex 默认。修改后只覆盖当前选项。' : '当前工作空间已设置覆盖项，其余选项继续从上级工作空间和 Scodex 默认继承。'}新开的 CLI 会话读取相同规则。</p>
           <SettingsGroup title="配置文件">
             <SettingRow label="设置保存位置" description={scopeState?.path || '当前没有可用的 Scodex 配置目录。'} wide><span className="settings-value">自动保存</span></SettingRow>
-            {scope === 'workspace' && <SettingRow label="恢复默认设置" description="清除当前工作空间的界面配置覆盖，重新继承 Scodex 默认。"><button className="secondary-button" disabled={savingAgent || scopeState?.inherited} onClick={() => updateAgentSetting(null)}>使用默认设置</button></SettingRow>}
+            {scope === 'workspace' && <SettingRow label="恢复默认设置" description="清除当前工作空间的界面设置覆盖，恢复上级工作空间和 Scodex 默认。"><button className="secondary-button" disabled={savingAgent || scopeState?.inherited} onClick={() => updateAgentSetting(null)}>使用默认设置</button></SettingRow>}
           </SettingsGroup>
           {codexAction && <section className="settings-diagnostic" aria-live="polite"><div className="settings-diagnostic-heading"><strong>{codexAction.kind === 'diagnose' ? '诊断结果' : codexAction.kind === 'reinstall' ? '工作空间安装结果' : '更新结果'}</strong><span>{codexAction.status === 'running' ? '处理中' : codexAction.status === 'complete' ? '执行完成' : codexAction.status === 'cancelled' ? '已取消' : '未完成'}</span></div>{codexAction.status === 'running' && toolProgress && <p role="status">{toolProgress}</p>}{codexAction.health && <p>报告状态：{codexAction.health === 'ok' ? '正常' : ['warning', 'warn'].includes(codexAction.health) ? '有警告，请查看报告' : ['error', 'fail'].includes(codexAction.health) ? '发现问题，请查看报告' : codexAction.health}</p>}{codexAction.truncated && <p>下方显示报告末尾，完整内容可打开本机报告查看。</p>}{codexAction.output && <pre tabIndex={0} aria-label="Scodex 操作报告">{codexAction.output}</pre>}{codexAction.logPath && <p><button className="secondary-button" onClick={onOpenCodexDiagnostic}><FolderOpen size={16} />打开完整报告</button></p>}{codexAction.status === 'complete' && codexAction.kind === 'update' && <p>请重新启动 Codex CLI 会话以加载更新后的工具。</p>}{codexAction.status === 'failed' && codexAction.exitCode !== undefined && <p>退出代码：{codexAction.exitCode}</p>}</section>}
-          <p className="settings-footnote">审批、沙盒、网络和依赖设置会随两个 Scodex CLI 启动器生效，并约束工作台本机入口。完整访问仍受 Windows UAC 和当前用户文件权限限制，不会自动获得管理员令牌。</p>
+          <p className="settings-footnote">工作台用当前系统账号运行 PowerShell。完整访问仍受 Windows UAC 和当前用户文件权限限制。</p>
         </>}
         {active === 'skills' && <PluginSettings preferences={preferences} skills={skills} inventory={inventory} onPreference={onPreference} onPluginEnabled={onPluginEnabled} onRefreshSkills={onRefreshSkills} />}
+        {active === 'plugins' && <PluginSettings preferences={preferences} skills={skills} inventory={inventory} onPreference={onPreference} onPluginEnabled={onPluginEnabled} onRefreshSkills={onRefreshSkills} />}
+        {active === 'environment' && <>
+          <LocalEnvironments projects={appState?.projects || []} activeProjectId={appState?.activeProjectId} onSaved={onEnvironmentSaved} />
+          <SettingsGroup title="工作空间">
+            <SettingRow label="当前工作区" description={workspaceRoot} wide><button className="secondary-button" onClick={onChooseWorkspace}><FolderOpen size={16} />更改</button></SettingRow>
+            <SettingRow label="打开工作区" description="使用默认文件打开位置查看当前项目。"><button className="secondary-button" onClick={onReveal}><FolderOpen size={16} />打开</button></SettingRow>
+          </SettingsGroup>
+          <SettingsGroup title="终端与依赖">
+            <SettingRow label="集成终端 Shell"><select aria-label="环境集成终端 Shell" value={preferences.terminalShell} onChange={(event) => onPreference({ terminalShell: event.target.value })}><option value="powershell">PowerShell</option><option value="cmd">命令提示符</option></select></SettingRow>
+            <SettingRow label="Scodex 依赖项" description="当前工作空间 · Node.js、npm、Python、pip、Git"><Switch label="环境 Scodex 依赖项" checked={effectiveAgentSettings.workspaceDependencies} disabled={savingAgent || chatBusy || !workspaceRoot} onChange={(checked) => updateAgentSetting('workspaceDependencies', checked, 'workspace')} /></SettingRow>
+            <SettingRow label="工作空间工具状态" description={tools.error || (tools.installed ? `Node.js ${tools.nodeVersion} · Python ${tools.pythonVersion} · pip ${tools.pipVersion}${tools.gitVersion ? ' · Git ' + tools.gitVersion : ''}` : '工具已随应用预置；启动时自动离线安装。')}><span className="settings-value">{tools.installed ? '已安装' : tools.error ? '需要修复' : '未安装'}</span></SettingRow>
+          </SettingsGroup>
+        </>}
+        {active === 'hooks' && <HookSettings key={JSON.stringify([workspaceRoot, preferences.pluginsEnabled])} workspaceRoot={workspaceRoot} />}
         {active === 'computer' && <ComputerSettings preferences={preferences} integrationConfig={appState?.integrationConfig} desktopApps={appState?.desktopApps} onPreference={onPreference} onIntegrationUpdate={onIntegrationUpdate} />}
         {active === 'browser' && <BrowserSettings preferences={preferences} integrationConfig={appState?.integrationConfig} onPreference={onPreference} onIntegrationUpdate={onIntegrationUpdate} />}
         {active === 'git' && <GitSettings preferences={preferences} onPreference={onPreference} />}
-        {active === 'about' && <><SettingsGroup title="Scodex 工作台"><SettingRow label="当前版本"><span className="settings-value">{appState?.version || '—'}</span></SettingRow><SettingRow label="运行方式" description="Windows 本地桌面 EXE；模型通过已配置的中转站提供输出。"><span className="settings-value">本地运行</span></SettingRow><SettingRow label="上下文用量"><span className="settings-value">请求用量与响应诊断见“模型与连接”</span></SettingRow></SettingsGroup><p className="settings-footnote">支持对话、项目与最近记录；本地输入输出由 AI 按需求处理。模型输出取决于服务可用性。</p></>}
+        {active === 'about' && <><SettingsGroup title="Scodex"><SettingRow label="当前版本"><span className="settings-value">{appState?.version || '—'}</span></SettingRow><SettingRow label="运行方式" description="Windows 桌面应用，可使用本地模型或已配置的在线模型。"><span className="settings-value">本地运行</span></SettingRow><SettingRow label="上下文用量"><span className="settings-value">请求用量与响应诊断见“模型与连接”</span></SettingRow></SettingsGroup><p className="settings-footnote">支持对话、项目与最近记录；本地输入输出由 AI 按需求处理。模型输出取决于服务可用性。</p></>}
       </div> : <div className="settings-search-empty"><Search size={30} /><h2>没有匹配的设置</h2><p>试试“字体”“标签”或“模型”。</p><button className="secondary-button" onClick={() => setSearch('')}>清除搜索</button></div>}
     </div>
     {licensesOpen && <LicenseDialog onClose={() => setLicensesOpen(false)} />}

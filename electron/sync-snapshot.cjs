@@ -1,6 +1,6 @@
 const crypto = require('node:crypto');
 const { normalizeLibrary } = require('./conversations.cjs');
-const PREFERENCE_KEYS = ['themeMode', 'themeStyle', 'accentColor', 'backgroundColor', 'foregroundColor', 'fontFamily', 'fontSize', 'sendShortcut', 'showEditorStatusBar', 'notifyOnComplete', 'notifyOnIssues', 'notificationSound'];
+const PREFERENCE_KEYS = ['themeMode', 'themeStyle', 'accentColor', 'backgroundColor', 'foregroundColor', 'fontFamily', 'fontSize', 'chatInputFontSize', 'chatOutputFontSize', 'sendShortcut', 'showEditorStatusBar', 'notifyOnComplete', 'notifyOnIssues', 'notificationSound'];
 const stable = value => JSON.stringify(value, (_, v) => v && typeof v === 'object' && !Array.isArray(v) ? Object.fromEntries(Object.keys(v).sort().map(k => [k, v[k]])) : v);
 const fingerprint = value => crypto.createHash('sha256').update(stable(value) || 'null').digest('hex');
 function snapshot(value) {
@@ -8,7 +8,14 @@ function snapshot(value) {
   const library = normalizeLibrary(value.library);
   const preferences = Object.fromEntries(PREFERENCE_KEYS.filter(k => Object.hasOwn(value.preferences || {}, k)).map(k => [k, value.preferences[k]]));
   // Paths, live approvals, machine permissions and credentials never migrate.
-  for (const chat of library.conversations) { delete chat.projectId; delete chat.parentId; if (chat.goalRun) chat.goalRun.status = 'paused'; }
+  for (const chat of library.conversations) {
+    delete chat.projectId;
+    delete chat.parentId;
+    if (chat.goalRun) chat.goalRun.status = 'paused';
+    for (const message of chat.messages) {
+      if (message.contextCheckpoint?.engine === 'responses') delete message.contextCheckpoint;
+    }
+  }
   return { schema: 1, library, preferences };
 }
 function mergeSnapshots(baseValue, localValue, remoteValue) {
@@ -38,4 +45,20 @@ function mergeSnapshots(baseValue, localValue, remoteValue) {
   const library = normalizeLibrary({ version: 2, activeId: local.library.activeId, conversations });
   return { snapshot: { schema: 1, library, preferences }, conflicts };
 }
-module.exports = { snapshot, mergeSnapshots, fingerprint, PREFERENCE_KEYS };
+function restoreLocalResponsesCheckpoints(library, local) {
+  const localChats = new Map(local.conversations.map(chat => [chat.id, chat]));
+  for (const chat of library.conversations) {
+    const previous = localChats.get(chat.id);
+    if (!previous) continue;
+    const checkpoints = new Map(previous.messages.filter(message => message.contextCheckpoint?.engine === 'responses')
+      .map(message => [message.id, message]));
+    for (const message of chat.messages) {
+      const original = checkpoints.get(message.id);
+      if (original && !message.contextCheckpoint && message.role === original.role && message.content === original.content) {
+        message.contextCheckpoint = original.contextCheckpoint;
+      }
+    }
+  }
+}
+
+module.exports = { snapshot, mergeSnapshots, fingerprint, PREFERENCE_KEYS, restoreLocalResponsesCheckpoints };

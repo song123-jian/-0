@@ -1,8 +1,10 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
-import { MAX_QUEUED_MESSAGES, queueText, createQueuedMessage, changeQueuedMessages, canImplementPlan } from '../src/lib/conversation-workflow.js';
+import { MAX_QUEUED_MESSAGES, queueText, createQueuedMessage, changeQueuedMessages, conversationDisplayMessages, canImplementPlan } from '../src/lib/conversation-workflow.js';
 import { forkChatRecord, forkChatAtMessage } from '../src/lib/conversation-actions.js';
+import { inferWorkMode } from '../src/lib/work-mode-inference.js';
+import { createReplyReference, resolveReplyReference } from '../src/lib/conversation-reply.js';
 const require = createRequire(import.meta.url);
 const { normalizeLibrary } = require('../electron/conversations.cjs');
 const selection = { mode: 'plan', modelMode: 'advisor', model: 'model-three', reasoningEffort: 'high', executionEnabled: false, scopeProjectId: 'project-one', workspaceRoot: 'D:\\project-one' };
@@ -15,6 +17,20 @@ test('queue entries capture their model, mode, permission and project without ch
   assert.match(item.id, /^[a-f0-9-]{36}$/);
   assert.ok(Number.isFinite(Date.parse(item.createdAt)));
   assert.deepEqual(selection, before);
+});
+
+test('the timeline keeps queued input visible once across requeue, edit and retry', () => {
+  const first = { id: 'first-user', role: 'user', content: '队列消息', queueItemId: 'queue-item' };
+  const error = { id: 'first', role: 'assistant', content: '', error: '发送失败' };
+  const retry = { ...first, id: 'retry-user' };
+  const queue = [{ id: 'queue-item', text: first.content }];
+  const manual = { id: 'manual', role: 'user', content: first.content };
+  assert.deepEqual(conversationDisplayMessages([manual, first, error], queue), [manual, error]);
+  assert.deepEqual(conversationDisplayMessages([manual, first, error, retry]), [manual, error, retry]);
+  assert.deepEqual(conversationDisplayMessages([first, error], [{ ...queue[0], text: '编辑后的队列消息' }]), [first, error]);
+  const chat = normalizeLibrary({ conversations: [{ id: 'chat', messages: [first, error] }] }).conversations[0];
+  assert.equal(chat.messages[0].queueItemId, 'queue-item');
+  assert.equal(chat.messages[1].queueItemId, undefined);
 });
 
 test('queue text rejects empty, NUL and overlong input while accepting the maximum size', () => {
@@ -62,6 +78,28 @@ test('both conversation forks keep history while leaving source pending work in 
     assert.equal(fork.messages.length, source.messages.length);
   }
   assert.deepEqual(source, before);
+});
+
+test('explicit implementation wording selects executable mode while planning stays read-only', () => {
+  assert.equal(inferWorkMode('给出方案按照建议实施'), 'code');
+  assert.equal(inferWorkMode('按上述方案实施'), 'code');
+  assert.equal(inferWorkMode('请给出实施方案和步骤'), 'plan');
+  assert.equal(inferWorkMode('修复当前异常'), 'code');
+});
+
+test('reply target survives saving and branches remap its message reference', () => {
+  const chat = { ...plan(), replyTo: createReplyReference(plan().messages[1]) };
+  const reference = createReplyReference(chat.messages[1]);
+  assert.equal(resolveReplyReference(chat.messages, reference)?.messageId, 'assistant');
+  chat.messages.push({ id: 'reply', role: 'user', content: '请继续', replyTo: reference });
+  const saved = normalizeLibrary({ activeId: chat.id, conversations: [chat] }).conversations[0];
+  assert.equal(saved.replyTo.messageId, 'assistant');
+  assert.equal(saved.messages[2].replyTo.messageId, 'assistant');
+  const fork = forkChatAtMessage({ ...saved, messages: [...saved.messages, { id: 'answer', role: 'assistant', content: '已回复' }] }, 'answer');
+  assert.equal(fork.draft, '');
+  assert.equal(fork.replyTo, undefined);
+  assert.equal(fork.messages[2].replyTo.messageId, fork.messages[1].id);
+  assert.equal(fork.messages[2].replyTo.excerpt, reference.excerpt);
 });
 
 test('only the latest successful completed plan offers implementation, including legacy plan answers', () => {

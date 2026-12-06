@@ -1,7 +1,8 @@
 const crypto = require('node:crypto');
 
-const MODES = ['main', 'subagent', 'advisor'];
-const LABELS = { main: '模式一', subagent: '模式二', advisor: '模式三' };
+const { MODEL_MODES, modeRouteEnabled } = require('./model-modes.cjs');
+const MODES = MODEL_MODES.map(mode => mode.id);
+const LABELS = Object.fromEntries(MODEL_MODES.map(mode => [mode.id, mode.label]));
 function normalizeAutoHandoff(input = {}) {
   if (input.autoHandoffEnabled !== undefined && typeof input.autoHandoffEnabled !== 'boolean') throw Error('自动接力开关无效。');
   const levels = input.modelCapabilityLevels ?? {};
@@ -22,7 +23,7 @@ function configuredModels(config) {
     const models = config[prefix ? prefix + 'Models' : 'models'];
     const baseUrl = config[prefix ? prefix + 'BaseUrl' : 'baseUrl'];
     const ready = config[prefix ? 'has' + prefix[0].toUpperCase() + prefix.slice(1) + 'Credential' : 'hasCredential'];
-    return ready === true && baseUrl && model && models?.includes(model)
+    return modeRouteEnabled(config, mode) && ready === true && baseUrl && model && models?.includes(model)
       ? [{ mode, model, endpoint: baseUrl + '/chat/completions' }] : [];
   });
 }
@@ -96,8 +97,8 @@ function createAutoHandoff({ config, mode = 'main', connection, emit = () => {} 
     beforeFinal() {
       if (!active() || phase !== 'takeover' || pending) return Boolean(pending);
       const main = candidates.find(item => item.mode === 'main');
-      if (!main) throw Error('接手答复已返回，但模式一配置不可用，尚未完成回交核验。');
-      pending = { kind: 'return', candidate: main, reason: '接手答复已返回，交回模式一核验和完善，再继续原任务' };
+      if (!main) throw Error('接手答复已返回，但模型1配置不可用，尚未完成回交核验。');
+      pending = { kind: 'return', candidate: main, reason: '接手答复已返回，交回模型1核验和完善，再继续原任务' };
       event('returning', pending.reason);
       return true;
     },
@@ -113,16 +114,16 @@ function createAutoHandoff({ config, mode = 'main', connection, emit = () => {} 
         event('takeover', LABELS[currentMode] + '正在接手处理');
       } else {
         episodeModels.clear(); episodeModels.add(currentIdentity);
-        operation('auto_handoff_returned', '已交回模式一核验完善', '保留接手答复及实际工具结果，核验后继续原任务；不重放成功操作。');
-        event('refining', '模式一正在核验、完善并继续原任务');
+        operation('auto_handoff_returned', '已交回模型1核验完善', '保留接手答复及实际工具结果，核验后继续原任务；不重放成功操作。');
+        event('refining', '模型1正在核验、完善并继续原任务');
       }
       return true;
     },
     reject(decision) {
       if (!active()) return;
       rejectedModels.add(identity(decision.candidate));
-      operation('auto_handoff_failed', decision.kind === 'return' ? '模式一回交未完成' : '自动接力连接未能建立', LABELS[decision.candidate.mode] + '连接或现有权限检查未通过，未增加模型请求。', 'failed');
-      if (decision.kind === 'return') { event('failed', '模式一回交未完成'); return; }
+      operation('auto_handoff_failed', decision.kind === 'return' ? '模型1回交未完成' : '自动接力连接未能建立', LABELS[decision.candidate.mode] + '连接或现有权限检查未通过，未增加模型请求。', 'failed');
+      if (decision.kind === 'return') { event('failed', '模型1回交未完成'); return; }
       const candidate = choose();
       if (candidate) pending = { ...decision, candidate };
       else event(handoffs ? 'takeover' : 'monitoring', '没有其他可用的更高等级模型，保留当前任务');
@@ -130,13 +131,13 @@ function createAutoHandoff({ config, mode = 'main', connection, emit = () => {} 
     manualOverride() {
       if (!active()) return;
       pending = null;
-      operation('auto_handoff_manual', '手动模式选择优先', '本轮停止自动切换，按用户选择继续当前任务。');
+      operation('auto_handoff_manual', '手动模型选择优先', '本轮停止自动切换，按用户选择继续当前任务。');
       event('manual', '已改为手动接续，本轮不再自动切换');
     },
     close(status) {
       if (!active()) return;
       pending = null;
-      if (status === 'complete') { if (handoffs) event('completed', '模式一接续已结束'); return; }
+      if (status === 'complete') { if (handoffs) event('completed', '模型1接续已结束'); return; }
       const main = candidates.find(item => item.mode === 'main');
       event(status === 'cancelled' ? 'cancelled' : 'failed', '接力已停止，已完成操作和证据保留',
         handoffs && main ? { restoreMode: 'main', restoreModel: main.model } : {});

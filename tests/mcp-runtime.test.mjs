@@ -38,10 +38,14 @@ test('MCP rejects invalid parameters, refusal and stale approval before side eff
   await assert.rejects(fs.readFile(log), { code: 'ENOENT' });
 });
 test('MCP planning whitelist and never policy do not expose mutating tools', async (t) => {
-  const { runtime, saved } = await fixture(t);
+  const { runtime, saved, log } = await fixture(t);
   const plan = runtime.agentTools(opts({ readOnly: true })); assert.deepEqual(plan.definitions.map((v) => v.function.name), [toolAlias(saved.id, 'echo')]);
   await assert.rejects(plan.execute(toolAlias(saved.id, 'record'), { message: 'no' }), /未开放/);
   assert.deepEqual(runtime.agentTools(opts({ policy: () => 'never' })).definitions, []);
+  let policy = 'on-request';
+  const tools = runtime.agentTools(opts({ policy: () => policy, approve: async () => { policy = 'never'; } }));
+  await assert.rejects(tools.execute(toolAlias(saved.id, 'record'), { message: 'not admitted after approval' }), /当前策略/);
+  await assert.rejects(fs.readFile(log), { code: 'ENOENT' });
   assert.match(toolAlias('id', '中文 tool-' + 'x'.repeat(100)), /^[a-zA-Z0-9_]{1,64}$/);
   assert.notEqual(toolAlias('a', 'echo'), toolAlias('b', 'echo'));
 });

@@ -1,0 +1,17 @@
+.app-shell.reference-shell.has-desktop-menu { --app-menu-height: max(36px, env(titlebar-area-height, 0px)); height: calc(100vh - var(--app-menu-height)); margin-top: var(--app-menu-height); }
+.app-menu-bar { position: fixed; z-index: 100; inset: 0 0 auto; display: flex; height: var(--app-menu-height); align-items: center; gap: 2px; padding: 0 6px; padding-right: max(8px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 8px)); border-bottom: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: 13px; }
+.app-menu-navigation { display: flex; flex: none; gap: 6px; margin-right: 4px; }
+.app-menu-navigation button { display: grid; width: 30px; height: 27px; place-items: center; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--muted); cursor: pointer; }
+.app-menu-navigation button:hover:not(:disabled) { background: var(--surface-strong); color: var(--ink); }
+.app-menu-navigation button:disabled { opacity: .32; cursor: default; }
+.app-menu-drag-region { flex: 1; height: 100%; -webkit-app-region: drag; }
+.app-menu-slot { position: relative; height: 100%; display: flex; flex: none; align-items: center; }
+.app-menu-trigger { min-width: 50px; height: 27px; padding: 0 10px; border: 0; border-radius: 5px; background: transparent; color: inherit; font: inherit; cursor: pointer; }
+.app-menu-trigger:hover, .app-menu-trigger.active { background: var(--surface-strong); }
+.app-menu-trigger:focus-visible, .app-menu-navigation button:focus-visible, .app-menu-popover button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.app-menu-popover { position: absolute; top: calc(100% - 3px); left: 0; width: 250px; max-height: calc(100dvh - var(--app-menu-height) - 4px); overflow-y: auto; overscroll-behavior: contain; padding: 5px; border: 1px solid var(--line); border-radius: 6px; background: var(--paper); box-shadow: 0 8px 24px #0002; }
+.app-menu-submenu { position: fixed; width: min(250px, calc(100vw - 8px)); z-index: 1; }
+.app-menu-popover button { display: flex; width: 100%; min-height: 29px; align-items: center; justify-content: space-between; gap: 18px; padding: 4px 10px; border: 0; border-radius: 4px; background: transparent; color: var(--ink); text-align: left; font: inherit; cursor: pointer; }
+.app-menu-popover button:hover, .app-menu-popover button[aria-expanded="true"] { background: var(--surface-strong); }
+.app-menu-popover kbd { flex: 0 0 auto; color: var(--muted); font: inherit; font-size: 11px; }
+.app-menu-divider { height: 1px; margin: 5px 0; background: var(--line); }

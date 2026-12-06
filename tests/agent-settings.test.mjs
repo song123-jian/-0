@@ -11,7 +11,7 @@ const {
 
 test('agent settings use supported defaults and reject malformed values', () => {
   assert.deepEqual(normalizeAgentSettings(null), {
-    approvalPolicy: 'never', sandboxMode: 'danger-full-access', webSearch: 'disabled',
+    approvalPolicy: 'on-request', sandboxMode: 'workspace-write', webSearch: 'disabled',
     outputDetail: 'default', reasoningSummary: 'auto',
     availableReasoningEfforts: ['low', 'medium', 'high', 'xhigh', 'max'],
     defaultReasoningEffort: 'max', workspaceDependencies: true,
@@ -22,8 +22,8 @@ test('agent settings use supported defaults and reject malformed values', () => 
     availableReasoningEfforts: ['ultra', 'bogus', 'low', 'ultra'],
     defaultReasoningEffort: 'medium', workspaceDependencies: false,
   });
-  assert.equal(normalized.approvalPolicy, 'never');
-  assert.equal(normalized.sandboxMode, 'danger-full-access');
+  assert.equal(normalized.approvalPolicy, 'on-request');
+  assert.equal(normalized.sandboxMode, 'workspace-write');
   assert.equal(normalized.webSearch, 'live');
   assert.deepEqual(normalized.availableReasoningEfforts, ['low', 'ultra']);
   assert.equal(normalized.defaultReasoningEffort, 'ultra');
@@ -55,6 +55,7 @@ test('response style applies saved detail and summary without exposing hidden re
   }, 'high');
   assert.match(prompt, /较完整的解释/);
   assert.match(prompt, /结构化的关键依据/);
+  assert.match(prompt, /只控制最终回复的呈现/);
   assert.match(prompt, /不要输出隐含的逐步思维链/);
   assert.doesNotMatch(responseStyleInstruction({ availableReasoningEfforts: ['low'], defaultReasoningEffort: 'low' }, 'ultra'), /全面核对/);
 });

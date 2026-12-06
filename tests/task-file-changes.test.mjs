@@ -38,6 +38,81 @@ test('limited command inventory reports incomplete coverage and never invents an
   await assert.rejects(() => service.undo(result.id, { conversationId: 'chat', validate: async () => {}, withCommit: withFileCommit }), /不完整/);
 });
 
+test('a registered new file has a baseline even at the command inventory limit', async t => {
+  const { workspace, directory } = await fixture(t);
+  const service = createTaskFileChanges(directory, { encryption, scanLimits: { maxEntries: 2 } });
+  await fs.writeFile(path.join(workspace, 'a.txt'), 'existing');
+  await fs.writeFile(path.join(workspace, 'b.txt'), 'existing');
+  await fs.writeFile(path.join(workspace, 'c.txt'), 'existing');
+  const relative = 'nested/new.txt', target = path.join(workspace, relative);
+  const tracker = service.begin(crypto.randomUUID(), workspace, 'chat');
+  await tracker.command(async () => {
+    await fs.mkdir(path.dirname(target));
+    await fs.writeFile(target, 'registered change\n');
+  }, { reviewPaths: [relative] });
+  const result = await tracker.finish();
+  assert.equal(result.coverage.complete, false);
+  assert.deepEqual(result.files.map(file => [file.path, file.kind]), [[relative, 'added']]);
+  const review = await service.resumeReview(result.id, 'chat', workspace);
+  const snapshot = await review.snapshot({ complete: true, files: [] });
+  assert.equal(snapshot.reviewComplete, true);
+  assert.match(snapshot.files[0].diff, /\+registered change/);
+  await assert.rejects(service.undo(result.id, { conversationId: 'chat' }), /不完整/);
+});
+
+test('a registered file with a noncanonical parent provides no review baseline', async t => {
+  const { workspace, service } = await fixture(t);
+  const canonical = path.join(workspace, 'canonical');
+  await fs.mkdir(canonical);
+  const linked = path.join(workspace, 'alias');
+  await fs.symlink(canonical, linked, process.platform === 'win32' ? 'junction' : 'dir');
+  await fs.writeFile(path.join(canonical, 'oversized.txt'), Buffer.alloc(2 * 1024 * 1024 + 1));
+  const tracker = service.begin(crypto.randomUUID(), workspace, 'chat');
+  await tracker.command(() => {}, { reviewPaths: ['alias/oversized.txt', 'alias/nested/new.txt'] });
+  const result = await tracker.finish();
+  assert.ok(result, 'The unverifiable registered paths must be reported');
+  assert.deepEqual(result.files, []);
+  assert.equal(result.coverage.complete, false);
+  assert.equal(result.coverage.reasons.unreadable, 2);
+});
+
+test('review reopens legacy coverage warnings and validates the current file hash', async t => {
+  const { workspace, directory, service } = await fixture(t);
+  const target = path.join(workspace, 'review.txt'), id = crypto.randomUUID();
+  await fs.writeFile(target, 'confirmed');
+  await fs.mkdir(directory);
+  const warning = '命令文件记录不完整；仅展示已确认的修改，整批撤销已停用。';
+  const file = path.join(directory, id + '.bin');
+  await fs.writeFile(file, JSON.stringify({
+    id, workspaceRoot: workspace, conversationId: 'chat', warning, coverage: { complete: false, reasons: { large: 39, entries: 1 } },
+    files: [{ target, relative: 'review.txt', before: Buffer.from('original').toString('base64'), after: Buffer.from('confirmed').toString('base64') }],
+  }));
+  const tracker = await service.resume(id, workspace, 'chat');
+  const snapshot = await tracker.snapshot();
+  assert.equal(snapshot.complete, false);
+  assert.equal(snapshot.reviewComplete, true);
+  assert.match(snapshot.files[0].diff, /\+confirmed/);
+  await tracker.finish();
+  await fs.writeFile(target, 'user edit');
+  await assert.rejects(service.resume(id, workspace, 'chat'), /停止后发生变化/);
+});
+
+test('an actual oversized change remains unavailable for ownership review after restart', async t => {
+  const { workspace, service } = await fixture(t);
+  const relative = 'large.txt', target = path.join(workspace, relative);
+  const large = Buffer.alloc(2 * 1024 * 1024 + 1);
+  await fs.writeFile(target, large);
+  const id = crypto.randomUUID(), tracker = service.begin(id, workspace, 'chat');
+  await tracker.command(() => fs.appendFile(target, ' changed'), { reviewPaths: [relative] });
+  const result = await tracker.finish();
+  assert.equal(result.coverage.complete, false);
+  const resumed = await service.resume(id, workspace, 'chat');
+  const snapshot = await resumed.snapshot();
+  assert.equal(snapshot.reviewComplete, false);
+  assert.match(snapshot.reviewWarning, /大文件发生变化/);
+  await resumed.finish();
+});
+
 test('aborting before capture prevents the command from running', async t => {
   const { workspace, service } = await fixture(t), controller = new AbortController(); controller.abort();
   const tracker = service.begin(crypto.randomUUID(), workspace, 'chat'); let ran = false;
@@ -56,6 +131,98 @@ test('summary requests avoid loading full diffs but preserve counts and conversa
   assert.equal(summary.files[0].added, 1); assert.equal(summary.files[0].diff, undefined);
   assert.match((await service.details(record.id, 'chat')).files[0].diff, /[+]new/);
   await assert.rejects(service.details(record.id, 'other', { summaryOnly: true }), /不属于/);
+});
+
+test('resumed Office review compares the real package parts to the original baseline', async t => {
+  const { workspace, service } = await fixture(t);
+  const { buildOffice } = require('../electron/office-artifacts.cjs');
+  const target = path.join(workspace, 'resume.docx');
+  const create = text => buildOffice({ title: 'Report', sections: [{ heading: 'Body', paragraphs: [text] }] }, 'docx');
+  const write = (tracker, data) => tracker.run(() => withFileCommit(target, () => fs.writeFile(target, data)));
+  const original = await create('原版本');
+  await fs.writeFile(target, original);
+  const stopped = service.begin(crypto.randomUUID(), workspace, 'chat');
+  await write(stopped, await create('中途版本'));
+  const record = await stopped.finish();
+  const resume = await service.resumeReview(record.id, 'chat', workspace);
+  const current = service.begin(crypto.randomUUID(), workspace, 'chat');
+  const final = await create('最终版本');
+  await write(current, final);
+  const [review] = (await resume.snapshot(await current.snapshot())).files;
+  const digest = value => crypto.createHash('sha256').update(value).digest('hex');
+  assert.equal(review.beforeHash, digest(original));
+  assert.equal(review.afterHash, digest(final));
+  assert.equal(review.reviewable, true);
+  assert.equal(review.diffFormat, 'ooxml-parts');
+  const parts = JSON.parse(review.diff);
+  const body = parts.find(item => item.part === 'word/document.xml');
+  assert.match(body.before, /原版本/);
+  assert.match(body.after, /最终版本/);
+  assert.doesNotMatch(review.diff, /中途版本/);
+  assert.ok(!parts.some(item => item.part === 'word/styles.xml'));
+  await current.finish();
+});
+
+test('Office ownership evidence rejects corrupt packages and changed opaque parts', async t => {
+  const { workspace, service } = await fixture(t);
+  const { buildOffice } = require('../electron/office-artifacts.cjs');
+  const zip = require('jszip');
+  const valid = await buildOffice({ title: 'Report', sections: [{ heading: 'Body', paragraphs: ['Reviewable'] }] }, 'docx');
+  const withMedia = await zip.loadAsync(valid);
+  withMedia.file('word/media/image.bin', Buffer.from([0, 1, 2]));
+  const tracker = service.begin(crypto.randomUUID(), workspace, 'chat');
+  for (const [file, value] of [['corrupt.docx', Buffer.from('Invalid ZIP')], ['opaque.docx', await withMedia.generateAsync({ type: 'nodebuffer' })]]) {
+    const target = path.join(workspace, file);
+    await tracker.run(() => withFileCommit(target, () => fs.writeFile(target, value)));
+  }
+  const snapshot = await tracker.snapshot();
+  assert.deepEqual(snapshot.files.map(file => [file.path, file.reviewable]), [['corrupt.docx', false], ['opaque.docx', false]]);
+  await tracker.finish();
+});
+test('stopped task review resumes prior writes without duplicating the undo record', async t => {
+  const { workspace, service } = await fixture(t), target = path.join(workspace, 'resume.txt');
+  await fs.writeFile(target, 'before\n');
+  const stopped = service.begin(crypto.randomUUID(), workspace, 'chat');
+  await stopped.run(() => withFileCommit(target, () => fs.writeFile(target, 'first\n')));
+  const previous = await stopped.finish();
+  const resumed = await service.resumeReview(previous.id, 'chat', workspace);
+  const next = service.begin(crypto.randomUUID(), workspace, 'chat');
+  let review = await resumed.snapshot(await next.snapshot());
+  assert.equal(review.files.length, 1); assert.match(review.files[0].diff, /-before/);
+  assert.match(review.files[0].diff, /\+first/);
+  await next.run(() => withFileCommit(target, () => fs.writeFile(target, 'final\n')));
+  review = await resumed.snapshot(await next.snapshot());
+  assert.equal(review.files.length, 1); assert.match(review.files[0].diff, /-before/);
+  assert.match(review.files[0].diff, /\+final/);
+  assert.doesNotMatch(review.files[0].diff, /\+first/);
+  const current = await next.finish(); assert.equal(current.files.length, 1);
+  assert.match((await service.details(previous.id, 'chat')).files[0].diff, /\+first/);
+  await assert.rejects(() => service.resumeReview(previous.id, 'other', workspace), /不属于/);
+});
+test('stopped task review refuses an externally changed file', async t => {
+  const { workspace, service } = await fixture(t), target = path.join(workspace, 'resume.txt');
+  await fs.writeFile(target, 'before\n');
+  const stopped = service.begin(crypto.randomUUID(), workspace, 'chat');
+  await stopped.run(() => withFileCommit(target, () => fs.writeFile(target, 'first\n')));
+  const previous = await stopped.finish();
+  await fs.writeFile(target, 'external\n');
+  await assert.rejects(() => service.resumeReview(previous.id, 'chat', workspace), /停止后发生变化/);
+});
+test('review across two stops keeps the first baseline', async t => {
+  const { workspace, service } = await fixture(t), target = path.join(workspace, 'resume.txt');
+  await fs.writeFile(target, 'before\n');
+  const first = service.begin(crypto.randomUUID(), workspace, 'chat');
+  await first.run(() => withFileCommit(target, () => fs.writeFile(target, 'middle\n')));
+  const firstRecord = await first.finish();
+  const second = service.begin(crypto.randomUUID(), workspace, 'chat');
+  await second.run(() => withFileCommit(target, () => fs.writeFile(target, 'after\n')));
+  const secondRecord = await second.finish();
+  const resumed = await service.resumeReview([firstRecord.id, secondRecord.id], 'chat', workspace);
+  const review = await resumed.snapshot({ complete: true, warning: '', files: [] });
+  assert.equal(review.files.length, 1);
+  assert.match(review.files[0].diff, /-before/);
+  assert.match(review.files[0].diff, /\+after/);
+  assert.doesNotMatch(review.files[0].diff, /middle/);
 });
 test('repeated writes aggregate task baseline, preserve dirty prior content and persist undo', async t => {
   const { workspace, directory, service } = await fixture(t), file = path.join(workspace, 'dirty.txt'), created = path.join(workspace, 'new.txt'); await fs.writeFile(file, 'user unsaved-to-git\n');

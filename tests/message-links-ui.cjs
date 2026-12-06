@@ -74,7 +74,7 @@ async function main() {
   await fs.writeFile(path.join(profile, 'settings.json'), json({ workspaceRoot: project, preferences: { browserPanelOpen: false, trayEnabled: false, closeConfirmation: 'never', defaultFileOpen: 'explorer' } }));
   await fs.writeFile(path.join(home, 'codex-settings.json'), json({ sandboxMode: 'danger-full-access', approvalPolicy: 'never', workspaceDependencies: false }));
   const now = new Date().toISOString(), code = String.fromCharCode(96);
-  const content = '已更新 [快捷入口](<' + shortcutFile + '>)。\n\n文件：[需求文档](<' + documentFile + ':2>)\n\n目录：[资料文件夹](<' + directory + '>)\n\n原始路径：' + code + documentFile + code + '\n\n| 相关资料 |\n| --- |\n| [表格附件](<' + documentFile + '>) |\n\n[不存在的文件](<' + missing + '>)';
+  const content = '已更新 [快捷入口](<' + shortcutFile + '>)。\n\n文件：[需求文档](<' + documentFile + '>)\n\n目录：[资料文件夹](<' + directory + '>)\n\n原始路径：' + code + documentFile + code + '\n\n| 相关资料 |\n| --- |\n| [表格附件](<' + documentFile + '>) |\n\n[不存在的文件](<' + missing + '>)';
   await fs.writeFile(path.join(profile, 'conversations.json'), json({ version: 2, activeId: 'file-links', conversations: [{ id: 'file-links', title: '点击文件直达验收', mode: 'answer', createdAt: now, updatedAt: now, messages: [{ id: 'user-links', role: 'user', content: '打开 "' + documentFile + '"。' }, { id: 'assistant-links', role: 'assistant', content }] }] }));
   await check('actual-program-identity', launch);
   report.exeSha256 = crypto.createHash('sha256').update(await fs.readFile(executable)).digest('hex');

@@ -1,9 +1,9 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const crypto = require('node:crypto');
+const { atomicWrite } = require('./atomic-file.cjs');
 const { gzip, gunzip } = require('node:zlib');
 const { promisify } = require('node:util');
-const { normalizeLibrary } = require('./conversations.cjs');
+const { normalizeLibrary, recoverQueuedSteering } = require('./conversations.cjs');
 
 const gzipAsync = promisify(gzip);
 const gunzipAsync = promisify(gunzip);
@@ -25,33 +25,21 @@ async function readLibraryFile(file) {
   catch { throw new Error('本地聊天文件无法读取；原文件已保留。'); }
 }
 
-async function readConversationLibrary(directory, { compressed = false, legacyDirectory = null, emptyIfMissing = false } = {}) {
+async function readConversationLibrary(directory, { compressed = false, legacyDirectory = null, emptyIfMissing = false, isRequestActive } = {}) {
   const root = path.resolve(directory);
   const info = await fs.stat(root).catch(() => null);
   if (!info?.isDirectory()) throw new Error('本地聊天文件夹不可用；原数据未改动。');
   const files = conversationFiles(root);
   const candidates = compressed ? [files.gzip, files.json] : [files.json, files.gzip];
   for (const file of candidates) {
-    try { return await readLibraryFile(file); }
+    try { return recoverQueuedSteering(await readLibraryFile(file), isRequestActive); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
   if (legacyDirectory) {
-    try { return await readLibraryFile(conversationFiles(path.resolve(legacyDirectory)).legacy); }
+    try { return recoverQueuedSteering(await readLibraryFile(conversationFiles(path.resolve(legacyDirectory)).legacy), isRequestActive); }
     catch (error) { if (error.code !== 'ENOENT') throw error; }
   }
   return emptyIfMissing ? { version: 2, activeId: null, conversations: [] } : normalizeLibrary(null);
-}
-
-async function atomicWrite(file, bytes) {
-  await fs.mkdir(path.dirname(file), { recursive: true });
-  const temporary = `${file}.${crypto.randomUUID()}.tmp`;
-  try {
-    await fs.writeFile(temporary, bytes, { flag: 'wx' });
-    await fs.rename(temporary, file);
-  } catch (error) {
-    await fs.rm(temporary, { force: true }).catch(() => {});
-    throw error;
-  }
 }
 
 async function writeConversationLibrary(directory, library, { compressed = false, removeAlternate = false } = {}) {

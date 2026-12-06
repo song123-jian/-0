@@ -97,5 +97,56 @@ test('clear local authorization disconnects, and aborted deadline releases callb
 });
 
 test('cancel during delayed token exchange never stores late credentials',async t=>{
- const f=await fixture(t,{hold:true});f.server.setTokenDelay(250);const pending=f.runtime.authorize(f.saved.id);pending.catch(()=>{});await until(()=>f.opened.length);await consent(f.opened[0].url);await until(()=>f.server.events.some(e=>e.server==='authorization'&&e.path==='/token'));assert.equal(f.runtime.cancelAuthorization(f.saved.id),true);await assert.rejects(pending,/取消/);await until(()=>f.server.tokens());assert.equal((await f.store.list())[0].hasOAuthTokens,false);assert.equal((await f.store.load(f.saved.id)).secrets.oauth.tokens,undefined);assert.equal(f.closed,1);
+ const f=await fixture(t,{hold:true});f.server.setTokenDelay(250);const pending=f.runtime.authorize(f.saved.id);pending.catch(()=>{});await until(()=>f.opened.length);await consent(f.opened[0].url);await until(()=>f.server.events.some(e=>e.server==='authorization'&&e.path==='/token'));assert.equal(f.runtime.cancelAuthorization(f.saved.id),true);await assert.rejects(pending,/取消/);await until(()=>f.server.tokens());assert.equal((await f.store.list())[0].hasOAuthTokens,false);assert.equal((await f.store.load(f.saved.id)).secrets.oauth,undefined);assert.equal(f.closed,1);
+});
+
+test('concurrent 401s share one persisted rotation when one caller cancels', async t => {
+  const f = await fixture(t, { expiresIn: 60 });
+  await f.runtime.authorize(f.saved.id);
+  const original = await f.store.load(f.saved.id);
+  const manager = createMcpOAuth({ store: f.store, getWorkspaceRoot: () => f.project });
+  const client = manager.client(original.config, original.secrets, { oauthRevision: original.oauthRevision });
+  t.after(() => client.dispose());
+  f.server.rejectAccessToken(); f.server.setTokenDelay(350);
+  const transport = signal => client.transportFetch(f.server.url, {
+    method: 'POST', signal,
+    headers: { Authorization: `Bearer ${original.secrets.oauth.tokens.access_token}`, 'Content-Type': 'application/json', Accept: 'application/json, text/event-stream' },
+    body: JSON.stringify({ jsonrpc: '2.0', id: 1, method: 'resources/list' }),
+  });
+  const cancellation = new AbortController();
+  const cancelled = assert.rejects(transport(cancellation.signal), { name: 'AbortError' });
+  const remaining = transport();
+  await until(() => f.server.events.some(e => e.server === 'authorization' && e.path === '/token' && e.method === 'POST') &&
+    f.server.events.filter(e => e.server === 'mcp' && e.method === 'POST' && !e.authenticated).length >= 2);
+  cancellation.abort();
+  await cancelled;
+  const response = await remaining;
+  assert.equal(response.status, 200);
+  assert.equal((await response.json()).result.resources[0].uri, 'oauth://project');
+  const after = await f.store.load(f.saved.id);
+  assert.notEqual(after.oauthRevision, original.oauthRevision);
+  assert.notEqual(after.secrets.oauth.tokens.refresh_token, original.secrets.oauth.tokens.refresh_token);
+  assert.equal(after.secrets.oauth.tokens.refresh_token, f.server.tokens().refresh_token);
+  assert.equal(f.server.events.filter(e => e.event === 'refresh').length, 1);
+});
+
+test('a delayed refresh never overwrites a newer login or recreates a cleared authorization', async t => {
+  for (const action of ['login', 'logout']) {
+    const f = await fixture(t, { expiresIn: 60 });
+    await f.runtime.authorize(f.saved.id);
+    await expireStored(f);
+    const before = await f.store.load(f.saved.id);
+    const manager = createMcpOAuth({ store: f.store, getWorkspaceRoot: () => f.project });
+    const client = manager.client(before.config, before.secrets, { oauthRevision: before.oauthRevision });
+    t.after(() => client.dispose());
+    f.server.setTokenDelay(350);
+    const exchanges = () => f.server.events.filter(e => e.server === 'authorization' && e.path === '/token').length;
+    const count = exchanges();
+    const refresh = assert.rejects(client.provider.tokens(), /授权已变化/);
+    await until(() => exchanges() > count);
+    const replacement = action === 'login' ? { ...before.secrets.oauth, tokens: { ...before.secrets.oauth.tokens, access_token: 'fixture-newer-approved-login' } } : undefined;
+    await f.store.saveOAuth(f.saved.id, replacement, oauthConfigKey(before.config));
+    await refresh;
+    assert.deepEqual((await f.store.load(f.saved.id)).secrets.oauth, replacement);
+  }
 });

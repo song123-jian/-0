@@ -4,6 +4,7 @@ window.desktopControl.onState(({ stopping, count, config = {} }) => {
   const strings = config.strings || {};
   document.documentElement.lang = config.locale || 'zh-CN';
   document.documentElement.dir = config.direction === 'rtl' ? 'rtl' : 'ltr';
+  document.documentElement.dataset.theme = config.theme === 'light' ? 'light' : 'dark';
   if (/^#[a-f\d]{6}$/i.test(config.accentColor || '')) document.documentElement.style.setProperty('--accent', config.accentColor);
   document.getElementById('title').textContent = stopping ? (strings.stopping || '正在停止电脑操控…') : (strings.usingComputer || 'Scodex 正在使用你的电脑');
   const cancelText = strings.escToCancel || '按 Esc 可停止';

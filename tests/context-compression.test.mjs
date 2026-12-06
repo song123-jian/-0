@@ -35,7 +35,7 @@ test('keeps tool calls and matching results as one context unit', () => {
   assert.match(result.messages[1].content, /E:\\repo\\src\\auth\.cjs/);
 });
 
-test('reports when required path and error evidence cannot fit instead of silently dropping it', () => {
+test('reports abbreviated evidence without rejecting an otherwise safe request', () => {
   const evidence = Array.from({ length: 80 }, (_, index) =>
     'Error: access denied at E:\\repo\\src\\file-' + index + '.cjs'
   ).join('\n');
@@ -47,5 +47,30 @@ test('reports when required path and error evidence cannot fit instead of silent
 
   assert.equal(result.messages[1].content, 'Current request: fix the access failure.');
   assert.equal(result.preservationOverflow, true);
-  assert.equal(result.overBudget, true);
+  assert.equal(result.overBudget, false);
+  assert.match(result.messages.at(-1).content, /file-79\.cjs/);
+  assert.match(result.messages.at(-1).content, /原记录可在聊天/);
+});
+
+test('duplicate diagnostics do not prevent sending and newest path and error are exact', () => {
+  const system = { role: 'system', content: 'Preserve the policy.' };
+  const developer = { role: 'developer', content: 'Preserve the tool authorization.' };
+  const request = { role: 'user', content: 'Continue the work and inspect the latest error.' };
+  const call = { role: 'assistant', content: null, tool_calls: [{ id: 'read-1', function: { name: 'read_file', arguments: '{}' } }] };
+  const last = 'Error E297 at D:/fixture/newest.log: validation failed';
+  const output = { role: 'tool', tool_call_id: 'read-1', content: [
+    ...Array(2000).fill('Error E124 at D:/fixture/old.log: duplicate line'),
+    ...Array.from({ length: 600 }, (_, i) => 'Error E900 at D:/fixture/extra-' + i + '.log'),
+    last,
+  ].join('\n') };
+  const messages = [system, developer, request, call, output];
+  const result = compressContext(messages, { contextWindowTokens: 550, reserveOutputTokens: 80, preserveMessageIndices: [2] });
+
+  assert.equal(result.overBudget, false);
+  assert.ok(result.finalTokens <= 550);
+  assert.deepEqual(result.messages.slice(0, 4), messages.slice(0, 4));
+  assert.equal(result.messages[4].tool_call_id, call.tool_calls[0].id);
+  assert.ok(result.messages[4].content.includes(last));
+  assert.ok(result.messages[4].content.includes('原记录可在聊天'));
+  assert.equal(output.content.split('\n').length, 2601);
 });

@@ -1,44 +1,174 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { createRequire } from 'node:module';
-import { prepareRevision, selectRevision, revisionStamp, revisionOptionLabel, compareRevisionText, discardFailedRegeneration } from '../src/lib/conversation-revisions.js';
+import fs from 'node:fs/promises';
+import os from 'node:os';
+import path from 'node:path';
+import turns from '../electron/conversation-turns.cjs';
+import conversations from '../electron/conversations.cjs';
+import storage from '../electron/conversation-storage.cjs';
+import bridge from '../electron/workspace-windows.cjs';
 import { forkChatAtMessage, forkChatRecord } from '../src/lib/conversation-actions.js';
-const require = createRequire(import.meta.url), { normalizeLibrary } = require('../electron/conversations.cjs'), { validateWindowAction } = require('../electron/workspace-windows.cjs');
-const fixture = () => ({ id:'chat', title:'中文', createdAt:'2026-10-25T00:00:00Z', draft:'未发送草稿', messages:[{id:'u1',role:'user',content:'首问',mode:'answer'},{id:'a1',role:'assistant',content:'原回答'},{id:'u2',role:'user',content:'后续问题'},{id:'a2',role:'assistant',content:'后续回答'}] });
-const action = (c, extra={}) => ({ kind:'edit', messageId:'u1', text:'修订问题', stamp:revisionStamp(c), ...extra });
-test('version picker uses compact action labels while the selected option retains the full tooltip',()=>{const prompt='https://github.com/song123-jian/-0 最新的程序下载到文件夹内，进行覆盖旧程序';assert.equal(revisionOptionLabel('重新生成：'+prompt),'重新生成');assert.equal(revisionOptionLabel('编辑：'+prompt),'编辑消息');assert.equal(revisionOptionLabel('初始版本'),'初始版本');});
-test('version text comparison returns only exact message-body differences in conversation order',()=>{assert.deepEqual(compareRevisionText([{role:'user',content:'相同'},{role:'assistant',content:'当前回答'}],[{role:'user',content:'相同'},{role:'assistant',content:'旧回答'},{role:'assistant',content:'后续回答'}]),[{index:1,role:'assistant',currentText:'当前回答',versionText:'旧回答'},{index:2,role:'assistant',currentText:'',versionText:'后续回答'}]);assert.deepEqual(compareRevisionText([{content:'保留空正文的附件消息',role:'user'}],[{content:'保留空正文的附件消息',role:'user'}]),[]);});
-test('editing a past message preserves full original and uses only its preceding history',()=>{const c=fixture(),old=structuredClone(c),r=prepareRevision(c,action(c));assert.deepEqual(c,old);assert.deepEqual(r.chat.messages,[]);assert.deepEqual(r.chat.revisions[0].messages,old.messages);assert.equal(r.chat.draft,c.draft);assert.equal(r.user.content,'修订问题');assert.equal(r.user.executionEnabled,false);r.chat.revisions[0].messages[0].content='changed clone';assert.equal(c.messages[0].content,'首问');});
-test('regeneration keeps original user model, reasoning, pictures and attachments but execution is opt-in',()=>{const c=fixture();Object.assign(c.messages[2],{model:'fixture',reasoningEffort:'high',images:[{name:'图片'}],attachments:[{name:'文档'}],executionEnabled:true});c.messages[3].operations=[{id:'op',name:'write_file',status:'succeeded'}];const r=prepareRevision(c,action(c,{kind:'regenerate',messageId:'a2',text:'ignored'}));assert.equal(r.user.content,'后续问题');assert.equal(r.user.model,'fixture');assert.equal(r.user.reasoningEffort,'high');assert.equal(r.user.executionEnabled,false);assert.deepEqual(r.user.attachments,c.messages[2].attachments);assert.deepEqual(r.chat.messages,c.messages.slice(0,2));assert.deepEqual(r.chat.revisions[0].messages[3].operations,c.messages[3].operations);assert.equal(prepareRevision(c,action(c,{executionEnabled:true})).user.executionEnabled,true);});
-test('user-message retry replaces the answer without creating a revision or rerunning tools',()=>{const c=fixture();Object.assign(c.messages[2],{model:'fixture',reasoningEffort:'high',images:[{name:'图'}],attachments:[{name:'文'}],executionEnabled:true});const original=structuredClone(c),result=prepareRevision(c,{kind:'retry',messageId:'u2',stamp:revisionStamp(c),executionEnabled:true});assert.deepEqual(c,original);assert.deepEqual(result.chat.messages,c.messages.slice(0,2));assert.equal(result.chat.revisions,undefined);assert.equal(result.chat.revisionOrigin,undefined);assert.equal(result.user.content,'后续问题');assert.equal(result.user.executionEnabled,false);assert.deepEqual(result.user.images,c.messages[2].images);assert.deepEqual(result.user.attachments,c.messages[2].attachments);assert.equal(result.user.model,'fixture');});
-test('retrying an earlier user message requires explicit discard of following turns',()=>{const c=fixture(),request={kind:'retry',messageId:'u1',stamp:revisionStamp(c)};assert.throws(()=>prepareRevision(c,request),/移除后续对话/);assert.deepEqual(prepareRevision(c,{...request,discardFollowing:true}).chat.messages,[]);c.revisions=Array.from({length:19},(_,i)=>({id:'old-'+i,label:'旧版本',messages:[]}));assert.equal(prepareRevision(c,{...request,discardFollowing:true}).chat.revisions.length,19);});
-test('retrying a completed file operation requires explicit acknowledgement of lost undo entry',()=>{const c=fixture(),request={kind:'retry',messageId:'u2',stamp:revisionStamp(c)};c.messages[3].fileChanges={id:'changes'};assert.throws(()=>prepareRevision(c,request),/撤销入口/);assert.equal(prepareRevision(c,{...request,discardEffects:true}).chat.messages.length,2);});
-test('retrying the first failed regenerated answer discards that branch and restores its parent for a fresh answer',()=>{const c=fixture();c.revisionId='parent';c.revisionLabel='父版本';c.revisions=[{id:'older',label:'更早版本',createdAt:'2026-10-24T00:00:00Z',messages:[{id:'old',role:'user',content:'更早的问题'}]}];const before=structuredClone(c),started=prepareRevision(c,action(c,{kind:'regenerate',messageId:'a2'}));assert.deepEqual(started.chat.revisionOrigin,{kind:'regenerate',parentId:'parent',sourceMessageId:'a2',sourceUserMessageId:'u2'});const active={...started.chat,messages:[...started.chat.messages,{id:'retry-user',role:'user',content:'后续问题'},{id:'failed-answer',role:'assistant',content:'',error:'HTTP 502'}]};const rollback=discardFailedRegeneration(active,'failed-answer','2026-11-03T00:00:00Z');assert.equal(rollback.sourceMessageId,'a2');assert.equal(rollback.chat.revisionId,'parent');assert.deepEqual(rollback.chat.messages,before.messages);assert.deepEqual(rollback.chat.revisions.map(version=>version.id),['older']);assert.equal(rollback.chat.messages.some(message=>message.id==='failed-answer'),false);const next=prepareRevision(rollback.chat,{kind:'regenerate',messageId:rollback.sourceMessageId,stamp:revisionStamp(rollback.chat)});assert.equal(next.user.content,'后续问题');assert.equal(next.chat.revisions.some(version=>version.id===active.revisionId),false);assert.equal(next.chat.revisions.some(version=>version.messages.some(message=>message.id==='failed-answer')),false);});
-test('failed follow-up messages and ordinary request failures do not match regeneration rollback',()=>{const c=fixture(),started=prepareRevision(c,action(c,{kind:'regenerate',messageId:'a2'}));const followup={...started.chat,messages:[...started.chat.messages,{id:'retry-user',role:'user',content:'后续问题'},{id:'first-answer',role:'assistant',content:'已生成'},{id:'later-user',role:'user',content:'另一个问题'},{id:'later-failure',role:'assistant',content:'',error:'HTTP 502'}]};assert.equal(discardFailedRegeneration(followup,'later-failure'),null);assert.equal(discardFailedRegeneration(fixture(),'ordinary-failure'),null);});
-test('legacy failed regeneration rolls back only when one parent version matches',()=>{const c=fixture(),started=prepareRevision(c,action(c,{kind:'regenerate',messageId:'a2'})),legacy={...started.chat,messages:[...started.chat.messages,{id:'retry-user',role:'user',content:'后续问题'},{id:'failed-answer',role:'assistant',content:'',error:'HTTP 502'}]};delete legacy.revisionOrigin;const rollback=discardFailedRegeneration(legacy,'failed-answer');assert.equal(rollback.chat.revisionId,'initial');assert.equal(rollback.chat.revisions.length,0);const ambiguous={...legacy,revisions:[...legacy.revisions,{...structuredClone(legacy.revisions[0]),id:'duplicate-parent'}]};assert.equal(discardFailedRegeneration(ambiguous,'failed-answer'),null);});
-test('legacy regeneration does not infer a parent when request details differ', () => {
-  const variants = [
-    { field: 'mode', source: 'answer', active: 'plan' },
-    { field: 'images', source: [{ name: 'source.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,AAAA' }], active: [{ name: 'source.png', mimeType: 'image/png', dataUrl: 'data:image/png;base64,BBBB' }] },
-    { field: 'attachments', source: [{ name: 'source.txt', mimeType: 'text/plain', size: 4, parsed: true, text: 'same', truncated: false, format: 'text', parseStatus: 'parsed', parseMessage: '正文已提取' }], active: [{ name: 'source.txt', mimeType: 'text/plain', size: 4, parsed: true, text: 'diff', truncated: false, format: 'text', parseStatus: 'parsed', parseMessage: '正文已提取' }] },
-  ];
-  for (const { field, source, active } of variants) {
-    const chat = fixture();
-    chat.messages[2][field] = source;
-    const started = prepareRevision(chat, action(chat, { kind: 'regenerate', messageId: 'a2' }));
-    const user = { id: 'retry-user', role: 'user', content: '后续问题', mode: 'answer', [field]: active };
-    const legacy = { ...started.chat, messages: [...started.chat.messages, user, { id: 'failed-answer', role: 'assistant', content: '', error: 'HTTP 502' }] };
-    delete legacy.revisionOrigin;
-    assert.equal(discardFailedRegeneration(legacy, 'failed-answer'), null, field + ' mismatch must not select a parent');
-  }
+
+const { turnStamp, turnActions, prepareTurnReplay } = turns;
+const { normalizeLibrary, recoverQueuedSteering } = conversations;
+const now = '2026-11-28T10:00:00.000Z';
+const changeId = '6717bfbc-078b-4424-8008-219b1b8bcbca';
+const replyTo = { messageId: 'a1', role: 'assistant', excerpt: 'original answer' };
+const fixture = () => ({ id: 'origin', title: 'Thread', projectId: 'p', createdAt: now, updatedAt: now,
+  draft: 'unsent', replyTo, goal: 'only in source', goalRun: { status: 'paused' },
+  messages: [{ id: 'u1', role: 'user', content: 'first prompt' },
+    { id: 'a1', role: 'assistant', content: 'original answer', fileChanges: { id: changeId },
+      operations: [{ id: 'op', name: 'write_file', status: 'succeeded', detail: 'save result' }] },
+    { id: 'u2', role: 'user', content: 'last prompt', replyTo, executionEnabled: false,
+      fileContext: 'temporary file', contextName: 'old.txt', images: [{ name: 'old image' }], attachments: [{ name: 'old attachment' }] },
+    { id: 'a2', role: 'assistant', content: 'last answer', fileChanges: { id: changeId } }] });
+const replay = (chat, input = {}) => ({ type: 'edit-message', messageId: 'u2', stamp: turnStamp(chat), text: ' new prompt ', ...input });
+
+test('edit replaces only the latest turn without new versions or an undo plan and leaves the draft alone', () => {
+  const c = fixture(), before = structuredClone(c), prepared = prepareTurnReplay(c, replay(c));
+  assert.deepEqual(prepared.messages, c.messages.slice(0, 2));
+  assert.equal(prepared.user.content, 'new prompt');
+  assert.deepEqual(prepared.user.attachments, c.messages[2].attachments);
+  assert.deepEqual(prepared.user.images, c.messages[2].images);
+  assert.equal(prepared.user.executionEnabled, false);
+  assert.equal(prepared.user.fileContext, undefined);
+  assert.equal(prepared.user.contextName, undefined);
+  assert.equal(prepared.undoIds, undefined);
+  assert.deepEqual(c, before);
+  assert.throws(() => prepareTurnReplay(c, replay(c, { messageId: 'u1' })), /最新/);
+  assert.throws(() => prepareTurnReplay(c, replay(c, { text: '' , messageId: 'u1' })), /最新/);
+  assert.throws(() => prepareTurnReplay(c, replay(c, { text: 'a'.repeat(64001) })), /64000/);
 });
-test('switching versions saves follow-up history and repeated navigation loses no version',()=>{const c=fixture(),r=prepareRevision(c,action(c)).chat;r.messages.push({id:'new-u',role:'user',content:'新版本'},{id:'new-a',role:'assistant',content:'新回答'});const id=r.revisionId,original=selectRevision(r,'initial',revisionStamp(r));assert.deepEqual(original.messages,c.messages);const restored=selectRevision(original,id,revisionStamp(original));assert.deepEqual(restored.messages,r.messages);assert.equal(restored.revisions.length,1);assert.equal(restored.draft,c.draft);});
-test('stale paths, active approvals, running operations and archived chats reject without mutation',()=>{for(const change of [c=>c.messages.push({id:'later',role:'user',content:'另一个窗口新增'}),c=>c.messages[1].pending=true,c=>c.messages[1].approval={id:'ap'},c=>c.messages[1].operations=[{name:'run_command',status:'running'}],c=>c.archivedAt='2026-10-25']){const c=fixture(),a=action(c);change(c);const old=structuredClone(c);assert.throws(()=>prepareRevision(c,a));assert.deepEqual(c,old);}assert.throws(()=>prepareRevision(fixture(),action(fixture(),{text:' '})),/有效消息/);assert.throws(()=>prepareRevision(fixture(),action(fixture(),{kind:'regenerate',messageId:'u1'})));});
-test('version limit is explicit and does not prune old history',()=>{const c=fixture();c.revisions=Array.from({length:19},(_,i)=>({id:'old-'+i,label:'旧版本',messages:[]}));const old=structuredClone(c);assert.throws(()=>prepareRevision(c,action(c)),/20个版本/);assert.deepEqual(c,old);});
-test('normalize roundtrip preserves revision origins, alternatives, and compatibility with old libraries',()=>{const c=prepareRevision(fixture(),action(fixture())).chat;c.messages=[{id:'n',role:'assistant',content:'新答案'}];c.revisions[0].messages[1].approval={id:'ap'};c.revisions[0].messages[1].pending=true;const n=normalizeLibrary({activeId:c.id,conversations:[c]}).conversations[0];assert.equal(n.revisionId,c.revisionId);assert.equal(n.revisionOrigin.kind,'edit');assert.equal(n.revisionOrigin.parentId,'initial');assert.equal(n.revisions[0].messages[3].content,'后续回答');assert.equal(n.revisions[0].messages[1].approval,undefined);assert.equal(n.revisions[0].messages[1].cancelled,true);assert.deepEqual(normalizeLibrary({conversations:[n],activeId:n.id}).conversations[0],n);assert.equal(normalizeLibrary({conversations:[fixture()]}).conversations[0].revisions,undefined);});
-test('fork remaps identities consistently across visible and alternate histories',()=>{const c=prepareRevision(fixture(),action(fixture(),{messageId:'u2'})).chat;const f=forkChatRecord(c);assert.equal(f.messages[0].id,f.revisions[0].messages[0].id);assert.notEqual(f.messages[0].id,c.messages[0].id);assert.equal(f.revisions[0].messages[3].content,'后续回答');assert.notEqual(f.revisions[0].messages[3].id,c.revisions[0].messages[3].id);});
-test('fork keeps failed-regeneration source metadata bound to remapped parent messages',()=>{const c=prepareRevision(fixture(),action(fixture(),{kind:'regenerate',messageId:'a2'})).chat,f=forkChatRecord(c),origin=f.revisionOrigin,parent=f.revisions.find(version=>version.id===origin.parentId),failed={...f,messages:[...f.messages,{id:'fork-retry-user',role:'user',content:'后续问题'},{id:'fork-failed-answer',role:'assistant',content:'',error:'HTTP 502'}]};assert.notEqual(origin.sourceMessageId,'a2');assert.equal(parent.messages.find(message=>message.id===origin.sourceMessageId)?.role,'assistant');assert.equal(parent.messages.find(message=>message.id===origin.sourceUserMessageId)?.role,'user');assert.equal(discardFailedRegeneration(failed,'fork-failed-answer').chat.messages.at(-1).content,'后续回答');});
-test('forking from an assistant answer keeps only preceding history and never replays operations',()=>{const c=fixture();c.messages[1].operations=[{id:'op',name:'write_file',status:'succeeded'}];c.messages[2].operations=[{id:'op2',name:'run_command',status:'running'}];const f=forkChatAtMessage(c,'a1');assert.equal(f.messages.length,2);assert.equal(f.messages[1].content,'原回答');assert.equal(f.messages[1].operations[0].name,'write_file');assert.equal(f.messages[1].pending,false);assert.equal(f.messages[1].approval,null);assert.notEqual(f.messages[1].id,c.messages[1].id);assert.equal(f.revisions,undefined);assert.throws(()=>forkChatAtMessage(c,'u1'),/回答消息/);});
-test('child bridge binds revisions and messages and strips injected fields',()=>{const c=prepareRevision(fixture(),action(fixture())).chat;const r={kind:'chat',snapshot:{available:true,chat:c}};const a={type:'revise',kind:'edit',messageId:c.revisions[0].messages[0].id,text:'注入',stamp:revisionStamp(c)};assert.throws(()=>validateWindowAction(r,a),/变化/);c.messages=[{id:'now',role:'user',content:'当前'}];const v=validateWindowAction(r,{...a,messageId:'now',executionEnabled:true,path:'outside'});assert.equal(v.executionEnabled,true);assert.equal(v.path,undefined);assert.equal(validateWindowAction(r,{type:'revision',versionId:'initial',stamp:revisionStamp(c)}).versionId,'initial');assert.throws(()=>validateWindowAction(r,{type:'revision',versionId:'missing',stamp:''}),/变化/);});
-test('detached retry carries only checked discard flags and never enables tool execution',()=>{const c=fixture(),r={kind:'chat',snapshot:{available:true,chat:c}},input={type:'revise',kind:'retry',messageId:'u1',text:'首问',stamp:revisionStamp(c),discardFollowing:true,discardEffects:true,executionEnabled:true,path:'outside'};const validated=validateWindowAction(r,input);assert.equal(validated.discardFollowing,true);assert.equal(validated.discardEffects,true);assert.equal(validated.path,undefined);assert.equal(prepareRevision(c,validated).user.executionEnabled,false);assert.throws(()=>prepareRevision(c,{...validated,discardFollowing:false}),/移除后续对话/);});
-test('detached window answer branching is bound to an assistant message and strips unknown fields',()=>{const c=fixture();c.messages[1].role='assistant';const r={kind:'chat',snapshot:{available:true,chat:c}};const value=validateWindowAction(r,{type:'fork',messageId:'a1',path:'outside',text:'injected'});assert.deepEqual(value,{type:'fork',messageId:'a1'});assert.throws(()=>validateWindowAction(r,{type:'fork',messageId:'u1'}),/回答已变化/);});
+
+test('stale, running, archived and context-only messages are not editable or retryable', () => {
+  const c = fixture(), a = replay(c);
+  assert.throws(() => prepareTurnReplay({ ...c, id: 'other' }, a), /变化/);
+  assert.throws(() => prepareTurnReplay({ ...c, archivedAt: now }, a), /归档/);
+  c.messages[3].approval = { id: 'waiting' };
+  assert.throws(() => prepareTurnReplay(c, a), /运行/);
+  delete c.messages[3].approval;
+  c.messages.push({ id: 'compact-u', role: 'user', content: '/compact', contextAction: true },
+    { id: 'compact-a', role: 'assistant', content: '', contextAction: true });
+  assert.throws(() => prepareTurnReplay(c, a), /变化/);
+  assert.equal(turnActions(c).editMessageId, 'u2');
+  assert.throws(() => prepareTurnReplay(c, replay(c, { messageId: 'compact-u' })), /最新/);
+});
+
+test('retry is only for the last failed or stopped answer, uses its prompt, and does not resume or undo', () => {
+  const c = fixture(), retry = () => replay(c, { type: 'retry-message', messageId: 'a2', text: 'ignored' });
+  c.messages[1].error = 'old error';
+  assert.throws(() => prepareTurnReplay(c, retry()), /失败/);
+  c.messages[3].error = 'temporary HTTP error';
+  c.messages.splice(3, 0, { id: 'steering', role: 'user', content: 'steering', steering: { status: 'accepted' } });
+  assert.equal(turnActions(c).retryMessageId, 'a2');
+  const prepared = prepareTurnReplay(c, retry());
+  assert.equal(prepared.user.id, 'u2');
+  assert.equal(prepared.user.content, 'last prompt');
+  assert.equal(prepared.user.fileContext, 'temporary file');
+  assert.equal(prepared.undoIds, undefined);
+  assert.deepEqual(prepared.messages.map(m => m.id), ['u1', 'a1']);
+  assert.throws(() => prepareTurnReplay(c, { ...retry(), messageId: 'a1' }), /失败/);
+});
+
+test('answer and whole-chat forks have new IDs, no live state, and visible operation evidence', () => {
+  const c = fixture(); c.revisions = [{ id: 'old', messages: c.messages }];
+  c.queuedMessages = [{ id: 'q' }];
+  c.messages[3] = { ...c.messages[3], pending: true, approval: {}, inputQuestion: {},
+    operations: [{ name: 'run_command', status: 'running' }] };
+  const before = structuredClone(c), cut = forkChatAtMessage(c, 'a1'), all = forkChatRecord(c);
+  assert.deepEqual(c, before);
+  assert.equal(cut.parentId, c.id);
+  assert.deepEqual(cut.messages.map(m => m.content), ['first prompt', 'original answer']);
+  for (const f of [cut, all]) {
+    assert.notEqual(f.id, c.id);
+    assert.notEqual(f.messages[1].id, 'a1');
+    assert.equal(f.messages[1].operations[0].status, 'succeeded');
+    assert.equal(f.messages[1].fileChanges, undefined);
+    assert.equal(f.draft, '');
+    for (const key of ['revisions', 'queuedMessages', 'replyTo', 'goalRun', 'goal']) assert.equal(f[key], undefined);
+  }
+  assert.equal(all.messages[2].replyTo.messageId, all.messages[1].id);
+  assert.equal(all.messages[3].pending, false);
+  assert.equal(all.messages[3].approval, undefined);
+  assert.equal(all.messages[3].inputQuestion, undefined);
+  assert.equal(all.messages[3].operations[0].status, 'interrupted');
+  assert.throws(() => forkChatAtMessage(c, 'a2'), /回答/);
+  assert.throws(() => forkChatAtMessage(c, 'unavailable'), /回答/);
+});
+
+test('a fork copies only valid context checkpoints and rebinds their end message', () => {
+  const c = fixture();
+  c.messages[1].contextCheckpoint = { throughId: 'u1', summary: 'summary' };
+  c.messages[3].contextCheckpoint = { throughId: 'out-of-scope' };
+  const f = forkChatRecord(c);
+  assert.equal(f.messages[1].contextCheckpoint.throughId, f.messages[0].id);
+  assert.equal(f.messages[3].contextCheckpoint, undefined);
+});
+
+test('detached actions are scoped to the subscribed turn and discard unrelated fields', () => {
+  const c = fixture(), snapshot = { available: true, chat: c };
+  const record = { kind: 'chat', snapshot };
+  const { validateWindowAction } = bridge;
+  const a = replay(c);
+  assert.deepEqual(validateWindowAction(record, { ...a, executionEnabled: true, versionId: 'outside', source: c }), a);
+  assert.throws(() => validateWindowAction(record, { ...a, messageId: 'u1' }), /最新/);
+  assert.throws(() => validateWindowAction(record, { ...a, stamp: turnStamp({ ...c, id: 'other' }) }), /变化/);
+  assert.throws(() => validateWindowAction(record, { type: 'revision' }), /不允许/);
+  assert.throws(() => validateWindowAction(record, { type: 'revise' }), /不允许/);
+  assert.throws(() => validateWindowAction(record, { type: 'retry-message', messageId: 'a2', stamp: turnStamp(c) }), /失败/);
+  assert.deepEqual(validateWindowAction(record, { type: 'fork', messageId: 'a1', conversationId: 'other' }), { type: 'fork', messageId: 'a1' });
+  assert.deepEqual(validateWindowAction(record, { type: 'reply', messageId: 'a1' }), { type: 'reply', messageId: 'a1' });
+  assert.throws(() => validateWindowAction(record, { type: 'reply', messageId: 'outside' }), /变化/);
+});
+
+function legacyFixture() {
+  const c = fixture();
+  const tracked = { id: '87734510-9cd1-4ce6-b65c-adeab95ef980', requestId: '0dfe0c2e-e256-4e7e-8c32-a0b598b90ac8', status: 'queued', workspaceRoot: 'C:/fixture' };
+  c.revisionId = 'working';
+  c.revisions = [{ id: 'empty', label: 'Placeholder', messages: [{ id: 'blank', role: 'assistant', content: ' ' }] },
+    ...Array.from({ length: 23 }, (_, i) => ({ id: `old-${i}`, label: `Existing history ${i + 1}`, createdAt: now,
+      messages: [{ ...c.messages[0], content: `saved prompt ${i + 1}` }, c.messages[1],
+        { ...c.messages[2], steering: tracked }, { ...c.messages[3], pending: true, approval: { id: 'old-approval' } }] }))];
+  return { version: 2, activeId: c.id, conversations: [c] };
+}
+
+test('legacy histories become ordinary archives, preserve evidence and the original selection, and never recover a copied queue', () => {
+  const input = legacyFixture(), copy = structuredClone(input), normalized = normalizeLibrary(input, now);
+  assert.deepEqual(input, copy);
+  assert.equal(normalized.version, 2);
+  assert.equal(normalized.activeId, 'origin');
+  const [current, ...archives] = normalized.conversations;
+  assert.equal(current.draft, 'unsent');
+  assert.equal(current.messages[3].content, 'last answer');
+  assert.equal(current.messages[3].fileChanges.id, changeId);
+  assert.equal(current.revisions, undefined);
+  assert.equal(archives.length, 23);
+  assert.equal(new Set(archives.map(a => a.id)).size, 23);
+  for (const a of archives) {
+    assert.equal(a.parentId, 'origin'); assert.equal(a.projectId, 'p'); assert.equal(a.archivedAt, now);
+    assert.equal(a.draft, ''); assert.equal(a.goal, ''); assert.equal(a.queuedMessages, undefined);
+    assert.equal(a.messages[1].operations[0].detail, 'save result');
+    assert.equal(a.messages[1].fileChanges, undefined);
+    assert.equal(a.messages[2].steering.status, 'expired');
+    assert.equal(a.messages[2].replyTo.messageId, a.messages[1].id);
+    assert.equal(a.messages[3].approval, undefined);
+  }
+  assert.deepEqual(recoverQueuedSteering(normalized), normalized);
+  assert.deepEqual(normalizeLibrary(normalized, now), normalized);
+  assert.deepEqual(normalizeLibrary(input, now), normalized);
+  const mixed = normalizeLibrary({ ...input, conversations: [input.conversations[0], ...archives] }, now);
+  assert.deepEqual(mixed, normalized);
+});
+
+test('legacy archives round-trip via JSON and gzip, with no eager rewrite or repeat creation', async t => {
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-archived-turn-test-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const json = path.join(root, 'conversations.json'), raw = JSON.stringify(legacyFixture());
+  await fs.writeFile(json, raw, { flag: 'wx' });
+  const loaded = await storage.readConversationLibrary(root);
+  assert.equal(await fs.readFile(json, 'utf8'), raw);
+  assert.equal(loaded.conversations.length, 24);
+  await storage.writeConversationLibrary(root, loaded, { compressed: true, removeAlternate: true });
+  assert.deepEqual(await storage.readConversationLibrary(root, { compressed: true }), loaded);
+  assert.deepEqual(storage.mergeConversationLibraries(loaded, loaded), loaded);
+});

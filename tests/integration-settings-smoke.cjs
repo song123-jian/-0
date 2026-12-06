@@ -227,11 +227,11 @@ async function run() {
   }
 
   await category('电脑操控');
-  await clickAndWait('[aria-label="允许打开桌面应用"]', 'window.scodex.getAppState().then(s=>s.preferences.computerControlEnabled)', 'desktop app master enabled');
+  await clickAndWait('[aria-label="允许操控任意应用"]', 'window.scodex.getAppState().then(s=>s.preferences.computerControlEnabled)', 'desktop app master enabled');
   const desktopApps = (await cdp.evaluate('window.scodex.getAppState().then(s=>s.desktopApps)')) || [];
   const installedApp = desktopApps.find((item) => item.installed);
   if (installedApp) {
-    await clickAndWait(`[aria-label=${JSON.stringify(`允许打开 ${installedApp.name}`)}]`, `window.scodex.getAppState().then(s=>s.preferences.computerAllowedApps.includes(${JSON.stringify(installedApp.id)}))`, 'individual desktop app authorization saved');
+    await clickAndWait(`[aria-label=${JSON.stringify(`允许操控 ${installedApp.name}`)}]`, `window.scodex.getAppState().then(s=>s.preferences.computerControlAppIds.includes(${JSON.stringify(installedApp.id)}))`, 'individual desktop app authorization saved');
     report.checks.push({ name: '本机应用检测与逐项授权', status: 'passed', evidence: { detected: installedApp.name, launched: false } });
   } else report.checks.push({ name: '本机应用检测', status: 'passed', evidence: { installedApps: 0, launchSkipped: '没有可检测的受支持应用' } });
   await saveCheck('电脑操控全局授权落盘', (p) => p.computerControlEnabled === true, 'desktop control preference persisted');

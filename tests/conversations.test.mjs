@@ -3,6 +3,19 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { createConversation, normalizeLibrary } = require('../electron/conversations.cjs');
+
+test('an empty, archived-only or explicitly unselected library requires no placeholder chat', () => {
+  assert.deepEqual(normalizeLibrary(null), { version: 2, activeId: null, conversations: [] });
+  const chat = { ...createConversation(), draft: 'legacy draft' };
+  const archived = { ...chat, archivedAt: new Date().toISOString() };
+  const archivedOnly = normalizeLibrary({ conversations: [archived] });
+  assert.equal(archivedOnly.activeId, null);
+  assert.deepEqual(archivedOnly.conversations.map(entry => entry.id), [archived.id]);
+  const unselected = normalizeLibrary({ activeId: null, conversations: [chat] });
+  assert.equal(unselected.activeId, null);
+  assert.equal(unselected.conversations[0].draft, 'legacy draft');
+  assert.equal(normalizeLibrary({ conversations: [chat] }).activeId, chat.id);
+});
 const { modeInstruction, safeHistory } = require('../electron/chat-policy.cjs');
 const { modelMessageContent } = require('../electron/chat-images.cjs');
 
@@ -12,10 +25,25 @@ test('legacy messages migrate without losing content and acquire stable IDs afte
   assert.deepEqual(normalizeLibrary(JSON.parse(JSON.stringify(library))), library);
 });
 
+test('new replies keep their actual completion time and old or active replies gain no guessed timestamp', () => {
+  const finishedAt = '2026-11-27T14:07:02.000Z';
+  const saved = normalizeLibrary([
+    { id: 'complete', role: 'assistant', content: '结果', finishedAt, elapsedMs: 902 },
+    { id: 'old', role: 'assistant', content: '旧记录', createdAt: finishedAt },
+    { id: 'invalid', role: 'assistant', content: '', finishedAt: 'invalid' },
+    { id: 'active', role: 'assistant', content: '运行中', finishedAt, pending: true },
+  ]);
+  const [complete, ...others] = saved.conversations[0].messages;
+  assert.equal(complete.finishedAt, finishedAt);
+  assert.equal(complete.elapsedMs, 902);
+  assert.ok(others.every(item => item.finishedAt === undefined));
+  assert.deepEqual(normalizeLibrary(JSON.parse(JSON.stringify(saved))), saved);
+});
+
 test('conversation round trip keeps selection, mode, drafts, names and failed or interrupted responses', () => {
   const first = createConversation('code');
   const second = { ...createConversation('office'), title: '报表', draft: '尚未发送', pinned: true,
-    messages: [{ id: 'u1', role: 'user', content: '汇总', mode: 'office', contextName: '报表.csv' },
+    messages: [{ id: 'u1', role: 'user', content: '汇总', mode: 'office', contextName: '报表.csv', fileContext: '文件：报表.csv\n真实列' },
       { id: 'a1', role: 'assistant', content: '部分回答', pending: true, error: 'HTTP 503' }] };
   const library = normalizeLibrary({ activeId: second.id, conversations: [first, second] });
   assert.equal(library.activeId, second.id);
@@ -24,6 +52,10 @@ test('conversation round trip keeps selection, mode, drafts, names and failed or
   assert.equal(library.conversations[1].pinned, true);
   assert.equal(library.conversations[1].messages[1].cancelled, true);
   assert.equal(library.conversations[1].messages[1].error, 'HTTP 503');
+  assert.equal(library.conversations[1].messages[0].fileContext, '文件：报表.csv\n真实列');
+  assert.doesNotMatch(safeHistory(library.conversations[1].messages)[0].content, /真实列/);
+  assert.match(safeHistory(library.conversations[1].messages, { fileContextSourceId: 'u1' })[0].content, /真实列/);
+  assert.deepEqual(normalizeLibrary(JSON.parse(JSON.stringify(library))), library);
 });
 
 test('project assignment survives normalization and keeps recent conversations scoped', () => {
@@ -51,7 +83,7 @@ test('selected skill identity survives history reload without accepting control 
   assert.equal('skillId' in invalid.conversations[0].messages[0], false);
 });
 
-test('model modes and per-role model choices survive chat, message and revision persistence', () => {
+test('model modes and per-role model choices survive chat, message and legacy archive persistence', () => {
   const chat = { ...createConversation(), modelMode: 'advisor', model: 'a2', modelSelections: { main: 'm2', subagent: 'c2', advisor: 'a2' },
     messages: [{ id: 'mode-user', role: 'user', content: '问题', modelMode: 'subagent', model: 'c2' }],
     revisions: [{ id: 'old-version', messages: [{ id: 'old-user', role: 'user', content: '旧问题', modelMode: 'advisor', model: 'a2' }] }] };
@@ -61,7 +93,9 @@ test('model modes and per-role model choices survive chat, message and revision 
   assert.equal(reopened.conversations[0].modelMode, 'advisor');
   assert.deepEqual(reopened.conversations[0].modelSelections, chat.modelSelections);
   assert.equal(reopened.conversations[0].messages[0].modelMode, 'subagent');
-  assert.equal(reopened.conversations[0].revisions[0].messages[0].modelMode, 'advisor');
+  assert.equal(reopened.conversations[1].parentId, chat.id);
+  assert.ok(reopened.conversations[1].archivedAt);
+  assert.equal(reopened.conversations[1].messages[0].modelMode, 'advisor');
 });
 
 test('old chats default to mode one and invalid role selections are sanitized', () => {
@@ -96,6 +130,15 @@ test('image attachments are bounded, normalized and retained for message history
   ]);
 });
 
+test('successful image-operation previews survive conversation save and reload', () => {
+  const dataUrl = `data:image/png;base64,${Buffer.from('preview').toString('base64')}`;
+  const library = normalizeLibrary({ conversations: [{ messages: [{ role: 'assistant', content: '图片结果已读取。', operations: [
+    { id: 'image-read', name: 'image_read', status: 'succeeded', screenshot: { name: 'result.png', dataUrl } },
+  ] }] }] });
+  const restored = normalizeLibrary(JSON.parse(JSON.stringify(library)));
+  assert.deepEqual(restored.conversations[0].messages[0].operations[0].screenshot, { name: 'result.png', mimeType: 'image/png', dataUrl });
+});
+
 test('interactive charts and bounded widget state survive save and reopen', () => {
   const chart = { id: 'chart-1', title: '季度趋势', html: '<canvas id="trend"></canvas>', widgetState: { quarter: '2026-Q2' } };
   const saved = normalizeLibrary({ conversations: [{ ...createConversation(), messages: [{ id: 'chart-message', role: 'assistant', content: '趋势如下', operations: [
@@ -120,13 +163,11 @@ test('charts produced by takeover execution survive save and reopen', () => {
   assert.deepEqual(reopened.conversations[0].messages[0].operations[0].visualization, chart);
 });
 
-test('invalid or duplicate IDs recover and an empty library always has an active conversation', () => {
+test('invalid or duplicate IDs recover and an invalid selection falls back to an existing chat', () => {
   const library = normalizeLibrary({ activeId: 'missing', conversations: [{ id: 'same', mode: 'unknown' }, { id: 'same' }] });
   assert.equal(new Set(library.conversations.map((item) => item.id)).size, 2);
   assert.equal(library.activeId, library.conversations[0].id);
   assert.equal(library.conversations[0].mode, 'answer');
-  const empty = normalizeLibrary(null);
-  assert.equal(empty.activeId, empty.conversations[0].id);
 });
 
 test('each mode changes request instructions; history cannot inject privileged roles', () => {
@@ -174,4 +215,28 @@ test('history keeps complete tool evidence, paths, errors and operation lists fo
   assert.match(history[0].content, /Error: access denied/);
   assert.ok(history[0].content.includes(output));
   assert.ok(history[0].content.includes(message.error));
+});
+
+
+test('blocked goal closure retains resumability without inventing an error across reloads', () => {
+  const chat = { ...createConversation(), goal: 'resume without replay', goalRun: { status: 'blocked', rounds: 2, summary: 'waiting for input' },
+    messages: [{ id: 'blocked-answer', role: 'assistant', content: 'Waiting for input.\nEvidence: command ran once.', resumable: true }] };
+  const saved = normalizeLibrary({ activeId: chat.id, conversations: [chat] });
+  const message = saved.conversations[0].messages[0];
+  assert.equal(message.resumable, true);
+  assert.equal(message.error, undefined);
+  assert.equal(message.content, chat.messages[0].content);
+  assert.equal(message.id, chat.messages[0].id);
+  assert.deepEqual(normalizeLibrary(JSON.parse(JSON.stringify(saved))), saved);
+});
+
+test('errored assistant continuation remains resumable after normalization', () => {
+  const saved = normalizeLibrary([{ role: 'assistant', content: 'partial', error: 'interrupted', resumable: true }]);
+  assert.equal(saved.conversations[0].messages[0].resumable, true);
+});
+
+test('continuation metadata requires an explicit boolean on an assistant message', () => {
+  const saved = normalizeLibrary([{ role: 'user', content: 'user', resumable: true },
+    ...[false, 'true', undefined].map(resumable => ({ role: 'assistant', content: 'done', resumable }))]);
+  for (const message of saved.conversations[0].messages) assert.equal(message.resumable, undefined);
 });

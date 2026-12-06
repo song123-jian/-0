@@ -1,3 +1,4 @@
+import { DiffLines } from './diff-lines.jsx';
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ExternalLink, GitMerge, GitPullRequest, KeyRound, LoaderCircle, Plus, RefreshCw, X } from 'lucide-react';
 
@@ -68,7 +69,7 @@ export function GitHubPulls({ workspaceRoot, remote, token, branch, blocked, dra
       {alerts}<div className="pr-detail-meta"><span>{pull.author}</span><span>{pull.commits} 个提交</span><span>{pull.changedFiles} 个文件</span><span>+{pull.additions} / −{pull.deletions}</span><code>{pull.headSha?.slice(0, 12)}</code></div>
       <p className="pr-body">{pull.body || '暂无说明。'}</p>
       {pull.state === 'open' && !pull.draft && <p className="pr-hint">{pull.mergeable === true ? 'GitHub 当前可计算合并；仍须通过仓库审查、检查项和分支保护。' : pull.mergeable === false ? '存在冲突，请先解决后重新推送。' : 'GitHub 正在计算合并状态，请稍后刷新详情。'}</p>}
-      <details className="pr-files"><summary>变更文件 · {pull.changedFiles} 项{pull.filesTruncated ? '（显示前30项）' : ''}</summary>{pull.files?.map((file, index) => <details className="pr-file-record" key={index}><summary><span>{file.name}</span><span>+{file.additions} / −{file.deletions}</span></summary><pre>{file.patch || '暂无可显示的文本差异；完整内容可在 GitHub 查看。'}</pre></details>)}{!pull.files && <p className="pr-hint">点击“刷新详情”读取文件变更。</p>}</details>
+      <details className="pr-files"><summary>变更文件 · {pull.changedFiles} 项{pull.filesTruncated ? '（显示前30项）' : ''}</summary>{pull.files?.map((file, index) => <details className="pr-file-record" key={index}><summary><span>{file.name}</span><span>+{file.additions} / −{file.deletions}</span></summary><pre>{file.patch ? <DiffLines text={file.patch} /> : '暂无可显示的文本差异；完整内容可在 GitHub 查看。'}</pre></details>)}{!pull.files && <p className="pr-hint">点击“刷新详情”读取文件变更。</p>}</details>
     </PullDialog>}
   </section>;
 }

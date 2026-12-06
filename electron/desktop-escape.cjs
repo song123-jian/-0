@@ -1,13 +1,8 @@
-const fs = require('node:fs');
-const path = require('node:path');
-const { spawn } = require('node:child_process');
+const { startDesktopPowerShell } = require('./desktop-powershell.cjs');
 
 function startEscapeWatcher({ onCancel, onFailure }) {
   if (process.platform !== 'win32') throw new Error('电脑操控停止快捷键当前仅支持 Windows。');
-  const script = fs.readFileSync(path.join(__dirname, 'desktop-escape.ps1'), 'utf8');
-  const executable = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32/WindowsPowerShell/v1.0/powershell.exe');
-  const child = spawn(executable, ['-NoLogo', '-NoProfile', '-NonInteractive', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], { windowsHide: true, stdio: ['pipe', 'pipe', 'pipe'] });
-  child.stdin.on('error', () => {});
+  const child = startDesktopPowerShell('desktop-escape.ps1');
   let disposed = false; let initialized = false; let failed = false; let buffer = '';
   let readyResolve; let readyReject; let exitResolve;
   const ready = new Promise((resolve, reject) => { readyResolve = resolve; readyReject = reject; });

@@ -90,6 +90,9 @@ test('service tools enforce planning, approval, cancellation, current policy and
   const tools = createServiceTools({ manager, root, policy: () => policy, approve: async () => { approved++; policy = 'never'; } });
   assert.equal(tools.definitions.length, 4);
   assert.deepEqual(createServiceTools({ manager, root, readOnly: true }).definitions.map((d) => d.function.name), ['service_list', 'service_logs']);
+  const disabled = createServiceTools({ manager, root, policy: () => 'never' });
+  assert.deepEqual(disabled.definitions.map((d) => d.function.name), ['service_list', 'service_logs']);
+  await assert.rejects(disabled.execute('service_start', { command: 'echo blocked' }), /当前模式|权限/);
   await assert.rejects(tools.execute('service_start', { command: 'echo ok' }), /权限已变化/); assert.equal(approved, 1); assert.equal(manager.activeCount(), 0);
   await assert.rejects(tools.execute('service_logs', { service_id: 'foreign' }), /当前项目/);
   await assert.rejects(tools.execute('service_list', { unknown: true }), /未知/);

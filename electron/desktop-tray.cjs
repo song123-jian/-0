@@ -7,7 +7,7 @@ function createDesktopTray({ Tray, Menu, nativeImage, iconPath, version, getWind
   };
   const run = (action) => { show(); onCommand(action); };
   const contextMenu = () => Menu.buildFromTemplate([
-    { label: '打开 Scodex 工作台', click: show },
+    { label: '打开 Scodex', click: show },
     { type: 'separator' },
     { label: '新建聊天', click: () => run('new-chat') },
     { label: '定时任务', click: () => run('tasks') },
@@ -25,7 +25,7 @@ function createDesktopTray({ Tray, Menu, nativeImage, iconPath, version, getWind
       const icon = nativeImage.createFromPath(iconPath);
       if (icon.isEmpty()) throw new Error('托盘图标无法加载');
       tray = new Tray(icon.resize({ width: 20, height: 20 }));
-      tray.setToolTip('Scodex 工作台 ' + version + ' · 单击打开');
+      tray.setToolTip('Scodex ' + version + ' · 单击打开');
       tray.setContextMenu(contextMenu());
       tray.on('click', show); tray.on('double-click', show);
       error = '';

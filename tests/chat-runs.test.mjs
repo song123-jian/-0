@@ -31,6 +31,18 @@ test('invalid identifiers never consume slots; standalone panel requests count',
   assert.equal(runs.size(), 4);
 });
 
+test('a settled request releases its slot before resumption without stale cleanup deleting the resumed run', () => {
+  const runs = createChatRuns();
+  const stopped = runs.begin('same-reply', 'chat');
+  assert.equal(runs.finish('same-reply', stopped), true);
+  const resumed = runs.begin('same-reply', 'chat');
+  assert.equal(runs.finish('same-reply', stopped), false);
+  assert.equal(runs.size(), 1);
+  assert.throws(() => runs.begin('other', 'chat'), /此聊天/);
+  assert.equal(runs.finish('same-reply', resumed), true);
+  assert.equal(runs.size(), 0);
+});
+
 test('running conversations cannot be deleted or archived by history writes', () => {
   const runs = createChatRuns(); runs.begin('a', 'chat-a'); runs.begin('panel');
   assert.doesNotThrow(() => runs.assertRetained({ conversations: [{ id: 'chat-a' }] }));

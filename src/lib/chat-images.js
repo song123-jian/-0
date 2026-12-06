@@ -1,4 +1,4 @@
-export const MAX_CHAT_IMAGES = 4;
+export const MAX_CHAT_IMAGES = 20;
 
 export async function prepareChatImage(file) {
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) throw new Error('仅支持 PNG、JPEG 或 WebP 图片。');
@@ -34,5 +34,7 @@ export async function prepareChatImage(file) {
 export async function prepareChatImages(files, current = []) {
   const selected = Array.from(files || []);
   if (current.length + selected.length > MAX_CHAT_IMAGES) throw new Error(`每条消息最多附加 ${MAX_CHAT_IMAGES} 张图片。`);
-  return Promise.all(selected.map(prepareChatImage));
+  const prepared = [];
+  for (const file of selected) prepared.push(await prepareChatImage(file));
+  return prepared;
 }

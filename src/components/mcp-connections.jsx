@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from 'react';
+import { PluginMcpImport } from './plugin-mcp-import.jsx';
 import { McpContextBrowser } from './mcp-context-browser.jsx';
-import { AlertTriangle, Check, ChevronRight, LoaderCircle, Pencil, Plug, Plus, RefreshCw, Server, ShieldCheck, Trash2, Unplug, X } from 'lucide-react';
+import { AlertTriangle, Check, ChevronRight, Database, LoaderCircle, Pencil, Plug, Plus, RefreshCw, Server, ShieldCheck, Trash2, Unplug, X } from 'lucide-react';
 
 const statusLabels = { disconnected: '未连接', authorizing: '授权中', connecting: '连接中', connected: '已连接', disconnecting: '断开中', failed: '连接失败' };
 const transportLabels = { stdio: '本地进程 · stdio', http: 'Streamable HTTP', sse: 'SSE（兼容旧服务）' };
@@ -47,14 +48,21 @@ function ConnectionEditor({ connection, onClose, onSave }) {
 }
 
 export function McpConnections({ onUseContext }) {
-  const [state, setState] = useState({ servers: [] }); const [error, setError] = useState(''); const [busy, setBusy] = useState(''); const [editor, setEditor] = useState(undefined);
+  const [state, setState] = useState({ servers: [] }); const [error, setError] = useState(''); const [busy, setBusy] = useState(''); const [editor, setEditor] = useState(undefined); const [appDataNotice, setAppDataNotice] = useState('');
   const refresh = async () => { try { setState(await window.scodex.listMcpConnections()); setError(''); } catch (value) { setError(value.message || '无法读取 MCP 连接'); } };
   useEffect(() => { refresh(); return window.scodex.onMcpState(setState); }, []);
   const action = async (key, fn) => { setBusy(key); setError(''); try { setState(await fn()); } catch (value) { setError(value.message || '操作失败'); await refresh().catch(() => {}); setError(value.message || '操作失败'); } finally { setBusy(''); } };
   const connected = state.servers.filter((v) => v.status === 'connected');
+  const clearMcpAppsData = async () => {
+    if (!window.confirm('清除所有 MCP 应用保存的站点数据和缓存？这不会删除 MCP 连接或撤销 OAuth 授权。')) return;
+    setBusy('mcp-apps-data'); setError(''); setAppDataNotice('');
+    try { await window.scodex.clearMcpAppsData(); setAppDataNotice('MCP 应用站点数据和缓存已清除。'); }
+    catch (value) { setError(value.message || '清除 MCP 应用数据失败'); }
+    finally { setBusy(''); }
+  };
   return <div className="mcp-connections">
     <div className="mcp-section-heading"><div><h2>MCP 连接</h2><p>把本地程序和远程服务的工具、资料与提示词接入任务。</p></div><div><button className="secondary-button" disabled={Boolean(busy)} onClick={refresh}><RefreshCw size={16} />刷新状态</button><button className="primary-button" onClick={() => setEditor(null)}><Plus size={16} />添加连接</button></div></div>
-    <div className="mcp-summary"><span><span className="mcp-online-dot" />{connected.length} 个已连接</span><span>{connected.reduce((n, v) => n + v.tools.length, 0)} 项已发现工具</span><span><ShieldCheck size={16} />每次调用需审批</span></div>
+    <PluginMcpImport onImported={setState} /><div className="mcp-summary"><span><span className="mcp-online-dot" />{connected.length} 个已连接</span><span>{connected.reduce((n, v) => n + v.tools.length, 0)} 项已发现工具</span><span><ShieldCheck size={16} />每次调用需审批</span></div>
     {error && <div className="inline-error" role="alert"><AlertTriangle size={17} />{error}</div>}
     <div className="mcp-server-list">{state.servers.map((server) => <article className="mcp-server-card" key={server.id} data-mcp-id={server.id}>
       <div className="mcp-server-heading"><span className="mcp-server-icon"><Server size={21} /></span><div><h3>{server.name}<span className={'mcp-status ' + server.status}>{statusLabels[server.status]}</span></h3><p>{transportLabels[server.transport] || server.transport}{server.serverVersion?.name ? ' · ' + server.serverVersion.name : ''}{server.serverVersion?.version ? ' ' + server.serverVersion.version : ''}</p></div><div className="mcp-card-actions"><button className="icon-button" aria-label={'编辑连接 ' + server.name} disabled={Boolean(busy)} onClick={() => setEditor(server)}><Pencil size={17} /></button><button className="icon-button" aria-label={'删除连接 ' + server.name} disabled={Boolean(busy)} onClick={() => { if (window.confirm('删除连接“' + server.name + '”？将同时断开服务并删除其加密认证。')) action(server.id, () => window.scodex.removeMcpConnection(server.id)); }}><Trash2 size={17} /></button><button className={server.status === 'connected' ? 'secondary-button' : 'primary-button'} disabled={Boolean(busy) || ['connecting', 'disconnecting', 'authorizing'].includes(server.status)} onClick={() => action(server.id, () => server.status === 'connected' ? window.scodex.disconnectMcp(server.id) : server.authMode==='oauth'&&!server.hasOAuthTokens ? window.scodex.authorizeMcp(server.id) : window.scodex.connectMcp(server.id))}>{busy === server.id || ['connecting', 'disconnecting', 'authorizing'].includes(server.status) ? <LoaderCircle size={16} className="spin" /> : server.status === 'connected' ? <Unplug size={16} /> : <Plug size={16} />}{server.status === 'connected' ? '断开' : server.status==='authorizing'?'授权中':server.authMode==='oauth'&&!server.hasOAuthTokens?'授权并连接':'连接'}</button></div></div>
@@ -65,6 +73,7 @@ export function McpConnections({ onUseContext }) {
       {server.status === 'connected' && (server.contextCapabilities?.resources || server.contextCapabilities?.prompts) && <McpContextBrowser server={server} onUseContext={onUseContext} />}
     </article>)}</div>
     {!state.servers.length && <div className="mcp-empty"><span className="mcp-server-icon"><Plug size={28} /></span><h3>连接你的工具</h3><p>添加已知 MCP 服务，连接后可直接在对话中按当前权限使用。</p><button className="primary-button" onClick={() => setEditor(null)}><Plus size={16} />添加第一个连接</button></div>}
+    <section className="mcp-app-data" aria-labelledby="mcp-app-data-title"><div><span className="mcp-app-data-icon"><Database size={18} /></span><div><h3 id="mcp-app-data-title">MCP 应用</h3><p>清除所有 MCP 应用的站点数据和缓存。此操作不会删除连接配置或清除 OAuth 授权。</p>{appDataNotice && <p className="mcp-app-data-notice" role="status">{appDataNotice}</p>}</div></div><button className="secondary-button" disabled={Boolean(busy)} onClick={clearMcpAppsData}>{busy === 'mcp-apps-data' ? <LoaderCircle size={16} className="spin" /> : <Trash2 size={16} />}清除所有应用数据</button></section>
     <p className="mcp-footer-note">仅对话不开放本机工具。规划可读取资料，其他工具需要只读白名单；完整访问且不请求审批时直接调用，按请求审批时逐项确认。服务不会随应用启动自动运行，切换项目或退出时会断开。</p>
     {editor !== undefined && <ConnectionEditor connection={editor} onClose={() => setEditor(undefined)} onSave={async (input) => { setState(await window.scodex.saveMcpConnection(input)); }} />}
   </div>;

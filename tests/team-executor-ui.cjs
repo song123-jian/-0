@@ -17,7 +17,7 @@ const fixture = path.join(os.tmpdir(), 'scodex-team-executor-' + crypto.randomUU
 const profile = path.join(fixture, 'profile'), home = path.join(fixture, 'home'), workspace = path.join(fixture, 'project');
 const modes = ['main', 'subagent', 'advisor'];
 const teamRoles = { main: 'main', subagent: 'explorer', advisor: 'advisor' };
-const labels = { main: '模型一', subagent: '模型二', advisor: '模型三' };
+const labels = { main: '模型1', subagent: '模型2', advisor: '模型3' };
 const keys = Object.fromEntries(modes.map(mode => [mode, crypto.randomUUID()]));
 const held = new Map();
 const report = { status: 'running', version, scope, executable, shortcut, fixture, checks: [], requests: [], limitations: ['Actual packaged UI/IPC/storage/files/commands are exercised. Model endpoints and credentials are loopback fixtures; public model services are not tested.'] };
@@ -114,7 +114,7 @@ async function model(req, res) {
     if (!commands.length) return callTool('run_command', { path: '.', command: `Get-Content -LiteralPath '${file}'; Write-Output 'switch-command-verified'` });
     assert.equal(commands.length, 1); assert.equal(commands[0].exitCode, 0);
     if (successful.at(-1).name !== 'read_file') return callTool('read_file', { path: file });
-    return finalReply('模式一、二、三已在同一任务接续执行，最终回到模式一完成验证。');
+    return finalReply('模型1、二、三已在同一任务接续执行，最终回到模型1完成验证。');
   }
   if (!reads.length) return callTool('read_file', { path: file });
   if (!edits.length) return callTool('edit_file', { path: file, expected_hash: reads.at(-1).hash, old_text: 'initial\n', new_text: initial });
@@ -239,7 +239,7 @@ async function runSwitchCase() {
   }
   await wait(() => page.evaluate(`window.__executorTerminals.length>${terminalCount}`), 'Switched task finished', 90000);
   const terminal = await page.evaluate('window.__executorTerminals.at(-1)'); assert.equal(terminal.type, 'complete', json(terminal));
-  const message = await wait(async () => { const saved = (await savedChat()).messages.find(item => item.id === requestId); return saved?.content?.includes('最终回到模式一完成验证') ? saved : false; }, 'Final switched answer persisted');
+  const message = await wait(async () => { const saved = (await savedChat()).messages.find(item => item.id === requestId); return saved?.content?.includes('最终回到模型1完成验证') ? saved : false; }, 'Final switched answer persisted');
   assert.equal(message.modelMode, 'main');
   assert.equal(message.operations.filter(item => item.name === 'executor_switch' && item.status === 'succeeded').length, 3);
   assert.equal(message.operations.filter(item => item.name === 'edit_file' && item.status === 'succeeded').length, 4);

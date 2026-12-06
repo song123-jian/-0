@@ -1,22 +1,49 @@
+const { normalizeChatImages } = require('./chat-images.cjs');
+const { normalizeAttachmentRecords } = require('./chat-attachments.cjs');
+
 const MAX_PENDING = 20;
 const MAX_TEXT_LENGTH = 64000;
 
 function createSteeringQueue() {
   const pending = [];
+  const seen = new Set();
+  const listeners = new Set();
   let closed = false;
   return {
     enqueue(input) {
       if (closed) throw new Error('任务已结束，引导未提交。');
       if (!input || typeof input.id !== 'string' || !/^[a-zA-Z0-9_-]{1,100}$/.test(input.id)) throw new Error('引导标识无效。');
       const text = typeof input.text === 'string' ? input.text.trim() : '';
-      if (!text || text.length > MAX_TEXT_LENGTH || text.includes('\0')) throw new Error('请输入 64000 字以内的引导内容。');
+      const images = normalizeChatImages(input.images);
+      const attachments = normalizeAttachmentRecords(input.attachments);
+      const fileContext = typeof input.fileContext === 'string' ? input.fileContext : '';
+      if (fileContext.length > 1_048_576 || fileContext.includes('\0')) throw Error('附加的文件上下文过长或无效。');
+      if (text.length > MAX_TEXT_LENGTH || text.includes('\0') || !(text || images.length || attachments.length || fileContext.trim())) {
+        throw Error('请填写 64000 字以内的引导内容或添加附件。');
+      }
       if (pending.length >= MAX_PENDING) throw new Error('待处理的引导过多，请等待模型接收。');
-      if (pending.some((item) => item.id === input.id)) throw new Error('此引导已提交。');
-      pending.push({ id: input.id, text });
+      if (seen.has(input.id)) throw Error('此引导已提交。');
+      seen.add(input.id);
+      pending.push({ id: input.id, text, ...(images.length ? { images } : {}), ...(attachments.length ? { attachments } : {}), ...(fileContext ? { fileContext } : {}) });
+      for (const listener of listeners) { try { listener(); } catch {} }
       return true;
     },
+    subscribe(listener) {
+      if (typeof listener !== 'function') throw new TypeError('引导监听器无效。');
+      if (closed) return () => {};
+      listeners.add(listener);
+      if (pending.length) { try { listener(); } catch {} }
+      return () => listeners.delete(listener);
+    },
+    withdraw(id) {
+      const index = pending.findIndex((item) => item.id === id);
+      if (index < 0) return false;
+      pending.splice(index, 1);
+      return true;
+    },
+    get closed() { return closed; },
     drain() { return pending.splice(0); },
-    close() { closed = true; return pending.splice(0); },
+    close() { closed = true; listeners.clear(); return pending.splice(0); },
   };
 }
 

@@ -181,7 +181,7 @@ async function main() {
     await wait(() => cdp.evaluate('!document.querySelector(".file-view .dirty-dot")'), 'Save user changes');
     }
     await cdp.evaluate('document.querySelector(".activity-rail [aria-label=项目]").click()'); await newChat(); await enableExecution(); await click('添加工具和上下文');
-    await textClick('.composer-menu-item', '计划模式开启计划模式');
+    await textClick('.composer-menu-item', '计划模式只读规划');
     await submit('规划只读验收');
     await check('planning hides mutation tools and rejects forged write calls', async () => { assert.match(await finish(), /没有开放此工具/); await assert.rejects(fs.access(path.join(workspace, 'plan-write.txt'))); return true; });
     await cdp.evaluate("window.scodex.saveAgentSettings({sandboxMode:'workspace-write',approvalPolicy:'never',networkAccess:true,networkDomains:[],allowLocalBinding:true},'shared')");

@@ -3,6 +3,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const ExcelJS = require('exceljs');
 const yauzl = require('yauzl');
+const { recalculateWorkbook } = require('./spreadsheet-calc.cjs');
+const { patchWorkbook } = require('./ooxml-edit.cjs');
 const { withFileCommit } = require('./file-commit.cjs');
 const MAX_BYTES = 8 * 1024 * 1024, MAX_ROWS = 20000, MAX_COLS = 256, MAX_CELLS = 200000;
 const hash = (data) => crypto.createHash('sha256').update(data).digest('hex');
@@ -14,16 +16,16 @@ const styleSchema = { type: 'object', additionalProperties: false, properties: {
   alignment: { type: 'string', enum: ['left', 'center', 'right'] }, wrap: { type: 'boolean' },
 } };
 const DEFINITIONS = [
-  def('spreadsheet_read', '读取项目内 XLSX／UTF-8 CSV／TSV，返回完整 SHA256、工作表、指定范围的值／公式／格式及项目规则。默认首表 A1:J20；每次最多2000格。修改前必须先读取。公式不由本工具计算；复杂结构可能只读。', {
+  def('spreadsheet_read', '读取项目内 XLSX／UTF-8 CSV／TSV，返回完整 SHA256、工作表、指定范围的值／公式／格式及项目规则。默认首表 A1:J20；每次最多2000格。修改前必须先读取。读取已有公式缓存；修改后重算常用公式。复杂模板支持现有单元格值/公式补丁。', {
     path: str('相对项目的 .xlsx／.csv／.tsv 文件'), sheet: str('工作表名称，默认首表'), range: str('A1:B20 形式的范围，最多2000格'),
   }, ['path']),
-  def('spreadsheet_edit', '逐次审批后批量修改并保存工作簿。已有文件必须先 spreadsheet_read 并使用其 hash；新建用 new。拒绝并发、未保存或复杂不支持的工作簿；不执行宏、不计算公式。CSV只支持首表 set_cells 原始值，不支持公式或样式。不要用文本工具处理 XLSX。', {
+  def('spreadsheet_edit', '逐次审批后批量修改并保存工作簿。已有文件必须先 spreadsheet_read 并使用其 hash；新建用 new。拒绝并发、未保存或受保护的工作簿；常用公式本地重算，不支持公式报告错误。复杂模板只补丁修改现有单元格的值/公式，保留图片图表等原部件；不执行宏。CSV只支持首表 set_cells 原始值，不支持公式或样式。不要用文本工具处理 XLSX。', {
     path: str('项目内目标文件路径'), expected_hash: str('刚读取的完整 SHA256；新建为 new'),
     operations: { type: 'array', minItems: 1, maxItems: 50, items: { type: 'object', additionalProperties: false, properties: {
       type: { type: 'string', enum: ['set_cells', 'add_sheet', 'rename_sheet'] }, sheet: str('现有工作表名；set_cells 默认首表'), name: str('新增／重命名后的工作表名'),
       cells: { type: 'array', minItems: 1, maxItems: 1000, items: { type: 'object', additionalProperties: false, properties: {
         address: str('A1 形式地址，至多第20000行／256列'), value: { type: ['string', 'number', 'boolean', 'null'] },
-        formula: str('不含开头等号的 Excel 公式，与 value 二选一；没有缓存计算值'), style: styleSchema,
+        formula: str('不含开头等号的 Excel 公式，与 value 二选一；支持的常用公式将计算缓存值'), style: styleSchema,
       }, required: ['address'] } },
     }, required: ['type'] } },
   }, ['path', 'expected_hash', 'operations']),
@@ -189,11 +191,11 @@ function createSpreadsheetTools({ projectFiles, readOnly = false, guard = async 
         await check(context.signal);
         return { ok: true, path: item.relative, hash: original.hash, sheet: sheet.name, range: args.range || 'A1:J20',
           worksheets: original.workbook.worksheets.map((s) => ({ name: s.name, rows: s.rowCount, columns: s.columnCount })),
-          cells, truncated, writable: !original.blocked, warning: original.blocked || '公式返回已有缓存，工具不计算公式。', instructions: await projectFiles.instructions(item.target),
-          activity: { title: '读取表格', detail: item.relative + ' · ' + sheet.name, path: item.target, output: JSON.stringify({ cells, truncated, warning: original.blocked || '公式不在本机计算。' }, null, 2) } };
+          cells, truncated, writable: true, patch_only: Boolean(original.blocked), warning: original.blocked ? '原模板仅支持现有单元格值或公式补丁；结构、样式和其他部件保留。' : '读取已有公式缓存；修改后本机计算支持的常用公式。', instructions: await projectFiles.instructions(item.target),
+          activity: { title: '读取表格', detail: item.relative + ' · ' + sheet.name, path: item.target, output: JSON.stringify({ cells, truncated, warning: original.blocked || '修改后本机重算支持的常用公式。' }, null, 2) } };
       }
       if (original ? observed.get(item.target) !== args.expected_hash || original.hash !== args.expected_hash : args.expected_hash !== 'new') throw new Error('表格版本已变化或尚未读取，请重新 spreadsheet_read。');
-      if (original?.blocked) throw new Error('未覆盖原工作簿：' + original.blocked);
+      if (original?.blocked && args.operations.some(op => op.type !== 'set_cells' || op.cells.some(c => c.style))) throw new Error('复杂模板只允许现有单元格的值/公式补丁，图片和结构保留。');
       const kind = path.extname(item.target).toLowerCase();
       if (!['.xlsx', '.csv', '.tsv'].includes(kind)) throw new Error('目标扩展名必须为 xlsx／csv／tsv。');
       const workbook = original?.workbook || new ExcelJS.Workbook();
@@ -227,8 +229,9 @@ function createSpreadsheetTools({ projectFiles, readOnly = false, guard = async 
         }
       }
       dimensions(workbook); workbook.calcProperties.fullCalcOnLoad = true;
+      const calculation = kind === '.xlsx' ? recalculateWorkbook(workbook) : { formulas: 0, calculated: 0, unsupported: [], issues: [] };
       let data;
-      if (kind === '.xlsx') data = Buffer.from(await workbook.xlsx.writeBuffer());
+      if (kind === '.xlsx') data = original?.blocked ? await patchWorkbook(original.bytes, workbook, args.operations) : Buffer.from(await workbook.xlsx.writeBuffer());
       else {
         const { stringifyCsv } = await import('./csv.mjs');
         const sheet = workbook.worksheets[0], rows = [];
@@ -241,7 +244,7 @@ function createSpreadsheetTools({ projectFiles, readOnly = false, guard = async 
       if (typeof approve !== 'function') throw new Error('缺少表格审批处理器。');
       const summary = JSON.stringify({ file: item.relative, version: original?.hash || 'new', changes: preview }, null, 2);
       await approve({ kind: 'spreadsheet', title: '保存表格修改', path: item.target, command: summary.slice(0, 24000) + (summary.length > 24000 ? '\n[预览已截断；操作计数：' + preview.length + ']' : ''),
-        note: '批准后保存这一批修改。公式只写入，需由 Excel 等表格软件重新计算；未保存编辑或文件版本变化会阻止覆盖。', allowLabel: '允许本次表格修改' }, context.signal);
+        note: '批准后保存这一批修改。支持的常用公式会在本机重算；不支持的公式需由Excel重新计算；未保存编辑或文件版本变化会阻止覆盖。', allowLabel: '允许本次表格修改' }, context.signal);
       await check(context.signal, true);
       const fresh = await projectFiles.resolve(args.path, true);
       if (fresh.target !== item.target || isDirty(item.target)) throw new Error('路径或未保存编辑状态已变化，未覆盖表格。');
@@ -259,8 +262,8 @@ function createSpreadsheetTools({ projectFiles, readOnly = false, guard = async 
         const saved = await fs.readFile(item.target), savedHash = hash(saved);
         if (savedHash !== hash(data)) throw new Error('保存后表格发生变化，请重新读取。');
         observed.set(item.target, savedHash); onFileChanged(item.target);
-        return { ok: true, path: item.relative, hash: savedHash, changes: preview.length, bytes: saved.length, formula_calculated: false,
-          activity: { title: '保存表格', detail: item.relative + ' · ' + preview.length + ' 项修改', path: item.target, output: '已保存并回读校验。公式未在本机计算。\n' + summary } };
+        return { ok: true, path: item.relative, hash: savedHash, changes: preview.length, bytes: saved.length, formula_calculated: calculation.formulas > 0 && !calculation.unsupported.length, calculation,
+          activity: { title: '保存表格', detail: item.relative + ' · ' + preview.length + ' 项修改', path: item.target, output: '已保存并回读校验。本机重算' + calculation.calculated + '个公式，' + calculation.issues.length + '项需查看计算报告。\n' + summary } };
       } finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
       });
     },

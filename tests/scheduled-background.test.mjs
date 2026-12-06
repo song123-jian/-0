@@ -36,7 +36,7 @@ test('launch arguments preserve absolute paths and the action invokes the EXE di
   const profile = path.resolve('profile space');
   const home = path.resolve('home space');
   const executable = path.resolve('Scodex.exe');
-  assert.deepEqual(readLaunchOptions(['app', '--scodex-background', '--user-data-dir=' + profile, '--scodex-home', home]), { background: true, profile, codexHome: home });
+  assert.deepEqual(readLaunchOptions(['app', '--scodex-background', '--user-data-dir=' + profile, '--scodex-home', home]), { background: true, profile, codexHome: home, appServerPreview: false });
   assert.throws(() => readLaunchOptions(['--user-data-dir=relative']), /绝对路径/);
   assert.throws(() => readLaunchOptions(['--scodex-home=' + home + '\n']), /绝对路径/);
   const action = backgroundAction(executable, profile, home);
@@ -47,6 +47,19 @@ test('launch arguments preserve absolute paths and the action invokes the EXE di
   assert.equal(action.workingDirectory, path.dirname(executable));
   assert.equal(taskNameForProfile(profile), taskNameForProfile(profile.toUpperCase()));
   assert.notEqual(taskNameForProfile(profile), taskNameForProfile(home));
+});
+
+test('preview background registration carries an explicit engine selector without inheriting the environment', async t => {
+  const { options, calls } = await fixture(t);
+  const service = createScheduledBackground({ ...options, appServerPreview: true });
+  await service.load();
+  const task = { enabled: true, nextRunAt: '2026-10-31T00:01:00.000Z' };
+  const enabled = await service.configure(true, { tasks: [task] });
+  assert.equal(enabled.registered, true);
+  const args = [...calls.find(call => call.mode === 'register').action.arguments.matchAll(/"([^"]+)"/g)].map(match => match[1]);
+  assert.equal(args.filter(arg => arg === '--scodex-app-server-preview').length, 1);
+  assert.deepEqual(readLaunchOptions(args), { background: true, profile: options.profile, codexHome: options.codexHome, appServerPreview: true });
+  assert.doesNotMatch(backgroundAction(options.executable, options.profile, options.codexHome).arguments, /app-server-preview/);
 });
 
 test('Windows scheduler responses preserve structured task state and Unicode', async () => {

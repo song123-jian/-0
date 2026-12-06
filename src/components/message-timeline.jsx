@@ -1,8 +1,8 @@
-import React, { useCallback, useLayoutEffect, useRef, useState } from 'react';
+import React, { useCallback, useImperativeHandle, useLayoutEffect, useRef, useState } from 'react';
 import { ArrowDown } from 'lucide-react';
 import './message-timeline.css';
 
-export function MessageTimeline({ conversationId, messages, children }) {
+export function MessageTimeline({ conversationId, messages, children, ref }) {
   const scroll = useRef(null), content = useRef(null), following = useRef(true);
   const [atBottom, setAtBottom] = useState(true), [activeId, setActiveId] = useState('');
   const [preview, setPreview] = useState(null);
@@ -37,14 +37,35 @@ export function MessageTimeline({ conversationId, messages, children }) {
     if (scroll.current) observer.observe(scroll.current);
     return () => observer.disconnect();
   }, [latest, measure]);
-  const locate = id => {
+  const locate = useCallback(id => {
     const element = scroll.current;
+    if (!element) return false;
     const target = [...element.querySelectorAll('[data-message-id]')].find(item => item.dataset.messageId === id);
-    if (!target) return;
+    if (!target) return false;
     following.current = false;
     element.scrollTop += target.getBoundingClientRect().top - element.getBoundingClientRect().top - 20;
     measure(); setActiveId(id);
-  };
+    return true;
+  }, [measure]);
+  useImperativeHandle(ref, () => ({
+    locateMessage(id) {
+      if (locate(id)) scroll.current?.focus({ preventScroll: true });
+    },
+    revealFollowUp(id) {
+      const element = scroll.current;
+      if (!element) return;
+      const target = element.querySelector(`[data-message-id="${CSS.escape(id)}"], [data-queue-id="${CSS.escape(id)}"]`);
+      if (!target) return;
+      const viewport = element.getBoundingClientRect();
+      const row = target.getBoundingClientRect();
+      if (row.top < viewport.top + 8 || row.height >= viewport.height - 16) {
+        element.scrollTop += row.top - viewport.top - 8;
+      } else if (row.bottom > viewport.bottom - 8) {
+        element.scrollTop += row.bottom - viewport.bottom + 8;
+      }
+      measure();
+    },
+  }), [locate, measure]);
   const showPreview = (event, id) => {
     const button = event.currentTarget, rail = button.closest('nav').getBoundingClientRect();
     const bounds = scroll.current.parentElement.getBoundingClientRect();

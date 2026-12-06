@@ -28,7 +28,7 @@ test('full access with never saves a real workbook and reads the saved cells', a
 test('XLSX creates, reads, modifies values/formula/style, preserves other sheets and emits saved hash', async (t) => {
   const f = await fixture(t);
   let r = await f.edit('book.xlsx', 'new', [{ type: 'add_sheet', name: '保留' }, ...cells([{ address: 'A1', value: '中文标题', style: { bold: true, fill_color: 'ABCDEF', font_size: 16 } }, { address: 'B2', value: 12 }, { address: 'C2', formula: 'B2*2', style: { num_format: '0.00' } }]), ...cells([{ address: 'A1', value: '另一个表' }], '保留')]);
-  assert.equal(r.formula_calculated, false); const before = await f.read('book.xlsx', { range: 'A1:C3' });
+  assert.equal(r.formula_calculated, true); const before = await f.read('book.xlsx', { range: 'A1:C3' });
   assert.equal(before.hash, r.hash); assert.equal(before.cells.find((c) => c.address === 'C2').formula, 'B2*2');
   r = await f.edit('book.xlsx', before.hash, cells([{ address: 'B2', value: 15 }]));
   const wb = new ExcelJS.Workbook(); await wb.xlsx.readFile(path.join(f.root, 'book.xlsx'));
@@ -63,14 +63,14 @@ test('unobserved, stale, dirty, and approval-time external edits never overwrite
   await assert.rejects(f.edit('b.csv', r.hash, cells([{ address: 'A1', value: '覆盖' }])), /未保存/);
   assert.equal(await fs.readFile(path.join(f.root, 'b.csv'), 'utf8'), '外部修改');
 });
-test('read-only, never, denied, cancellation and changed policy cannot save', async (t) => {
-  for (const options of [{ readOnly: true }, { policy: () => 'never' }, { approve: async () => { throw Error('用户拒绝'); } }]) {
+test('read-only, denied authorization, cancellation and revoked guards cannot save', async (t) => {
+  for (const options of [{ readOnly: true }, { authorize: async () => { throw Error('未授权'); } }, { approve: async () => { throw Error('用户拒绝'); } }]) {
     const f = await fixture(t, options); await assert.rejects(f.edit('no.csv', 'new', cells([{ address: 'A1', value: '不写' }]))); await assert.rejects(fs.access(path.join(f.root, 'no.csv')));
   }
   let policy = 'on-request'; const control = new AbortController();
   const f = await fixture(t, { policy: () => policy, approve: async () => control.abort() });
   await assert.rejects(f.edit('no.csv', 'new', cells([{ address: 'A1', value: '不写' }]), { signal: control.signal }), /停止/);
-  const g = await fixture(t, { policy: () => policy, approve: async () => { policy = 'never'; } });
+  const g = await fixture(t, { policy: () => policy, guard: async () => { if (policy === 'never') throw Error('当前权限不允许表格修改'); }, approve: async () => { policy = 'never'; } });
   await assert.rejects(g.edit('no.csv', 'new', cells([{ address: 'A1', value: '不写' }])), /当前权限不允许表格修改/);
   await assert.rejects(fs.access(path.join(g.root, 'no.csv')));
 });
@@ -87,8 +87,8 @@ test('paths, junctions, parameters and bounded ranges are checked at runtime', a
 test('complex workbooks remain readable but images and formula renames are protected', async (t) => {
   const f = await fixture(t); const wb = new ExcelJS.Workbook(), sheet = wb.addWorksheet('Sheet1');
   sheet.getCell('A1').value = '保留图片'; const id = wb.addImage({ buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aIpkAAAAASUVORK5CYII=', 'base64'), extension: 'png' }); sheet.addImage(id, 'B2:C3');
-  await wb.xlsx.writeFile(path.join(f.root, 'image.xlsx')); const r = await f.read('image.xlsx'); assert.equal(r.writable, false);
-  const bytes = await fs.readFile(path.join(f.root, 'image.xlsx')); await assert.rejects(f.edit('image.xlsx', r.hash, cells([{ address: 'A1', value: '不能覆盖' }])), /未覆盖/);
+  await wb.xlsx.writeFile(path.join(f.root, 'image.xlsx')); const r = await f.read('image.xlsx'); assert.equal(r.writable, true); assert.equal(r.patch_only, true);
+  const bytes = await fs.readFile(path.join(f.root, 'image.xlsx')); await assert.rejects(f.edit('image.xlsx', r.hash, cells([{ address: 'A1', style: { bold: true } }])), /复杂模板/);
   assert.deepEqual(await fs.readFile(path.join(f.root, 'image.xlsx')), bytes);
   await f.edit('formula.xlsx', 'new', cells([{ address: 'A1', formula: '1+1' }])); const simple = await f.read('formula.xlsx');
   await assert.rejects(f.edit('formula.xlsx', simple.hash, [{ type: 'rename_sheet', sheet: 'Sheet1', name: '新名' }]), /公式/);

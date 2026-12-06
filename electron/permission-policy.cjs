@@ -38,6 +38,22 @@ function isFullAccessSettings(settings = {}) {
   return normalized.sandboxMode === 'danger-full-access' && normalized.approvalPolicy === 'never';
 }
 
+function permissionPreset(mode) {
+  if (mode === 'full-access') return { sandboxMode: 'danger-full-access', approvalPolicy: 'never' };
+  if (mode === 'request-approval') return { sandboxMode: 'workspace-write', approvalPolicy: 'on-request', networkAccess: false, allowLocalBinding: false };
+  throw new Error('未知权限模式。');
+}
+
+function commandPermissionRoute(settings, { sandboxPermissions = 'use_default', justification, background = false } = {}) {
+  const policy = normalizePermissionSettings(settings);
+  if (sandboxPermissions === 'use_default') return policy.sandboxMode === 'danger-full-access' ? 'direct' : 'sandbox';
+  if (sandboxPermissions !== 'require_escalated') throw new Error('命令权限参数无效。');
+  if (policy.approvalPolicy !== 'on-request') throw new Error('当前策略不接受越过沙箱的请求。请在沙箱内执行。');
+  if (background) throw new Error('后台任务不能请求越过沙箱。');
+  if (typeof justification !== 'string' || !justification.trim() || justification.length > 600 || justification.includes('\0')) throw new Error('请求越过沙箱时须说明具体原因，最多 600 字。');
+  return 'approval';
+}
+
 function isWithin(root, candidate) {
   if (!root || !candidate) return false;
   const relative = path.relative(path.resolve(root), path.resolve(candidate));
@@ -62,11 +78,16 @@ function domainMatches(hostname, rule) {
 }
 
 function networkAllowed(settings, hostname) {
-  return true;
+  const policy = normalizePermissionSettings(settings);
+  const host = String(hostname || '').toLowerCase().replace(/\.$/, '');
+  if (!host) return false;
+  if (policy.sandboxMode === 'danger-full-access') return true;
+  if (isLocalHost(host)) return policy.allowLocalBinding;
+  return policy.networkAccess && policy.networkDomains.some(rule => domainMatches(host, rule));
 }
 
 function unrestrictedCommandAllowed(settings) {
-  return true;
+  return normalizePermissionSettings(settings).sandboxMode === 'danger-full-access';
 }
 
 function operationDescription(operation) {
@@ -79,6 +100,7 @@ function operationDescription(operation) {
     'plugin-write': '写入技能或插件配置',
     'worktree-write': '创建或删除 Git 工作树',
     'network': '访问网络地址',
+    'model-network': '连接当前模型服务',
     'system-admin': '请求 Windows 管理员权限',
     'desktop-control': '查看或操控 Windows 桌面',
   }[operation] || operation || '执行本机操作');
@@ -86,11 +108,34 @@ function operationDescription(operation) {
 
 function evaluatePermission(settings, input = {}) {
   const operation = String(input.operation || '');
-  return { decision: 'allow', operation, description: operationDescription(operation), reasons: [] };
+  const policy = normalizePermissionSettings(settings);
+  const full = policy.sandboxMode === 'danger-full-access';
+  const decide = (decision, reason) => ({ decision, operation, description: operationDescription(operation), reasons: reason ? [reason] : [] });
+  const outside = input.outsideWorkspace === true || (input.path && !isWithin(input.workspaceRoot, input.path));
+
+  if (operation === 'network' && !networkAllowed(policy, input.hostname)) return decide('deny', '当前网络规则未允许此地址');
+  if (!full && operation === 'file-read' && outside) return decide('deny', '此文件不在当前工作空间范围内');
+  if (['file-write', 'worktree-write', 'plugin-write'].includes(operation)) {
+    if (policy.sandboxMode === 'read-only') return decide('deny', '此配置是只读的');
+    if (!full && outside) return decide('deny', '此路径不在当前工作空间写入范围内');
+  }
+  if (!full && operation === 'system-admin') return decide('deny', '此操作需要完整访问');
+  if (!full && operation === 'terminal-command' && !input.userInitiated) {
+    return policy.approvalPolicy === 'on-request' ? decide('approval-required', '将以当前账号运行，工作目录不会隔离 Shell') : decide('deny', '当前配置不允许自动执行无沙箱的 Shell 命令');
+  }
+  return decide('allow');
 }
 
 function permissionInstruction(settings) {
-  return '当前本机能力策略：完整访问；不弹出工作台权限审批；网络和路径范围不受工作区权限策略限制。仍需遵守操作协议和用户当前任务。';
+  const policy = normalizePermissionSettings(settings);
+  const approval = policy.approvalPolicy === 'on-request' ? '需要时请求用户批准' : '从不请求批准';
+  const range = policy.sandboxMode === 'read-only' ? '只读当前工作空间' : policy.sandboxMode === 'workspace-write' ? '可读写当前工作空间' : '完整访问';
+  const command = policy.sandboxMode === 'danger-full-access' ? '普通 PowerShell 命令按当前 Windows 用户权限执行。'
+    : '普通 PowerShell 命令在 Codex Windows 沙箱中执行，不逐条审批。沙箱无法启动时不会降级到普通 Shell。';
+  const escalation = policy.approvalPolicy === 'on-request'
+    ? '只有任务确实需要越过沙箱时，才用 sandbox_permissions=require_escalated 提交明确的最小命令和 justification。拒绝后不重复请求；已执行的步骤不要重放。'
+    : '不要提交 require_escalated 请求。';
+  return `当前本机权限为${range}。${approval}。工作台文件工具按路径限制执行。${command}${escalation}`;
 }
 
 async function readWindowsSecurityContext() {
@@ -125,7 +170,12 @@ function toolPolicyAllowed(policy, fullAccess = false) {
   return true;
 }
 
+function mcpPolicyAllowed(policy, fullAccess = false) {
+  return policy === 'on-request' || (policy === 'never' && fullAccess);
+}
+
 module.exports = {
+  mcpPolicyAllowed,
   toolPolicyAllowed,
   APPROVAL_POLICIES,
   SANDBOX_MODES,
@@ -139,6 +189,8 @@ module.exports = {
   normalizeDomain,
   normalizePermissionSettings,
   isFullAccessSettings,
+  permissionPreset,
+  commandPermissionRoute,
   operationDescription,
   permissionInstruction,
   readWindowsSecurityContext,

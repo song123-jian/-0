@@ -17,12 +17,32 @@ test('workspace settings inherit, override, survive restart and restore shared d
     assert.equal(state.agentSettings.webSearch, 'cached'); assert.equal(state.agentSettings.outputDetail, 'high');
     assert.deepEqual(JSON.parse(await fs.readFile(state.agentSettingsScopes.workspace.path, 'utf8')), { outputDetail: 'high' });
     await Promise.all([store.update({ approvalPolicy: 'on-request' }), store.update({ webSearch: 'live' })]);
-    const nested = path.join(workspace, 'nested'); await fs.mkdir(nested);
-    const reloaded = createAgentSettingsStore(root); state = await reloaded.load(nested);
-    assert.equal(state.agentSettings.approvalPolicy, 'on-request'); assert.equal(state.agentSettings.webSearch, 'live');
+    const nested = path.join(workspace, 'nested');
+    const sibling = path.join(workspace, 'sibling');
+    await Promise.all([fs.mkdir(nested), fs.mkdir(sibling)]);
+    const parentFile = path.join(workspace, '.scodex', 'codex-settings.json');
+    const childFile = path.join(nested, '.scodex', 'codex-settings.json');
+    const parentBefore = await fs.readFile(parentFile, 'utf8');
+    const reloaded = createAgentSettingsStore(root);
+    state = await reloaded.load(nested);
+    assert.equal(state.agentSettings.approvalPolicy, 'on-request');
+    assert.equal(state.agentSettings.webSearch, 'live');
     assert.equal(state.agentSettings.outputDetail, 'high');
-    state = await reloaded.update(null, 'workspace');
-    assert.equal(state.agentSettingsScopes.workspace.inherited, true); assert.equal(state.agentSettings.outputDetail, 'default');
+    assert.equal(state.agentSettingsScopes.workspace.path, childFile);
+    assert.deepEqual(state.agentSettingsScopes.workspace.inheritedFrom, [parentFile]);
+    const saving = reloaded.update({ outputDetail: 'low' }, 'workspace');
+    const switching = reloaded.load(sibling);
+    assert.equal((await saving).agentSettings.outputDetail, 'low');
+    assert.equal((await switching).agentSettings.outputDetail, 'high');
+    assert.equal(await fs.readFile(parentFile, 'utf8'), parentBefore);
+    assert.deepEqual(JSON.parse(await fs.readFile(childFile, 'utf8')), { outputDetail: 'low' });
+    const restarted = createAgentSettingsStore(root);
+    assert.equal((await restarted.load(nested)).agentSettings.outputDetail, 'low');
+    state = await restarted.update(null, 'workspace');
+    assert.equal(state.agentSettingsScopes.workspace.inherited, true);
+    assert.equal(state.agentSettings.outputDetail, 'high');
+    assert.equal(await fs.readFile(parentFile, 'utf8'), parentBefore);
+    assert.deepEqual(JSON.parse(await fs.readFile(childFile, 'utf8')), {});
   } finally { await fs.rm(root, { recursive: true, force: true }); }
 });
 

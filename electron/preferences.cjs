@@ -1,41 +1,74 @@
 const { validMode } = require('./conversations.cjs');
 const path = require('node:path');
 const { normalizeFileOpenMode } = require('./file-open.cjs');
+const { DEFAULT_SHORTCUTS, normalizeShortcuts } = require('./shortcut-commands.mjs');
+const { DEFAULT_MINI_SHORTCUT, normalizeMiniShortcut } = require('./mini-shortcut.mjs');
 
 const HEX_COLOR = /^#[0-9a-f]{6}$/i;
+const { defaults: APPEARANCE_DEFAULTS, codeSizes, fontVariants, uiFontSizeRange } = require('./appearance-defaults.json');
+const codeThemes = require('./code-themes.json');
+const { knownPreset, NEUTRAL_ACCENT, windowBackdropChoices } = require('./appearance-theme.mjs');
+const { normalizeFontChoice } = require('./font-choice.mjs');
 const FONT_FAMILIES = require('./font-families.json').map(([value]) => value);
-const DESKTOP_APP_IDS = ['chrome', 'edge', 'excel'];
-const DEFAULT_SHORTCUTS = Object.freeze({
-  commandPalette: 'Ctrl+Shift+P', newChat: 'Ctrl+K', files: 'Ctrl+P', terminal: 'Ctrl+J', settings: 'Ctrl+,',
-  historyBack: 'Alt+ArrowLeft', historyForward: 'Alt+ArrowRight', save: 'Ctrl+S', browser: 'Ctrl+Shift+B',
-  rename: 'Ctrl+Alt+R', pin: 'Ctrl+Alt+P', unread: 'Ctrl+Shift+U', archive: 'Ctrl+Shift+A',
-});
-const SHORTCUT_MODIFIERS = new Set(['Ctrl', 'Alt', 'Shift']);
-const SHORTCUT_ALIASES = { CTRL: 'Ctrl', CONTROL: 'Ctrl', COMMAND: 'Ctrl', CMD: 'Ctrl', META: 'Ctrl', ALT: 'Alt', OPTION: 'Alt', SHIFT: 'Shift', ESC: 'Escape', LEFT: 'ArrowLeft', RIGHT: 'ArrowRight', UP: 'ArrowUp', DOWN: 'ArrowDown' };
+const appearancePreset = value => value === 'scodex' || knownPreset(value) ? value : null;
+const windowBackdrop = value => windowBackdropChoices.includes(value) ? value : null;
+const codeTheme = value => typeof value === 'string' && (value === 'default' || Object.hasOwn(codeThemes, value)) ? value : null;
+const fontVariant = value => typeof value === 'string' && Object.hasOwn(fontVariants, value) ? value : null;
+const color = value => typeof value === 'string' && HEX_COLOR.test(value) ? value.toUpperCase() : null;
+const accent = value => value === NEUTRAL_ACCENT ? value : color(value);
+const contrast = value => Number.isInteger(value) && value >= 0 && value <= 100 ? value : null;
 
-function normalizeShortcut(value, fallback = '') {
-  const parts = String(value || '').trim().replace(/[＋]/g, '+').replace(/[\s]+/g, '+').split('+').map(item => item.trim()).filter(Boolean);
-  if (!parts.length) return fallback;
-  const normalized = [];
-  for (const item of parts) {
-    const alias = SHORTCUT_ALIASES[item.toUpperCase()];
-    const key = alias || (/^[A-Za-z0-9]$/.test(item) ? item.toUpperCase() : item);
-    const validKey = /^F(?:[1-9]|1[0-2])$/i.test(key) || /^[A-Za-z0-9]$/.test(key)
-      || /^(Arrow(?:Left|Right|Up|Down)|Enter|Escape|Tab|Backspace|Delete|Home|End|PageUp|PageDown|Insert|Space|,|\.|\/|;|'|\[|\]|`|-|=)$/.test(key);
-    if (!SHORTCUT_MODIFIERS.has(key) && !validKey) return fallback;
-    if (!SHORTCUT_MODIFIERS.has(key) && normalized.some(entry => !SHORTCUT_MODIFIERS.has(entry))) return fallback;
-    normalized.push(key);
-  }
-  const main = normalized.at(-1);
-  const modifiers = [...new Set(normalized.slice(0, -1))];
-  if (!main || SHORTCUT_MODIFIERS.has(main) || modifiers.length !== normalized.length - 1) return fallback;
-  return [...['Ctrl', 'Alt', 'Shift'].filter(item => modifiers.includes(item)), main].join('+');
+function normalizePresetColors(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const colors = {
+    accentColor: accent(value.accentColor),
+    backgroundColor: color(value.backgroundColor),
+    foregroundColor: color(value.foregroundColor),
+    contrast: contrast(value.contrast),
+  };
+  return Object.values(colors).some(item => item !== null) ? colors : null;
 }
 
-function normalizeShortcuts(value) {
-  const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
-  return Object.fromEntries(Object.entries(DEFAULT_SHORTCUTS).map(([id, fallback]) => [id, normalizeShortcut(source[id], fallback)]));
+function normalizePresetFonts(value) {
+  if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
+  const fonts = {
+    fontFamily: normalizeFontChoice('fontFamily', value.fontFamily),
+    contentFontFamily: normalizeFontChoice('contentFontFamily', value.contentFontFamily),
+    codeFontFamily: normalizeFontChoice('codeFontFamily', value.codeFontFamily),
+  };
+  return Object.values(fonts).some(item => item !== null) ? fonts : null;
 }
+
+function mergePresetOverride(current, update, key) {
+  if (!Object.hasOwn(update ?? {}, key)) return current?.[key];
+  const patch = update[key];
+  return patch && typeof patch === 'object' && !Array.isArray(patch) ? { ...current?.[key], ...patch } : null;
+}
+
+function normalizeThemePalettes(value) {
+  return Object.fromEntries(['light', 'dark'].map(mode => {
+    const input = value?.[mode] || {};
+    return [mode, {
+      appearancePreset: appearancePreset(input.appearancePreset),
+      appearancePresetColors: normalizePresetColors(input.appearancePresetColors),
+      appearancePresetFonts: normalizePresetFonts(input.appearancePresetFonts),
+      windowBackdrop: windowBackdrop(input.windowBackdrop),
+      accentColor: accent(input.accentColor),
+      backgroundColor: color(input.backgroundColor),
+      foregroundColor: color(input.foregroundColor),
+      contrast: contrast(input.contrast),
+      translucentSidebar: typeof input.translucentSidebar === 'boolean' ? input.translucentSidebar : null,
+      fontFamily: normalizeFontChoice('fontFamily', input.fontFamily),
+      fontVariant: fontVariant(input.fontVariant),
+      contentFontFamily: normalizeFontChoice('contentFontFamily', input.contentFontFamily),
+      contentFontVariant: fontVariant(input.contentFontVariant),
+      codeTheme: codeTheme(input.codeTheme),
+      codeFontFamily: normalizeFontChoice('codeFontFamily', input.codeFontFamily),
+      codeFontVariant: fontVariant(input.codeFontVariant),
+    }];
+  }));
+}
+const DESKTOP_APP_IDS = ['chrome', 'edge', 'excel', 'word'];
 
 function boundedStrings(value, maxItems, maxLength) {
   if (!Array.isArray(value)) return [];
@@ -60,6 +93,8 @@ function normalizeSiteRules(value) {
     if (seen.has(host)) continue;
     seen.add(host);
     rules.push({ host, browse: item.browse === 'block' ? 'block' : 'allow', download: item.download === 'block' ? 'block' : 'allow',
+      cdp: item.cdp === 'block' ? 'block' : 'allow', upload: item.upload === 'block' ? 'block' : 'allow',
+      websiteTools: ['allow', 'block'].includes(item.websiteTools) ? item.websiteTools : 'inherit',
       camera: Boolean(item.camera), microphone: Boolean(item.microphone) });
   }
   return rules;
@@ -67,46 +102,97 @@ function normalizeSiteRules(value) {
 
 function normalizePreferences(value = {}) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) value = {};
+  const notifyOnComplete = value.notifyOnComplete === undefined ? true : Boolean(value.notifyOnComplete);
   return {
     defaultMode: validMode(value.defaultMode),
     railCollapsed: Boolean(value.railCollapsed),
-    browserPanelOpen: value.browserPanelOpen === undefined ? true : Boolean(value.browserPanelOpen),
+    showNavigationPanel: value.showNavigationPanel !== false,
+    chatSummaryPinned: value.chatSummaryPinned === true,
+    browserPanelOpen: value.browserPanelOpen === undefined ? false : Boolean(value.browserPanelOpen),
     browserPanelExpanded: Boolean(value.browserPanelExpanded),
-    fontSize: [16, 18, 20].includes(value.fontSize) ? value.fontSize : 16,
+    referenceLayoutVersion: 1,
+    fontSize: Number.isInteger(value.fontSize) && value.fontSize >= uiFontSizeRange.min && value.fontSize <= uiFontSizeRange.max
+      && (value.referenceLayoutVersion === 1 || [18, 20].includes(value.fontSize))
+      ? value.fontSize : APPEARANCE_DEFAULTS.fontSize,
+    chatInputFontSize: Number.isInteger(value.chatInputFontSize) && value.chatInputFontSize >= 12 && value.chatInputFontSize <= 20 ? value.chatInputFontSize : 13,
+    chatOutputFontSize: Number.isInteger(value.chatOutputFontSize) && value.chatOutputFontSize >= 12 && value.chatOutputFontSize <= 20 ? value.chatOutputFontSize : 14,
     contextAccess: value.contextAccess === 'chat-only' ? 'chat-only' : 'manual',
     themeMode: ['system', 'light', 'dark'].includes(value.themeMode) ? value.themeMode : 'system',
     themeStyle: value.themeStyle === 'high-contrast' ? 'high-contrast' : 'standard',
-    accentColor: HEX_COLOR.test(value.accentColor || '') ? value.accentColor.toUpperCase() : '#176C5B',
-    backgroundColor: HEX_COLOR.test(value.backgroundColor || '') ? value.backgroundColor.toUpperCase() : null,
-    foregroundColor: HEX_COLOR.test(value.foregroundColor || '') ? value.foregroundColor.toUpperCase() : null,
-    fontFamily: FONT_FAMILIES.includes(value.fontFamily) ? value.fontFamily : 'Microsoft YaHei',
+    appearancePreset: appearancePreset(value.appearancePreset) ?? APPEARANCE_DEFAULTS.appearancePreset,
+    appearancePresetColors: normalizePresetColors(value.appearancePresetColors),
+    appearancePresetFonts: normalizePresetFonts(value.appearancePresetFonts),
+    windowBackdrop: windowBackdrop(value.windowBackdrop) ?? APPEARANCE_DEFAULTS.windowBackdrop,
+    appearanceAdvancedOpen: value.appearanceAdvancedOpen !== false,
+    reduceMotion: value.reduceMotion === 'on' || value.reduceMotion === 'off' ? value.reduceMotion : 'system',
+    accentColor: accent(value.accentColor) || APPEARANCE_DEFAULTS.accentColor,
+    backgroundColor: color(value.backgroundColor),
+    foregroundColor: color(value.foregroundColor),
+    separateThemePalettes: value.separateThemePalettes === true,
+    themePalettes: normalizeThemePalettes(value.themePalettes),
+    fontFamily: normalizeFontChoice('fontFamily', value.fontFamily) ?? APPEARANCE_DEFAULTS.fontFamily,
+    fontVariant: fontVariant(value.fontVariant) ?? APPEARANCE_DEFAULTS.fontVariant,
+    contentFontFamily: normalizeFontChoice('contentFontFamily', value.contentFontFamily) ?? APPEARANCE_DEFAULTS.contentFontFamily,
+    contentFontVariant: fontVariant(value.contentFontVariant) ?? APPEARANCE_DEFAULTS.contentFontVariant,
+    codeTheme: codeTheme(value.codeTheme) ?? APPEARANCE_DEFAULTS.codeTheme,
+    codeFontFamily: normalizeFontChoice('codeFontFamily', value.codeFontFamily) ?? APPEARANCE_DEFAULTS.codeFontFamily,
+    codeFontVariant: fontVariant(value.codeFontVariant) ?? APPEARANCE_DEFAULTS.codeFontVariant,
+    codeFontSize: codeSizes.includes(value.codeFontSize) ? value.codeFontSize : null,
+    translucentSidebar: value.translucentSidebar === true,
+    contrast: contrast(value.contrast) ?? APPEARANCE_DEFAULTS.contrast,
+    diffIndicators: value.diffIndicators === true,
+    diffColors: value.diffColors !== false,
+    diffSigns: value.diffSigns !== false,
+    pointerCursor: value.pointerCursor !== false,
     defaultFileOpen: normalizeFileOpenMode(value.defaultFileOpen),
     terminalShell: value.terminalShell === 'cmd' ? 'cmd' : 'powershell',
-    closeConfirmation: value.closeConfirmation === 'always' ? 'always' : 'busy',
+    terminalPlacement: value.terminalPlacement === 'bottom' ? 'bottom' : 'right',
+    showBottomPanelControl: value.showBottomPanelControl !== false,
+    closeConfirmation: ['always', 'keyboardOnly'].includes(value.closeConfirmation) ? value.closeConfirmation : 'busy',
     trayEnabled: value.trayEnabled === undefined ? true : Boolean(value.trayEnabled),
     closeToTray: value.closeToTray === undefined ? true : Boolean(value.closeToTray),
     minimizeToTray: Boolean(value.minimizeToTray),
     browserPanelWidth: Number.isFinite(value.browserPanelWidth) ? Math.min(660, Math.max(320, Math.round(value.browserPanelWidth))) : 400,
-    sendShortcut: value.sendShortcut === 'enter' ? 'enter' : 'ctrl-enter',
+    plainTextEditor: value.plainTextEditor !== false,
+    sendShortcut: value.sendShortcut === 'ctrl-enter' ? 'ctrl-enter' : 'enter',
+    followUpMode: value.followUpMode === 'queue' ? 'queue' : 'steer',
+    showContextWindowUsage: value.showContextWindowUsage !== false,
     shortcuts: normalizeShortcuts(value.shortcuts),
+    miniShortcut: normalizeMiniShortcut(value.miniShortcut === undefined ? DEFAULT_MINI_SHORTCUT : value.miniShortcut) ?? '',
+    numberShortcutMode: value.numberShortcutMode === 'chats' ? 'chats' : 'tabs',
     showEditorStatusBar: value.showEditorStatusBar === undefined ? true : Boolean(value.showEditorStatusBar),
+    editorAutoSuggest: value.editorAutoSuggest === true,
     defaultFullView: Boolean(value.defaultFullView),
+    defaultFullViewForNewChatTabs: value.defaultFullViewForNewChatTabs === true,
+    homeSuggestions: Boolean(value.homeSuggestions),
+    defaultIndependentChat: Boolean(value.defaultIndependentChat),
     skillsEnabled: value.skillsEnabled === undefined ? true : Boolean(value.skillsEnabled),
+    pluginsEnabled: value.pluginsEnabled !== false,
     disabledSkillIds: boundedStrings(value.disabledSkillIds, 1000, 512),
     skillDirectories: absoluteDirectories(value.skillDirectories),
     codexReferenceDirectory: typeof value.codexReferenceDirectory === 'string' && value.codexReferenceDirectory.length <= 1024 && path.isAbsolute(value.codexReferenceDirectory) ? value.codexReferenceDirectory : null,
-    computerControlEnabled: Boolean(value.computerControlEnabled),
+    computerControlEnabled: value.computerControlEnabled === true,
+    computerFollowTheme: value.computerFollowTheme !== false,
     computerAccentColor: HEX_COLOR.test(value.computerAccentColor || '') ? value.computerAccentColor.toUpperCase() : '#339CFF',
     computerLocale: value.computerLocale === 'en-US' ? 'en-US' : 'zh-CN',
-    computerAllowedApps: [...new Set(boundedStrings(value.computerAllowedApps, DESKTOP_APP_IDS.length, 20).filter((id) => DESKTOP_APP_IDS.includes(id)))],
+    computerControlAppIds: [...new Set(boundedStrings(value.computerControlAppIds, DESKTOP_APP_IDS.length, 20).filter((id) => DESKTOP_APP_IDS.includes(id)))],
+    computerControlAllowedExecutables: [...new Map(boundedStrings(value.computerControlAllowedExecutables, 64, 4096)
+      .filter(executable => /^[a-z]:[\\/]/i.test(executable) && /\.exe$/i.test(executable) && !/[\x00-\x1f]/.test(executable))
+      .map(executable => [path.win32.normalize(executable).toLowerCase(), path.win32.normalize(executable)])).values()].slice(0, 32),
     browserAiEnabled: Boolean(value.browserAiEnabled),
     browserCdpEnabled: Boolean(value.browserCdpEnabled),
+    browserPreferWebsiteTools: value.browserPreferWebsiteTools === true,
+    browserExternalEndpoint: (() => { try { return require('./external-browser-tools.cjs').normalizeEndpoint(value.browserExternalEndpoint); } catch { return ''; } })(),
     browserApprovalMode: ['never_ask', 'always_ask'].includes(value.browserApprovalMode) ? value.browserApprovalMode : 'inherit',
     browserDownloadApprovalMode: value.browserDownloadApprovalMode === 'never_ask' ? 'never_ask' : 'ask',
     browserShowFullUrl: value.browserShowFullUrl === undefined ? true : Boolean(value.browserShowFullUrl),
     browserLinkOpenTarget: value.browserLinkOpenTarget === 'system' ? 'system' : 'builtin',
     browserLocalUrlTarget: value.browserLocalUrlTarget === 'system' ? 'system' : 'builtin',
     browserAskBeforeDownload: value.browserAskBeforeDownload === undefined ? true : Boolean(value.browserAskBeforeDownload),
+    browserHistoryAccess: ['ask', 'allow', 'block'].includes(value.browserHistoryAccess) ? value.browserHistoryAccess : 'ask',
+    browserScreenshotAction: value.browserScreenshotAction === 'attach' ? 'attach' : 'annotate',
+    browserScreenshotRegion: value.browserScreenshotRegion === 'selection' ? 'selection' : 'full',
+    browserScreenshotAccess: ['ask', 'allow', 'block'].includes(value.browserScreenshotAccess) ? value.browserScreenshotAccess : 'ask',
     browserDownloadDirectory: typeof value.browserDownloadDirectory === 'string' && path.isAbsolute(value.browserDownloadDirectory.trim())
       ? value.browserDownloadDirectory.trim().slice(0, 1024) : null,
     browserSiteRules: normalizeSiteRules(value.browserSiteRules),
@@ -117,13 +203,21 @@ function normalizePreferences(value = {}) {
     gitReviewResultMode: value.gitReviewResultMode === 'separate' ? 'separate' : 'inline',
     gitCommitInstructions: typeof value.gitCommitInstructions === 'string' ? value.gitCommitInstructions.slice(0, 8000) : '',
     gitPullRequestInstructions: typeof value.gitPullRequestInstructions === 'string' ? value.gitPullRequestInstructions.slice(0, 8000) : '',
-    notifyOnComplete: value.notifyOnComplete === undefined ? true : Boolean(value.notifyOnComplete),
+    notifyOnComplete,
+    notifyOnCompleteWhenFocused: notifyOnComplete && value.notifyOnCompleteWhenFocused === true,
     notifyOnIssues: value.notifyOnIssues === undefined ? true : Boolean(value.notifyOnIssues),
+    notifyOnQuestions: value.notifyOnQuestions !== false,
     notifyOnPermissions: value.notifyOnPermissions === undefined ? true : Boolean(value.notifyOnPermissions),
     notificationSound: value.notificationSound === 'silent' ? 'silent' : 'default',
+    confettiEffects: value.confettiEffects === true,
+    useLearningMemory: value.useLearningMemory !== false,
+    learnFromChats: value.learnFromChats === true,
+    learnFromToolChats: value.learnFromToolChats === true,
     conversationDirectory: typeof value.conversationDirectory === 'string' && value.conversationDirectory.trim().length <= 1024 ? value.conversationDirectory.trim() || null : null,
     compressHistory: Boolean(value.compressHistory),
     autoArchiveDays: [30, 90].includes(value.autoArchiveDays) ? value.autoArchiveDays : 0,
+    claudeImportDirectory: typeof value.claudeImportDirectory === 'string' && value.claudeImportDirectory.length <= 1024 && path.isAbsolute(value.claudeImportDirectory) ? path.normalize(value.claudeImportDirectory) : null,
+    claudeAutoSync: Boolean(value.claudeAutoSync),
   };
 }
 
@@ -146,7 +240,8 @@ function validGitBranchPrefix(value) {
 function gitTaskInstruction(preferences, payload = {}) {
   const taskText = [payload.prompt, payload.goal, ...(Array.isArray(payload.messages) ? payload.messages.filter((item) => item?.role === 'user').map((item) => item.content) : [])]
     .filter((item) => typeof item === 'string').join('\n').toLowerCase();
-  if (!/(\bgit\b|\bbranch\b|\bcommit\b|\bpush\b|\bpull request\b|\bmerge request\b|\bpr\b|分支|提交|推送|合并请求)/i.test(taskText)) return '';
+  const codeReview = /\b(?:code review|review (?:(?:the|this|current|recent) )*(?:code|diff|changes))\b|代码(?:审查|评审)|(?:审查|评审)(?:一下|本次|当前|这次)?(?:代码|改动|差异|变更)/i.test(taskText);
+  if (!codeReview && !/(\bgit\b|\bbranch\b|\bcommit\b|\bpush\b|\bpull request\b|\bmerge request\b|\bpr\b|分支|提交|推送|合并请求)/i.test(taskText)) return '';
   const values = [
     `新分支前缀：${preferences.gitBranchPrefix || '（不指定）'}`,
     `Pull Request 合并方式：${preferences.gitMergeMethod === 'squash' ? '压缩合并' : '合并提交'}`,
@@ -159,4 +254,4 @@ function gitTaskInstruction(preferences, payload = {}) {
   return `Git 任务偏好（只作为回答指引；Scodex 不会因此执行 Git 命令或创建远端 Pull Request）：\n${values.join('\n')}`;
 }
 
-module.exports = { normalizePreferences, assertContextAccess, gitTaskInstruction, validGitBranchPrefix, normalizeSiteRules, normalizeShortcuts, DEFAULT_SHORTCUTS, DESKTOP_APP_IDS, FONT_FAMILIES };
+module.exports = { normalizePreferences, mergePresetOverride, assertContextAccess, gitTaskInstruction, validGitBranchPrefix, normalizeSiteRules, normalizeShortcuts, DEFAULT_SHORTCUTS, DESKTOP_APP_IDS, FONT_FAMILIES };

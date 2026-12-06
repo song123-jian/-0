@@ -1,19 +1,68 @@
 const { contextBridge, ipcRenderer } = require('electron');
 
+function subscribeChatEvents(listener, legacy = false) {
+  const outputs = new Map();
+  const handler = (_event, event) => {
+    if (!legacy) { listener(event); return; }
+    const { requestId, runId, sequence, type, item, itemId, ...data } = event;
+    const outputKey = id => `${runId}:${id}`;
+    let payload;
+    // Project the same events, not a second IPC stream. Existing callers of
+    // onChatEvent (including the desktop regression harness) keep their API.
+    if (type === 'turn/started') return;
+    if (type === 'turn/completed') {
+      for (const key of outputs.keys()) if (key.startsWith(runId + ':')) outputs.delete(key);
+      const { outcome, ...rest } = data;
+      payload = { type: outcome, ...rest };
+    } else if (type === 'turn/textRevised') payload = { type: 'replace-content', text: event.text };
+    else if (type === 'item/agentMessage/delta') payload = { type: 'delta', text: event.delta };
+    else if (type === 'item/started' || type === 'item/completed') {
+      if (!item.operation) return;
+      if (type === 'item/completed') outputs.delete(outputKey(item.id));
+      else if (item.type === 'commandExecution' && typeof item.operation.output === 'string') outputs.set(outputKey(item.id), item.operation.output);
+      payload = { type: 'operation', operation: item.operation };
+    } else if (type === 'item/commandExecution/outputDelta') {
+      const key = outputKey(itemId);
+      const output = event.replace ? event.delta : (outputs.get(key) || '') + event.delta;
+      outputs.set(key, output);
+      payload = { type: 'operation', operation: { id: itemId, status: 'running', output,
+        ...(event.truncated !== undefined ? { truncated: event.truncated } : {}) } };
+    } else if (type.startsWith('item/') && type.endsWith('/progress')) {
+      payload = { type: 'operation', operation: { ...event.patch, id: itemId, status: 'running' } };
+    } else { const { runId: _runId, sequence: _sequence, ...original } = event; listener(original); return; }
+    listener({ requestId, ...payload });
+  };
+  ipcRenderer.on('chat:event', handler);
+  return () => { ipcRenderer.removeListener('chat:event', handler); outputs.clear(); };
+}
+
 contextBridge.exposeInMainWorld('scodex', {
   claimCollaboration: id => ipcRenderer.invoke('collaboration:claim', id),
   getCollaborationSettings: id => ipcRenderer.invoke('collaboration:settings', id),
   completeCollaboration: value => ipcRenderer.invoke('collaboration:complete', value),
   onCollaborationRequest: listener => { const handler = (_event, value) => listener(value); ipcRenderer.on('collaboration:request', handler); return () => ipcRenderer.removeListener('collaboration:request', handler); },
   prepareChatAttachments: (files, existing) => ipcRenderer.invoke('chat:prepare-attachments', files, existing),
+  captureWorkbench: () => ipcRenderer.invoke('chat:capture-workbench'),
+  testExternalBrowser: () => ipcRenderer.invoke('browser:external-test'),
   getAppState: () => ipcRenderer.invoke('app:get-state'),
+  checkWorkbenchUpdate: () => ipcRenderer.invoke('help:check-update'),
+  openWorkbenchHelpLink: link => ipcRenderer.invoke('help:open-link', link),
+  getPerformanceTrace: () => ipcRenderer.invoke('help:get-trace'),
+  startPerformanceTrace: () => ipcRenderer.invoke('help:start-trace'),
+  stopPerformanceTrace: () => ipcRenderer.invoke('help:stop-trace'),
+  openPerformanceTraces: () => ipcRenderer.invoke('help:open-traces'),
+  listLocalFonts: () => ipcRenderer.invoke('settings:local-fonts'),
+  previewClaudeImport: () => ipcRenderer.invoke('chat:import-claude-preview'),
+  applyClaudeImport: (token, library) => ipcRenderer.invoke('chat:import-claude-apply', token, library),
+  syncClaudeImport: (library) => ipcRenderer.invoke('chat:import-claude-sync', library),
   registerVisualization: input => ipcRenderer.invoke('visualization:register', input),
   releaseVisualization: url => ipcRenderer.invoke('visualization:release', url),
   mutateProject: (action, id, value, library) => ipcRenderer.invoke('projects:mutate', action, id, value, library),
   openProjectPath: id => ipcRenderer.invoke('projects:open-path', id),
   exportConversation: input => ipcRenderer.invoke('chat:export', input),
   chooseExportDirectory: () => ipcRenderer.invoke('chat:choose-export-directory'),
-  openWorkspaceWindow: (kind, id) => ipcRenderer.invoke('workspace-window:open', kind, id),
+  openWorkspaceWindow: (kind, id, variant) => ipcRenderer.invoke('workspace-window:open', kind, id, variant),
+  miniShortcut: (value) => ipcRenderer.invoke('app:mini-shortcut', value),
   getWorkspaceWindowSubscriptions: () => ipcRenderer.invoke('workspace-window:subscriptions-get'),
   publishWorkspaceWindows: values => ipcRenderer.invoke('workspace-window:publish', values),
   completeWorkspaceWindowAction: result => ipcRenderer.invoke('workspace-window:action-complete', result),
@@ -22,6 +71,13 @@ contextBridge.exposeInMainWorld('scodex', {
   getDesktopState: () => ipcRenderer.invoke('app:desktop-state'),
   hideToTray: () => ipcRenderer.invoke('app:hide-to-tray'),
   quitApp: () => ipcRenderer.invoke('app:quit'),
+  closeViaTabShortcut: () => ipcRenderer.invoke('app:close-via-tab-shortcut'),
+  runWindowCommand: (command) => ipcRenderer.invoke('app:window-command', command),
+  openStartupSettings: () => ipcRenderer.invoke('app:open-startup-settings'),
+  getLoginStartupStatus: () => ipcRenderer.invoke('app:login-startup-status'),
+  enableLoginStartup: () => ipcRenderer.invoke('app:enable-login-startup'),
+  previewMcpImport: file => ipcRenderer.invoke('mcp:import-preview', file),
+  commitMcpImport: input => ipcRenderer.invoke('mcp:import-commit', input),
   getLocalCapabilities: () => ipcRenderer.invoke('capabilities:list'),
   revealCapabilitySource: (id) => ipcRenderer.invoke('capabilities:reveal', id),
   getIntegrationConfig: () => ipcRenderer.invoke('integration:get'),
@@ -41,6 +97,14 @@ contextBridge.exposeInMainWorld('scodex', {
   getModelConnection: () => ipcRenderer.invoke('models:get'),
   saveModelConnection: (input) => ipcRenderer.invoke('models:save', input),
   fetchModels: (input) => ipcRenderer.invoke('models:list', input),
+  testModelConnection: input => ipcRenderer.invoke('models:test', input),
+  probeModelNetwork: address => ipcRenderer.invoke('models:probe-network', address),
+  benchmarkModelChat: input => ipcRenderer.invoke('models:benchmark', input),
+  benchmarkModelChannels: input => ipcRenderer.invoke('models:benchmark-channels', input),
+  benchmarkModelArchitecture: () => ipcRenderer.invoke('models:benchmark-architecture'),
+  requestEditorSuggestion: input => ipcRenderer.invoke('editor:suggest', input),
+  cancelEditorSuggestion: id => ipcRenderer.invoke('editor:cancel-suggestion', id),
+  onModelCapabilities: listener => { const handler = (_event, records) => listener(records); ipcRenderer.on('models:capabilities', handler); return () => ipcRenderer.removeListener('models:capabilities', handler); },
   getSupabaseSync: () => ipcRenderer.invoke('supabase-sync:get'),
   saveSupabaseSync: (input) => ipcRenderer.invoke('supabase-sync:save', input),
   syncSupabase: (input) => ipcRenderer.invoke('supabase-sync:sync', input),
@@ -51,6 +115,9 @@ contextBridge.exposeInMainWorld('scodex', {
   clearLearningMemory: () => ipcRenderer.invoke('learning-memory:clear'),
   configureLearningMemory: (input) => ipcRenderer.invoke('learning-memory:configure', input),
   syncLearningMemory: () => ipcRenderer.invoke('learning-memory:sync'),
+  importCloudLearningMemory: () => ipcRenderer.invoke('learning-memory:import-cloud'),
+  optimizeDraft: input => ipcRenderer.invoke('composer:optimize', input),
+  cancelDraftOptimization: id => ipcRenderer.invoke('composer:cancel-optimization', id),
 
   getLicenses: () => ipcRenderer.invoke('app:licenses'),
   storageUsage: () => ipcRenderer.invoke('storage:usage'),
@@ -74,17 +141,29 @@ contextBridge.exposeInMainWorld('scodex', {
   listWorktrees: () => ipcRenderer.invoke('worktrees:list'),
   createWorktree: (useCurrent = false) => ipcRenderer.invoke('worktrees:create', useCurrent),
   setWorktreeRetention: (count) => ipcRenderer.invoke('worktrees:retention', count),
+  setWorktreeSettings: (update) => ipcRenderer.invoke('worktrees:settings', update),
+  chooseWorktreeRoot: () => ipcRenderer.invoke('worktrees:choose-root'),
   removeWorktree: (id) => ipcRenderer.invoke('worktrees:remove', id),
   cleanupWorktrees: (ids) => ipcRenderer.invoke('worktrees:cleanup', ids),
+  restoreWorktreeSnapshot: (id) => ipcRenderer.invoke('worktrees:restore', id),
+  removeWorktreeSnapshot: (id) => ipcRenderer.invoke('worktrees:remove-snapshot', id),
   revealWorktree: (id) => ipcRenderer.invoke('worktrees:reveal', id),
+  getLocalEnvironment: (projectId) => ipcRenderer.invoke('environment:read', projectId),
+  saveLocalEnvironment: (projectId, revision, config) => ipcRenderer.invoke('environment:save', projectId, revision, config),
+  runEnvironmentAction: (projectId, actionId) => ipcRenderer.invoke('environment:run-action', projectId, actionId),
+  listHooks: (workspaceRoot) => ipcRenderer.invoke('hooks:list', workspaceRoot),
+  setHookTrust: (workspaceRoot, input) => ipcRenderer.invoke('hooks:set-trust', workspaceRoot, input),
   savePreferences: (update) => ipcRenderer.invoke('app:preferences', update),
   readReferenceSettings: (root) => ipcRenderer.invoke('settings:read-reference', root),
+  readAgentsDocument: () => ipcRenderer.invoke('settings:agents-read'),
+  saveAgentsDocument: (input) => ipcRenderer.invoke('settings:agents-save', input),
   openDesktopApp: (id, target) => ipcRenderer.invoke('computer:open-app', id, target),
   chooseSkillDirectory: () => ipcRenderer.invoke('skills:choose-directory'),
   openSkillDirectory: () => ipcRenderer.invoke('skills:open-directory'),
   chooseBrowserDownloadDirectory: () => ipcRenderer.invoke('browser:choose-download-directory'),
   configureConversationStorage: (update, library) => ipcRenderer.invoke('chat:configure-storage', update, library),
   saveAgentSettings: (update, scope = 'shared') => ipcRenderer.invoke('app:agent-settings', update, scope),
+  setPermissionMode: (mode, projectId) => ipcRenderer.invoke('app:permission-mode', mode, projectId),
   openCodexConfig: (scope = 'shared') => ipcRenderer.invoke('codex:open-config', scope),
   getCodexConfigurationStatus: (scope = 'shared') => ipcRenderer.invoke('codex:configuration-status', scope),
   diagnoseCodex: () => ipcRenderer.invoke('codex:diagnose'),
@@ -109,13 +188,30 @@ contextBridge.exposeInMainWorld('scodex', {
     return () => ipcRenderer.removeListener('dev-services:state', handler);
   },
   getBrowserState: () => ipcRenderer.invoke('browser:get-state'),
+  getBrowserContacts: () => ipcRenderer.invoke('browser:contacts'),
+  readBrowserContact: (id) => ipcRenderer.invoke('browser:contact-read', id),
+  saveBrowserContact: (input) => ipcRenderer.invoke('browser:contact-save', input),
+  removeBrowserContact: (id) => ipcRenderer.invoke('browser:contact-remove', id),
+  getBrowserContactChoices: (tabId, url) => ipcRenderer.invoke('browser:contact-choices', tabId, url),
+  fillBrowserContact: (token, id) => ipcRenderer.invoke('browser:contact-fill', token, id),
+  getBrowserLogins: () => ipcRenderer.invoke('browser:logins'),
+  saveBrowserLogin: (input) => ipcRenderer.invoke('browser:login-save', input),
+  removeBrowserLogin: (id) => ipcRenderer.invoke('browser:login-remove', id),
+  getBrowserLoginChoices: (tabId, url) => ipcRenderer.invoke('browser:login-choices', tabId, url),
+  cancelBrowserLoginChoice: (token) => ipcRenderer.invoke('browser:login-cancel', token),
+  fillBrowserLogin: (token, id) => ipcRenderer.invoke('browser:login-fill', token, id),
   getBrowserHistory: () => ipcRenderer.invoke('browser:history'),
+  getBrowserDownloads: () => ipcRenderer.invoke('browser:downloads'),
   onBrowserDownloadError: (listener) => {
     const handler = (_event, message) => listener(message);
     ipcRenderer.on('browser:download-error', handler);
     return () => ipcRenderer.removeListener('browser:download-error', handler);
   },
   browserAction: (action) => ipcRenderer.invoke('browser:action', action),
+  getBrowserExtensions: () => ipcRenderer.invoke('browser:extensions'),
+  addBrowserExtension: () => ipcRenderer.invoke('browser:extension-add'),
+  setBrowserExtensionEnabled: (directory, enabled) => ipcRenderer.invoke('browser:extension-enable', directory, enabled),
+  removeBrowserExtension: directory => ipcRenderer.invoke('browser:extension-remove', directory),
   layoutBrowser: (bounds) => ipcRenderer.invoke('browser:layout', bounds),
   onBrowserShortcut: (listener) => {
     const handler = (_event, action) => listener(action);
@@ -130,13 +226,13 @@ contextBridge.exposeInMainWorld('scodex', {
   completeClose: (snapshot) => ipcRenderer.invoke('app:complete-close', snapshot),
   notify: (type) => ipcRenderer.invoke('app:notify', type),
   onPrepareClose: (listener) => {
-    const handler = () => listener();
+    const handler = (_event, final) => listener(final === true);
     ipcRenderer.on('app:prepare-close', handler);
     return () => ipcRenderer.removeListener('app:prepare-close', handler);
   },
   revealWorkspace: () => ipcRenderer.invoke('workspace:reveal'),
   openTerminal: () => ipcRenderer.invoke('workspace:terminal'),
-  startTerminalSession: () => ipcRenderer.invoke('workspace:terminal-session:start'),
+  startTerminalSession: (directory, instanceId) => ipcRenderer.invoke('workspace:terminal-session:start', directory, instanceId),
   writeTerminalCommand: (sessionId, command) => ipcRenderer.invoke('workspace:terminal-session:write', sessionId, command),
   closeTerminalSession: (sessionId) => ipcRenderer.invoke('workspace:terminal-session:close', sessionId),
   onTerminalEvent: (listener) => {
@@ -145,6 +241,7 @@ contextBridge.exposeInMainWorld('scodex', {
     return () => ipcRenderer.removeListener('terminal-session:event', handler);
   },
   openExternalFile: (filePath) => ipcRenderer.invoke('workspace:open-external', filePath),
+  previewSourceReference: (target, workspaceRoot) => ipcRenderer.invoke('message-files:reference', target, workspaceRoot),
   locateMessagePath: (target, reveal = true) => ipcRenderer.invoke('message-files:locate', target, reveal),
   listMessageDirectory: (id, directory) => ipcRenderer.invoke('message-files:list', id, directory),
   previewMessageFile: (id, target) => ipcRenderer.invoke('message-files:preview', id, target),
@@ -156,7 +253,7 @@ contextBridge.exposeInMainWorld('scodex', {
   chooseFile: (filters) => ipcRenderer.invoke('workspace:choose-file', filters),
   readTextFile: (filePath) => ipcRenderer.invoke('workspace:read-text', filePath),
   readBinaryFile: (filePath) => ipcRenderer.invoke('workspace:read-binary', filePath),
-  saveTextFile: (filePath, value) => ipcRenderer.invoke('workspace:save-text', filePath, value),
+  saveTextFile: (filePath, value, expectedHash) => ipcRenderer.invoke('workspace:save-text', filePath, value, expectedHash),
   saveBinaryFile: (filePath, value) => ipcRenderer.invoke('workspace:save-binary', filePath, value),
   chooseSaveFile: (suggestedName, filters) => ipcRenderer.invoke('workspace:save-dialog', suggestedName, filters),
   createFile: (suggestedName) => ipcRenderer.invoke('workspace:create-file', suggestedName),
@@ -181,6 +278,7 @@ contextBridge.exposeInMainWorld('scodex', {
   listMcpContext: (input) => ipcRenderer.invoke('mcp:context-list', input),
   readMcpContext: (input) => ipcRenderer.invoke('mcp:context-read', input),
   cancelMcpContext: (requestId) => ipcRenderer.invoke('mcp:context-cancel', requestId),
+  clearMcpAppsData: () => ipcRenderer.invoke('mcp:apps-clear-data'),
   saveMcpConnection: (input) => ipcRenderer.invoke('mcp:save', input),
   connectMcp: (id) => ipcRenderer.invoke('mcp:connect', id),
   authorizeMcp: (id) => ipcRenderer.invoke('mcp:authorize', id),
@@ -195,6 +293,7 @@ contextBridge.exposeInMainWorld('scodex', {
   },
   openPluginConfig: () => ipcRenderer.invoke('plugins:open-config'),
   listProjects: () => ipcRenderer.invoke('projects:list'),
+  getChatScopeSettings: (id) => ipcRenderer.invoke('projects:draft-settings', id),
   chooseProjectFolder: () => ipcRenderer.invoke('projects:choose-folder'),
   addProject: (input) => ipcRenderer.invoke('projects:add', input),
   selectProject: (id) => ipcRenderer.invoke('projects:select', id),
@@ -213,13 +312,13 @@ contextBridge.exposeInMainWorld('scodex', {
   undoTaskChanges: (id, conversationId) => ipcRenderer.invoke('task-changes:undo', id, conversationId),
   sendMessage: (payload) => ipcRenderer.invoke('chat:send', payload),
   cancelMessage: (requestId) => ipcRenderer.invoke('chat:cancel', requestId),
+  answerQuestion: (input) => ipcRenderer.invoke('chat:answer-question', input),
   pauseMessage: (requestId) => ipcRenderer.invoke('chat:pause', requestId),
   resumeMessage: (requestId) => ipcRenderer.invoke('chat:resume', requestId),
   steerMessage: (payload) => ipcRenderer.invoke('chat:steer', payload),
+  withdrawSteering: (payload) => ipcRenderer.invoke('chat:withdraw-steering', payload),
   switchExecutor: (payload) => ipcRenderer.invoke('chat:switch-executor', payload),
-  onChatEvent: (listener) => {
-    const handler = (_event, payload) => listener(payload);
-    ipcRenderer.on('chat:event', handler);
-    return () => ipcRenderer.removeListener('chat:event', handler);
-  },
+  openCalculator: () => ipcRenderer.invoke('tools:calculator'),
+  onChatEvent: listener => subscribeChatEvents(listener, true),
+  onChatItemEvent: listener => subscribeChatEvents(listener),
 });

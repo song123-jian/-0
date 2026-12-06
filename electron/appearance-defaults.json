@@ -1,0 +1,112 @@
+{
+  "defaults": {
+    "themeMode": "system",
+    "themeStyle": "standard",
+    "appearancePreset": "scodex",
+    "appearancePresetColors": null,
+    "appearancePresetFonts": null,
+    "windowBackdrop": "theme",
+    "reduceMotion": "system",
+    "accentColor": "#176C5B",
+    "backgroundColor": null,
+    "foregroundColor": null,
+    "separateThemePalettes": false,
+    "themePalettes": {
+      "light": {
+        "appearancePreset": null,
+        "appearancePresetColors": null,
+        "appearancePresetFonts": null,
+        "windowBackdrop": null,
+        "codeTheme": null,
+        "accentColor": null,
+        "backgroundColor": null,
+        "foregroundColor": null,
+        "contrast": null,
+        "translucentSidebar": null,
+        "fontFamily": null,
+        "fontVariant": null,
+        "contentFontFamily": null,
+        "contentFontVariant": null,
+        "codeFontFamily": null,
+        "codeFontVariant": null
+      },
+      "dark": {
+        "appearancePreset": null,
+        "appearancePresetColors": null,
+        "appearancePresetFonts": null,
+        "windowBackdrop": null,
+        "codeTheme": null,
+        "accentColor": null,
+        "backgroundColor": null,
+        "foregroundColor": null,
+        "contrast": null,
+        "translucentSidebar": null,
+        "fontFamily": null,
+        "fontVariant": null,
+        "contentFontFamily": null,
+        "contentFontVariant": null,
+        "codeFontFamily": null,
+        "codeFontVariant": null
+      }
+    },
+    "fontFamily": "Microsoft YaHei",
+    "fontVariant": "default",
+    "contentFontFamily": "inherit",
+    "contentFontVariant": "default",
+    "fontSize": 14,
+    "chatInputFontSize": 13,
+    "chatOutputFontSize": 14,
+    "codeTheme": "default",
+    "codeFontFamily": "default",
+    "codeFontVariant": "default",
+    "codeFontSize": null,
+    "translucentSidebar": false,
+    "diffIndicators": false,
+    "diffColors": true,
+    "diffSigns": true,
+    "pointerCursor": true,
+    "contrast": 50
+  },
+  "fontVariants": {
+    "default": { "label": "默认" },
+    "regular": { "label": "常规", "weight": 400, "style": "normal" },
+    "bold": { "label": "粗体", "weight": 700, "style": "normal" },
+    "italic": { "label": "斜体", "weight": 400, "style": "italic" },
+    "bold-italic": { "label": "粗斜体", "weight": 700, "style": "italic" }
+  },
+  "codeFonts": [
+    [
+      "default",
+      "默认"
+    ],
+    [
+      "Cascadia Mono",
+      "Cascadia Mono"
+    ],
+    [
+      "Consolas",
+      "Consolas"
+    ],
+    [
+      "Courier New",
+      "Courier New"
+    ]
+  ],
+  "uiFontSizeRange": { "min": 14, "max": 20 },
+  "codeSizes": [
+    11,
+    12,
+    13,
+    14,
+    15,
+    16,
+    17,
+    18,
+    19,
+    20,
+    21,
+    22,
+    23,
+    24
+  ]
+}

@@ -2,7 +2,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
-const { snapshot, mergeSnapshots } = require('../electron/sync-snapshot.cjs');
+const { snapshot, mergeSnapshots, restoreLocalResponsesCheckpoints } = require('../electron/sync-snapshot.cjs');
 const chat = (id, content) => ({ id, title: id, createdAt: '2026-11-01T00:00:00Z', updatedAt: '2026-11-01T00:00:00Z', messages: [{ id: id + '-msg', role: 'user', content }] });
 const data = entries => ({ library: { version: 2, activeId: entries[0]?.id, conversations: entries }, preferences: {} });
 test('independent device additions merge and simultaneous edits preserve both', () => {
@@ -24,4 +24,23 @@ test('portable snapshot excludes credentials, permission settings and project bi
   const result = snapshot(s); assert.deepEqual(result.preferences, { fontSize: 18 });
   assert.equal(result.library.conversations[0].projectId, undefined);
   assert.throws(() => snapshot({ library: {} }), /有效聊天库/);
+});
+
+test('Responses provider state stays on the source device and survives a chat sync', () => {
+  const local = data([chat('local', 'request')]);
+  const message = { id: 'reply', role: 'assistant', content: '已完成', contextCheckpoint: {
+    engine: 'responses', throughId: 'local-msg', sourceHash: '1'.repeat(64), scope: '2'.repeat(64),
+    binding: '3'.repeat(64), createdAt: '2026-11-01T00:00:00Z',
+    window: [{ type: 'compaction', encrypted_content: 'fixture state' }],
+  } };
+  local.library.conversations[0].messages.push(message);
+  const merged = snapshot(local).library;
+  const reply = merged.conversations[0].messages[1];
+  assert.equal(reply.contextCheckpoint, undefined);
+  restoreLocalResponsesCheckpoints(merged, local.library);
+  assert.deepEqual(reply.contextCheckpoint, message.contextCheckpoint);
+  const changed = snapshot(local).library;
+  changed.conversations[0].messages[1].content = '另一台设备修改的回答';
+  restoreLocalResponsesCheckpoints(changed, local.library);
+  assert.equal(changed.conversations[0].messages[1].contextCheckpoint, undefined);
 });

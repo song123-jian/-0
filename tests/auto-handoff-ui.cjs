@@ -24,7 +24,14 @@ let app, socket, page, server, base, probeId;
 const sha = data => crypto.createHash('sha256').update(data).digest('hex');
 async function persist() { await fs.writeFile(path.join(output, 'auto-handoff-ui.json'), json(report, null, 2) + '\n'); }
 async function check(name, action) { const evidence = await action(); report.checks.push({ name, status: 'passed', evidence }); await persist(); console.log('PASS ' + name); }
-async function click(css) { await wait(() => page.evaluate('(()=>{const e=document.querySelector(' + json(css) + ');if(!e||e.disabled)return false;e.click();return true})()'), 'Click ' + css); }
+async function click(css) {
+  if (css === '[aria-label="模型与连接"]') {
+    await click('.task-topbar [aria-label="聊天选项"]');
+    await click('.workspace-chat-header-menu [data-action="chat-tools"]');
+    css = '.workspace-chat-header-submenu [data-action="model-dialog"]';
+  }
+  await wait(() => page.evaluate('(()=>{const e=document.querySelector(' + json(css) + ');if(!e||e.disabled)return false;e.click();return true})()'), 'Click ' + css);
+}
 async function value(css, text) {
   await page.evaluate('(()=>{const e=document.querySelector(' + json(css) + ');if(!e||e.disabled)throw Error("Input unavailable");const p=e instanceof HTMLSelectElement?HTMLSelectElement.prototype:HTMLTextAreaElement.prototype;Object.getOwnPropertyDescriptor(p,"value").set.call(e,' + json(text) + ');e.dispatchEvent(new Event(e instanceof HTMLSelectElement?"change":"input",{bubbles:true}))})()');
 }
@@ -137,10 +144,10 @@ async function model(req, res) {
   const desiredEdits = 3 + episode * 2;
   if (edits.length < desiredEdits && all.at(-1)?.name !== 'read_file') return call('read_file', { path: c.file });
   if (edits.length < desiredEdits) return call('edit_file', { path: c.file, expected_hash: reads.at(-1).hash, old_text: 'taken-over\n', new_text: 'refined\n' });
-  if (episode + 1 < expectedEpisodes) return call('request_model_assistance', { reason: '另一个独立实现片段需要协助', evidence: '模式一已实际完善上一片段，新问题-' + task + '-' + (episode + 1) });
+  if (episode + 1 < expectedEpisodes) return call('request_model_assistance', { reason: '另一个独立实现片段需要协助', evidence: '模型1已实际完善上一片段，新问题-' + task + '-' + (episode + 1) });
   if (!commands.some(r => r.ok)) return call('run_command', { command: "Get-Content -LiteralPath '" + c.file + "'; Write-Output 'verified-after-return'" });
   if (all.at(-1)?.name !== 'read_file') return call('read_file', { path: c.file });
-  assert.ok(reads.at(-1).content.includes('refined')); return final('模式一已核验、完善并继续完成原任务。REFINED-DONE:' + task);
+  assert.ok(reads.at(-1).content.includes('refined')); return final('模型1已核验、完善并继续完成原任务。REFINED-DONE:' + task);
 }
 async function listen() {
   await page.evaluate('window.__handoffEvents=[];window.__handoffEnd=[];window.scodex.onChatEvent(e=>{window.__handoffEvents.push(e);if(["complete","error","cancelled"].includes(e.type))window.__handoffEnd.push(e)})');
@@ -301,7 +308,7 @@ async function main() {
     if (scope === 'script-only') await check('skill-script-read-execute-and-real-file-readback', async()=>{const run=await begin('main','script');const r=await finish(run);assert.equal(await fs.readFile(path.join(workspace,'skill-script-proof.txt'),'utf8'),'script-proof\n');return {readScript:true,authorizedAbsolutePath:true,actualPowerShellExecution:true,fileReadback:true,operations:r.message.operations.map(o=>({name:o.name,status:o.status}))};});
     await check('final-visible-status-and-layout', async () => {
       await normal('main'); const geometry = await page.evaluate('(()=>{const e=document.querySelector(".composer-model-mode"),b=e?.getBoundingClientRect();return {text:[...document.querySelectorAll(".assistant-message")].at(-1)?.textContent,mode:e?.value,width:b?.width,height:b?.height,right:b?.right,viewport:innerWidth}})()');
-      assert.equal(geometry.mode, 'main');assert.ok(geometry.text.includes('模式一已核验')); assert.ok(geometry.width > 0 && geometry.height > 0 && geometry.right <= geometry.viewport + 1);
+      assert.equal(geometry.mode, 'main');assert.ok(geometry.text.includes('模型1已核验')); assert.ok(geometry.width > 0 && geometry.height > 0 && geometry.right <= geometry.viewport + 1);
       const screenshot = await page.command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
       report.screenshot = path.join(output, 'auto-handoff-final.png'); await fs.writeFile(report.screenshot, Buffer.from(screenshot.data, 'base64')); return geometry;
     });

@@ -3,6 +3,20 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const within = (root, target) => { const relative = path.relative(root, target); return !relative || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)); };
 const TEXT = new Set(['.md', '.txt', '.json', '.toml', '.yaml', '.yml', '.js', '.jsx', '.ts', '.tsx', '.cjs', '.mjs', '.css', '.html', '.xml', '.csv', '.log', '.ps1', '.py', '.go', '.rs', '.sql']);
+const MAX_REFERENCE_BYTES = 2 * 1024 * 1024;
+const positiveNumber = value => Number.isSafeInteger(value) && value > 0;
+
+function normalizeSourceReference(input) {
+  const { path: value, line, endLine, column } = input || {};
+  if (typeof value !== 'string' || !value.trim() || value.length > 4096 || /[\x00-\x1f\x7f<>|?*#"]/.test(value)
+    || /^[\\/]{2}/.test(value) || /:/.test(value.replace(/^[a-z]:(?=[\\/])/i, ''))
+    || value.split(/[\\/]/).some(part => part === '..' || process.platform === 'win32' && /^(?:con|prn|aux|nul|com[1-9¹²³]|lpt[1-9¹²³])(?:[. ]|$)/i.test(part))
+    || process.platform === 'win32' && /^[\\/]/.test(value)) throw Error('源码路径无效，只能定位当前项目中的普通文件。');
+  if (line !== undefined && !positiveNumber(line) || endLine !== undefined && (!positiveNumber(endLine) || !line || endLine < line)) throw Error('源码行号或范围无效。');
+  if (column !== undefined && (!positiveNumber(column) || !line)) throw Error('源码列号无效。');
+  return { path: value, line, endLine, column };
+}
+
 const IMAGES = { '.png': 'image/png', '.jpg': 'image/jpeg', '.jpeg': 'image/jpeg', '.webp': 'image/webp', '.bmp': 'image/bmp' };
 
 function createMessageFiles({ authorize, openDirectory, revealFile, openFile, now = Date.now }) {
@@ -11,12 +25,14 @@ function createMessageFiles({ authorize, openDirectory, revealFile, openFile, no
     if (typeof value !== 'string' || value.length > 4096 || /[\x00-\x1f\x7f]/.test(value) || !path.isAbsolute(value) || /^\\\\|^\/\//.test(value) || (process.platform === 'win32' && !/^[a-z]:[\\/]/i.test(value))) throw Error('请使用本机绝对文件或文件夹路径。');
     return path.resolve(value);
   };
-  const checked = async (value) => {
+  const checked = async (value, scope) => {
     const target = absolute(value);
-    await authorize('file-read', { path: target });
+    if (scope && !within(scope, target)) throw Error('只能定位当前项目中的源码文件。');
+    if (!scope) await authorize('file-read', { path: target });
     try {
       const real = await fs.realpath(target);
-      if (real !== target) await authorize('file-read', { path: real });
+      if (scope && !within(scope, real)) throw Error('不能通过链接定位当前项目之外的文件。');
+      if (scope || real !== target) await authorize('file-read', { path: real });
       const info = await fs.stat(real);
       if (!info.isFile() && !info.isDirectory()) throw Error('目标不是普通文件或文件夹。');
       return { target: real, info };
@@ -31,6 +47,31 @@ function createMessageFiles({ authorize, openDirectory, revealFile, openFile, no
     return { ...resolved, root: grant.root };
   };
   return {
+    async reference(input, workspaceRoot) {
+      const { path: target, line, endLine, column } = normalizeSourceReference(input);
+      const root = await fs.realpath(workspaceRoot);
+      const { target: file, info } = await checked(path.resolve(root, target), root);
+      if (!info.isFile()) throw Error('源码位置指向文件夹，不是普通文件。');
+      if (info.size > MAX_REFERENCE_BYTES) throw Error('文件超过 2 MiB，不能定位源码预览。');
+      const bytes = await fs.readFile(file);
+      if (bytes.length > MAX_REFERENCE_BYTES) throw Error('文件超过 2 MiB，不能定位源码预览。');
+      let text;
+      try { text = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { throw Error('该文件不是 UTF-8 文本，不能定位源码行。'); }
+      if (text.includes('\0')) throw Error('该文件不是普通文本，不能定位源码行。');
+      const rows = text.split(/\r\n?|\n/), anchor = line || 1, last = endLine || anchor;
+      if (last > rows.length) throw Error(`引用范围超出文件：当前共有 ${rows.length} 行。`);
+      if (column > rows[anchor - 1].length + 1) throw Error('引用列号超出此行。');
+      const from = Math.max(1, anchor - 8), to = Math.min(rows.length, anchor + 64, Math.max(anchor + 18, last + 8));
+      const lines = rows.slice(from - 1, to).map((row, index) => {
+        const number = from + index;
+        const start = number === line && column > 1900 ? column - 500 : 0;
+        const snippet = row.slice(start, start + 2000);
+        return { number, text: snippet, clippedBefore: start > 0, clippedAfter: start + snippet.length < row.length,
+          ...(number === line && column && { cursor: column - 1 - start }) };
+      });
+      return { path: file, displayPath: path.relative(root, file).split(path.sep).join('/'), line, endLine, column,
+        totalLines: rows.length, lines, rangeClipped: last > to };
+    },
     clear() { grants.clear(); },
     async locate(value, reveal = true) {
       const { target, info } = await checked(value);
@@ -81,4 +122,4 @@ function createMessageFiles({ authorize, openDirectory, revealFile, openFile, no
     },
   };
 }
-module.exports = { createMessageFiles };
+module.exports = { createMessageFiles, normalizeSourceReference };

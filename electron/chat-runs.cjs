@@ -10,6 +10,6 @@ function createChatRuns(){
   function assertRetained(library){
     for(const request of requests.values()){if(!request.conversationId)continue;const chat=library?.conversations?.find(c=>c.id===request.conversationId);if(!chat||chat.archivedAt)throw Error('运行中的聊天不能删除或归档，请先停止对应任务。');}
   }
-  return{begin,finish:id=>requests.delete(id),assertRetained,size:()=>requests.size};
+  return{begin,finish:(id,run)=>(!run||requests.get(id)===run)?requests.delete(id):false,assertRetained,get:id=>requests.get(id),values:()=>requests.values(),size:()=>requests.size};
 }
 module.exports={createChatRuns};

@@ -14,7 +14,7 @@ const root = path.resolve(__dirname, '..');
 const executable = process.env.SCODEX_DEVICE_EXE || path.join(root, 'release/device-initialization-20261101/candidate/win-unpacked/Scodex工作台.exe');
 const output = process.env.SCODEX_DEVICE_OUTPUT || path.join(root, 'release/device-initialization-20261101/candidate-ui');
 const scope = process.env.SCODEX_DEVICE_SCOPE || 'full';
-const report = { status: 'running', version: '1.3.30', executable, scope, checks: [], limitations: ['Another computer is represented by a foreign ownership marker on this Windows device.', 'Only model discovery uses loopback; no public model generation is claimed.'] };
+const report = { status: 'running', version: process.env.SCODEX_DEVICE_VERSION || '1.3.30', executable, scope, checks: [], limitations: ['Another computer is represented by a foreign ownership marker on this Windows device.', 'Only model discovery uses loopback; no public model generation is claimed.'] };
 let temporary, app, socket, cdp, server, serviceUrl, activeProfile;
 const key = 'controlled-test-only-' + crypto.randomUUID();
 const json = JSON.stringify;
@@ -56,14 +56,14 @@ async function fill(selector, value) {
   await cdp.evaluate('(()=>{const e=document.querySelector(' + json(selector) + ');if(!e)throw Error("Input missing");e.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,"value").set.call(e,' + json(value) + ');e.dispatchEvent(new Event("input",{bubbles:true}));})()');
 }
 async function openConnection() {
-  await cdp.evaluate('document.querySelector("[aria-label=聊天设置]").click()');
+  await cdp.evaluate('document.querySelector("[aria-label=设置]").click()');
   await textClick('模型与连接');
   await wait(() => cdp.evaluate('Boolean(document.querySelector("#model-service-name"))'), 'Model form');
 }
 async function assertClean(current) {
   assert.equal(current.model, ''); assert.equal(current.baseUrl, ''); assert.equal(current.name, '');
   assert.equal(current.hasCredential, false); assert.deepEqual(current.models, []);
-  assert.equal(current.conversations, 1); assert.equal(current.messages, 0); assert.equal(current.drafts, 0);
+  assert.equal(current.conversations, process.env.SCODEX_DEVICE_VERSION === '1.3.120' ? 0 : 1, 'Since 1.3.116 an unsent draft is not persisted as history'); assert.equal(current.messages, 0); assert.equal(current.drafts, 0);
   const composer = await cdp.evaluate('(()=>{const e=document.querySelector("[aria-label=选择模型]");return {disabled:e.disabled,text:e.textContent}})()');
   assert.equal(composer.disabled, true); assert.equal(composer.text, '请先配置模型');
   await openConnection();
@@ -71,6 +71,8 @@ async function assertClean(current) {
   assert.deepEqual(values, { name: '', url: '', key: '' });
 }
 async function configure() {
+  // The clean-profile default now blocks loopback too; explicitly authorize only this fixture network.
+  await cdp.evaluate('window.scodex.saveAgentSettings({networkAccess:true,networkDomains:["127.0.0.1"],allowLocalBinding:true,workspaceDependencies:false})');
   await fill('#model-service-name', '设备初始化验收');
   await fill('#model-base-url', serviceUrl);
   await fill('#model-api-key', key);
@@ -93,7 +95,12 @@ async function main() {
   const profile = path.join(temporary, 'profile'); let configuredBytes;
   await check('fresh EXE opens an isolated blank model form', async () => {
     const current = await launch(profile); assert.equal(path.resolve(current.profile), profile); assert.equal(current.codexConfigPath.startsWith(profile), true);
-    await assertClean(current); return current;
+    await assertClean(current);
+    if (process.env.SCODEX_DEVICE_VERSION === '1.3.120') {
+      assert.equal(current.codexConfigPath, path.join(profile, 'config.toml'));
+      await assert.rejects(fs.access(path.join(profile, 'codex-home')), { code: 'ENOENT' });
+    }
+    return current;
   });
   await check('real form saves a new encrypted connection without inheriting credentials', async () => {
     const current = await configure(); await stop(); configuredBytes = await fs.readFile(path.join(profile, 'model-connection.json')); return { model: current.model, hasCredential: current.hasCredential, encryptedOnDisk: true };

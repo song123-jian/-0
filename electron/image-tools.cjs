@@ -1,7 +1,6 @@
 const fs = require('node:fs/promises'), path = require('node:path'), crypto = require('node:crypto');
 const { normalizeChatImages } = require('./chat-images.cjs');
 const { withFileCommit } = require('./file-commit.cjs');
-const { toolPolicyAllowed } = require('./permission-policy.cjs');
 const MAX_BYTES = 8 * 1024 * 1024, MAX_OUTPUT = MAX_BYTES;
 const hash = (b) => crypto.createHash('sha256').update(b).digest('hex');
 const str = (description) => ({ type: 'string', description });
@@ -78,7 +77,8 @@ function validate(name, args) {
 }
 function createImageTools({ projectFiles, processor, guard = async () => {}, readOnly = false, policy = () => 'never', fullAccess = () => false, approve, authorize = async () => {}, isDirty = () => false, onFileChanged = () => {} }) {
   const observed = new Map();
-  const check = async (signal, write = false) => { await guard(); if (signal?.aborted) throw new Error('任务已停止。'); if (!toolPolicyAllowed(policy(), fullAccess()) || write && readOnly) throw new Error('当前权限不允许图片操作；规划只读。'); };
+  const allowed = () => policy() === 'on-request' || policy() === 'never' && fullAccess();
+  const check = async (signal, write = false) => { await guard(); if (signal?.aborted) throw new Error('任务已停止。'); if (!allowed() || write && readOnly) throw new Error('当前权限不允许图片操作；规划只读。'); };
   async function read(item) {
     if (!/\.(png|jpe?g|webp)$/i.test(item.target)) throw new Error('图片扩展名须为PNG／JPEG／WebP。');
     const info = await fs.stat(item.target); if (!info.isFile() || info.size > MAX_BYTES) throw new Error('图片须为8MB以内的普通文件。');
@@ -88,11 +88,10 @@ function createImageTools({ projectFiles, processor, guard = async () => {}, rea
   const imageResult = (capture, item, title) => {
     const modelImages = normalizeChatImages([{ name: path.basename(item.target), dataUrl: capture.preview }]);
     if (!modelImages.length) throw new Error('图片预览超过模型消息限制。');
-    const thumbnail = normalizeChatImages([{ name: path.basename(item.target), dataUrl: capture.thumbnail }])[0];
     return { modelImages, activity: { title, path: item.target, detail: item.relative + ' · ' + capture.width + ' × ' + capture.height,
-      output: '真实图片已准备供后续模型请求使用；本机保存结果以文件回读为准。', ...(thumbnail?.dataUrl.length <= 130000 ? { screenshot: thumbnail } : {}) } };
+      output: '真实图片已准备供后续模型请求使用；本机保存结果以文件回读为准。', screenshot: modelImages[0] } };
   };
-  return { definitions: DEFINITIONS.filter((d) => toolPolicyAllowed(policy(), fullAccess()) && (d.function.name === 'image_read' || !readOnly)),
+  return { definitions: DEFINITIONS.filter((d) => allowed() && (d.function.name === 'image_read' || !readOnly)),
     async execute(name, args, context = {}) {
       validate(name,args); const write = name === 'image_edit'; await check(context.signal,write);
       const source = await projectFiles.resolve(args.path); await authorize('file-read',{path:source.target},context);

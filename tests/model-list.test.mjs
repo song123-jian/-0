@@ -19,9 +19,9 @@ test('unconfigured roles never fall back to the main model and report missing cr
   const state = { connection: { models: ['m1'], model: 'm1', hasCredential: true, advisorModels: ['a1'], advisorModel: 'a1', hasAdvisorCredential: false } };
   assert.deepEqual(connectionModels(state, 'subagent'), []);
   assert.equal(chatModel(state, { modelMode: 'subagent', model: 'm1' }), '');
-  assert.match(modelModeError(state, 'subagent'), /模式二尚未配置/);
-  assert.match(modelModeError(state, 'advisor'), /模式三尚未配置/);
-  assert.match(modelModeError({ connection: { ...state.connection, advisorModel: '', hasAdvisorCredential: true } }, 'advisor'), /模式三尚未配置/);
+  assert.match(modelModeError(state, 'subagent'), /模型2尚未配置/);
+  assert.match(modelModeError(state, 'advisor'), /模型3尚未配置/);
+  assert.match(modelModeError({ connection: { ...state.connection, advisorModel: '', hasAdvisorCredential: true } }, 'advisor'), /模型3尚未配置/);
   assert.equal(modelModeError(state, 'main'), '');
   assert.deepEqual(connectionModels({ model: 'legacy' }), ['legacy']);
   assert.deepEqual(connectionModels({ model: 'legacy' }, 'advisor'), []);

@@ -5,6 +5,8 @@ const { sensitive } = require('./agent-tools.cjs');
 
 const MAX_ENTRIES = 100;
 const changed = () => new Error('所选技能已停用、卸载或更改，请重新选择技能。');
+const canUseSkill = (prefs, skill) => Boolean(skill && prefs.skillsEnabled && !prefs.disabledSkillIds?.includes(skill.id)
+  && (prefs.pluginsEnabled !== false || skill.originScope !== 'plugin'));
 const hash = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const key = (value) => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
 const field = (description) => ({ type: 'string', description, maxLength: 1024 });
@@ -91,14 +93,13 @@ async function createSkillContext({ skillId = '', suppliedContent = '', getSkill
     const prefs = getPreferences();
     if (!prefs.skillsEnabled || prefs.disabledSkillIds?.includes(skillId)) throw changed();
     const skill = (await getSkills()).find((item) => item.id === skillId);
-    if (!skill?.absolutePath) throw changed();
+    if (!skill?.absolutePath || !canUseSkill(getPreferences(), skill)) throw changed();
     const target = await safePath(skill.absolutePath);
     const text = await readText(target);
     await guard();
     if (signal?.aborted || contextSignal?.aborted) throw new Error('任务已停止。');
-    const current = getPreferences();
-    if (!current.skillsEnabled || current.disabledSkillIds?.includes(skillId)) throw changed();
-    return { id: skillId, name: skill.name, target, root: path.dirname(target), ...text };
+    if (!canUseSkill(getPreferences(), skill)) throw changed();
+    return { id: skillId, name: skill.name, originScope: skill.originScope, target, root: path.dirname(target), ...text };
   }
   const selected = await live();
   async function check(contextSignal) {
@@ -106,7 +107,7 @@ async function createSkillContext({ skillId = '', suppliedContent = '', getSkill
     if (key(current.target) !== key(selected.target) || current.hash !== selected.hash) throw changed();
   }
   return {
-    id: selected.id, name: selected.name, content: selected.content, hash: selected.hash,
+    id: selected.id, name: selected.name, originScope: selected.originScope, content: selected.content, hash: selected.hash,
     definitions: DEFINITIONS,
     async execute(name, args, context = {}) {
       validate(name, args);
@@ -146,4 +147,4 @@ async function createSkillContext({ skillId = '', suppliedContent = '', getSkill
   };
 }
 
-module.exports = { createSkillContext, DEFINITIONS };
+module.exports = { createSkillContext, canUseSkill, DEFINITIONS };

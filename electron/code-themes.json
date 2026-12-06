@@ -1,0 +1,287 @@
+{
+  "spruce": {
+    "label": "云杉",
+    "light": {
+      "background": "#f1f8f6",
+      "foreground": "#1f332b",
+      "keyword": "#157a61",
+      "string": "#153266",
+      "literal": "#7a1a67",
+      "comment": "#526b61"
+    },
+    "dark": {
+      "background": "#182520",
+      "foreground": "#dfece7",
+      "keyword": "#93f1d9",
+      "string": "#85a8e5",
+      "literal": "#f297df",
+      "comment": "#9abcaf"
+    }
+  },
+  "harbor": {
+    "label": "港湾",
+    "light": {
+      "background": "#f5f7fa",
+      "foreground": "#1f2833",
+      "keyword": "#1d157a",
+      "string": "#15665c",
+      "literal": "#7a1a55",
+      "comment": "#525e6b"
+    },
+    "dark": {
+      "background": "#1a2128",
+      "foreground": "#dfe5ec",
+      "keyword": "#9b93f1",
+      "string": "#85e5da",
+      "literal": "#f297cf",
+      "comment": "#9aaabc"
+    }
+  },
+  "parchment": {
+    "label": "书页",
+    "light": {
+      "background": "#fcfbf8",
+      "foreground": "#332e1f",
+      "keyword": "#7a3115",
+      "string": "#156636",
+      "literal": "#4f1a7a",
+      "comment": "#6b6452"
+    },
+    "dark": {
+      "background": "#2c271c",
+      "foreground": "#ece8df",
+      "keyword": "#f1ad93",
+      "string": "#85e5ad",
+      "literal": "#c997f2",
+      "comment": "#bcb39a"
+    }
+  },
+  "daybreak": {
+    "label": "晨曦",
+    "light": {
+      "background": "#f8f4f1",
+      "foreground": "#33261f",
+      "keyword": "#7a1529",
+      "string": "#156653",
+      "literal": "#1b1a7a",
+      "comment": "#6b5b52"
+    },
+    "dark": {
+      "background": "#251d18",
+      "foreground": "#ece4df",
+      "keyword": "#f193a6",
+      "string": "#85e5cf",
+      "literal": "#9997f2",
+      "comment": "#bca69a"
+    }
+  },
+  "amethyst": {
+    "label": "紫晶",
+    "light": {
+      "background": "#f7f5fa",
+      "foreground": "#281f33",
+      "keyword": "#41157a",
+      "string": "#156643",
+      "literal": "#7a1a67",
+      "comment": "#5e526b"
+    },
+    "dark": {
+      "background": "#211a28",
+      "foreground": "#e5dfec",
+      "keyword": "#bc93f1",
+      "string": "#85e5bb",
+      "literal": "#f297df",
+      "comment": "#aa9abc"
+    }
+  },
+  "slate": {
+    "label": "板岩",
+    "light": {
+      "background": "#f8f9fc",
+      "foreground": "#1f2633",
+      "keyword": "#15507a",
+      "string": "#166615",
+      "literal": "#7a401a",
+      "comment": "#525b6b"
+    },
+    "dark": {
+      "background": "#1c222c",
+      "foreground": "#dfe4ec",
+      "keyword": "#93caf1",
+      "string": "#87e585",
+      "literal": "#f2bb97",
+      "comment": "#9aa6bc"
+    }
+  },
+  "berry": {
+    "label": "浆果",
+    "light": {
+      "background": "#f8f1f4",
+      "foreground": "#331f26",
+      "keyword": "#7a1547",
+      "string": "#156266",
+      "literal": "#3c1a7a",
+      "comment": "#6b525b"
+    },
+    "dark": {
+      "background": "#25181d",
+      "foreground": "#ecdfe4",
+      "keyword": "#f193c2",
+      "string": "#85e0e5",
+      "literal": "#b797f2",
+      "comment": "#bc9aa6"
+    }
+  },
+  "inkstone": {
+    "label": "墨砚",
+    "light": {
+      "background": "#f5f7fa",
+      "foreground": "#1f2633",
+      "keyword": "#38157a",
+      "string": "#155566",
+      "literal": "#7a1a54",
+      "comment": "#525b6b"
+    },
+    "dark": {
+      "background": "#1a1f28",
+      "foreground": "#dfe4ec",
+      "keyword": "#b493f1",
+      "string": "#85d2e5",
+      "literal": "#f297cd",
+      "comment": "#9aa6bc"
+    }
+  },
+  "sage": {
+    "label": "鼠尾草",
+    "light": {
+      "background": "#fafcf8",
+      "foreground": "#28331f",
+      "keyword": "#157a18",
+      "string": "#154466",
+      "literal": "#7a1a68",
+      "comment": "#5d6b52"
+    },
+    "dark": {
+      "background": "#232c1c",
+      "foreground": "#e5ecdf",
+      "keyword": "#93f196",
+      "string": "#85bde5",
+      "literal": "#f297e1",
+      "comment": "#a9bc9a"
+    }
+  },
+  "sandstone": {
+    "label": "砂岩",
+    "light": {
+      "background": "#f8f5f1",
+      "foreground": "#332b1f",
+      "keyword": "#7a4b15",
+      "string": "#156649",
+      "literal": "#6d1a7a",
+      "comment": "#6b6052"
+    },
+    "dark": {
+      "background": "#252018",
+      "foreground": "#ece7df",
+      "keyword": "#f1c593",
+      "string": "#85e5c3",
+      "literal": "#e597f2",
+      "comment": "#bcae9a"
+    }
+  },
+  "frost": {
+    "label": "霜蓝",
+    "light": {
+      "background": "#f5f9fa",
+      "foreground": "#1f2f33",
+      "keyword": "#153a7a",
+      "string": "#156644",
+      "literal": "#7a1a6d",
+      "comment": "#52666b"
+    },
+    "dark": {
+      "background": "#1a2628",
+      "foreground": "#dfe9ec",
+      "keyword": "#93b5f1",
+      "string": "#85e5bd",
+      "literal": "#f297e5",
+      "comment": "#9ab5bc"
+    }
+  },
+  "orchid": {
+    "label": "兰花",
+    "light": {
+      "background": "#fcf8fc",
+      "foreground": "#331f33",
+      "keyword": "#6b157a",
+      "string": "#156647",
+      "literal": "#1a487a",
+      "comment": "#6b526a"
+    },
+    "dark": {
+      "background": "#2c1c2b",
+      "foreground": "#ecdfec",
+      "keyword": "#e393f1",
+      "string": "#85e5c0",
+      "literal": "#97c3f2",
+      "comment": "#bc9abb"
+    }
+  },
+  "embers": {
+    "label": "余烬",
+    "light": {
+      "background": "#f8f2f1",
+      "foreground": "#33221f",
+      "keyword": "#7a151d",
+      "string": "#156632",
+      "literal": "#1b1a7a",
+      "comment": "#6b5652"
+    },
+    "dark": {
+      "background": "#251a18",
+      "foreground": "#ece1df",
+      "keyword": "#f1939b",
+      "string": "#85e5a8",
+      "literal": "#9997f2",
+      "comment": "#bc9f9a"
+    }
+  },
+  "nightfall": {
+    "label": "暮色",
+    "light": {
+      "background": "#f5f5fa",
+      "foreground": "#211f33",
+      "keyword": "#21157a",
+      "string": "#156659",
+      "literal": "#7a471a",
+      "comment": "#55526b"
+    },
+    "dark": {
+      "background": "#1c1a28",
+      "foreground": "#e1dfec",
+      "keyword": "#9e93f1",
+      "string": "#85e5d7",
+      "literal": "#f2c197",
+      "comment": "#9e9abc"
+    }
+  },
+  "mint": {
+    "label": "薄荷",
+    "light": {
+      "background": "#f8fcfb",
+      "foreground": "#1f3331",
+      "keyword": "#155d7a",
+      "string": "#156635",
+      "literal": "#671a7a",
+      "comment": "#526b68"
+    },
+    "dark": {
+      "background": "#1c2c2a",
+      "foreground": "#dfeceb",
+      "keyword": "#93d6f1",
+      "string": "#85e5ab",
+      "literal": "#df97f2",
+      "comment": "#9abcb8"
+    }
+  }
+}

@@ -1,5 +1,4 @@
 const { normalizeInput } = require('./dev-services.cjs');
-const { toolPolicyAllowed } = require('./permission-policy.cjs');
 const string = (description, maxLength = 100) => ({ type: 'string', description, maxLength });
 const def = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } } });
 const DEFINITIONS = [
@@ -18,7 +17,7 @@ function validate(name, args) {
   }
 }
 function createServiceTools({ manager, root, readOnly = false, guard = async () => {}, startGuard = async () => {}, policy = () => 'never', fullAccess = () => false, approve, onStarted = () => {} }) {
-  const allowed = () => toolPolicyAllowed(policy(), fullAccess()) && !readOnly;
+  const allowed = () => (policy() === 'on-request' || policy() === 'never' && fullAccess()) && !readOnly;
   const definitions = DEFINITIONS.filter((d) => ['service_list', 'service_logs'].includes(d.function.name) || allowed());
   const check = async (signal) => { await guard(); if (signal?.aborted) throw new Error('任务已停止。'); };
   return { definitions,

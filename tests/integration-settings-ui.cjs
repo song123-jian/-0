@@ -10,12 +10,13 @@ const root = path.resolve(__dirname, '..');
 const executable = path.resolve(process.env.SCODEX_SETTINGS_EXE || path.join(root, 'release', 'win-unpacked', 'Scodex工作台.exe'));
 const output = path.resolve(process.env.SCODEX_SETTINGS_OUTPUT || path.join(root, 'release', 'workbench-settings-20261107'));
 const reportPath = path.join(output, 'integration-settings-ui-verification.json');
+const computerAuthorizationOnly = process.env.SCODEX_SETTINGS_SCOPE === 'computer-authorization';
 let temporaryRoot;
 let profile;
 let codexHome;
 let referenceRoot;
 let pluginPath;
-const report = { status: 'running', version: '1.3.45', executable, output: reportPath, checks: [], limitations: ['No model request or credential is used; settings persistence is tested in an isolated Electron profile and temporary .codex directory.'] };
+const report = { status: 'running', version: require('../package.json').version, executable, output: reportPath, checks: [], limitations: ['No model request or credential is used; settings persistence is tested in an isolated Electron profile and temporary .codex directory.'] };
 let child;
 let socket;
 let page;
@@ -71,7 +72,7 @@ async function openPage() {
   await new Promise((resolve, reject) => server.once('error', reject).listen(0, '127.0.0.1', resolve));
   port = server.address().port;
   await new Promise((resolve) => server.close(resolve));
-  child = spawn(executable, [`--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, '--disable-gpu'], {
+  child = spawn(executable, [`--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, `--scodex-home=${codexHome}`, '--disable-gpu'], {
     cwd: path.dirname(executable), windowsHide: true, stdio: 'ignore',
     env: { ...process.env, SCODEX_HOME: codexHome, SCODEX_REFERENCE_HOME: referenceRoot, SCODEX_REFERENCE_AGENTS_HOME: path.join(temporaryRoot, 'agents-home') },
   });
@@ -128,11 +129,101 @@ async function quitCandidate() {
   socket = null; page = null; child = null;
 }
 
+async function verifyComputerAuthorization() {
+  const settingsPath = path.join(profile, 'settings.json');
+  const master = '[aria-label="允许操控任意应用"]';
+  const legacyApps = ['chrome', 'edge', 'word', 'excel'];
+  const snapshot = () => page.evaluate('window.scodex.getAppState()');
+  const expectPreference = (masterOn, ids) => waitFor(async () => {
+    const { preferences } = await snapshot();
+    return preferences.computerControlEnabled === masterOn && JSON.stringify(preferences.computerControlAppIds) === JSON.stringify(ids);
+  }, `desktop authorization ${masterOn}, ${ids.join(',')}`);
+  const rejection = (id, target = null) => page.evaluate(`window.scodex.openDesktopApp(${JSON.stringify(id)},${JSON.stringify(target)}).then(() => null, error => error.message)`);
+  const label = (value) => `[aria-label=${JSON.stringify(value)}]`;
+  const find = (selector) => `document.querySelector(${JSON.stringify(selector)})`;
+
+  await Promise.all([profile, codexHome, referenceRoot].map((dir) => fs.mkdir(dir, { recursive: true })));
+  await fs.writeFile(settingsPath, JSON.stringify({ preferences: { computerControlEnabled: false, computerAllowedApps: legacyApps } }), 'utf8');
+  await openPage();
+  const initial = await snapshot();
+  report.program = { name: 'Scodex工作台', version: initial.version, executable, os: `${process.platform} ${os.release()} ${process.arch}` };
+  report.limitations.push('App and extension launch are checked at the authorization boundary. No external application is launched.');
+  const installed = initial.desktopApps.filter((app) => app.installed);
+  const selected = installed.find((app) => ['edge', 'chrome'].includes(app.id));
+  assert.ok(selected, 'An installed supported browser is needed to verify both settings actions');
+  const control = label(`允许操控 ${selected.name}`);
+  const open = label(`打开 ${selected.name}`);
+  const extensions = label(`管理 ${selected.name} 扩展`);
+  const ready = (isOpen) => waitFor(() => page.evaluate(`(${find(open)})?.disabled === ${!isOpen} && (${find(extensions)})?.disabled === ${!isOpen}`), `open and extensions availability: ${isOpen}`);
+
+  await category('电脑操控');
+  await expectPreference(false, []);
+  await ready(false);
+  assert.equal(Object.hasOwn(initial.preferences, 'computerAllowedApps'), false);
+  const layout = await page.evaluate(`(() => {
+    const sections = [...document.querySelectorAll('.settings-section')];
+    const names = sections.map((section) => section.querySelector('h2')?.textContent);
+    const control = sections[names.indexOf('控制')];
+    return { names, legacy: !!document.querySelector('[role=switch][aria-label^="允许打开"]'), last: control?.querySelector('.settings-row:last-child strong')?.textContent };
+  })()`);
+  assert.ok(layout.names.includes('始终允许的应用') && layout.names.indexOf('控制') > layout.names.indexOf('始终允许的应用'));
+  assert.equal(layout.last, '任意应用');
+  assert.equal(layout.legacy, false);
+  assert.match(await rejection(selected.id), /请先在“电脑操控”中启用此应用/);
+  assert.match(await rejection(selected.id, 'extensions'), /请先在“电脑操控”中启用此应用/);
+  report.checks.push({ name: '旧名单不迁移，未授权 IPC 拒绝，设置分组与按钮符合新方案', status: 'passed', evidence: { layout, browser: selected.name } });
+
+  await click(control);
+  await expectPreference(false, [selected.id]);
+  await ready(true);
+  const other = initial.desktopApps.find((app) => app.id !== selected.id);
+  assert.match(await rejection(other.id), /请先在“电脑操控”中启用此应用/);
+  report.checks.push({ name: '仅逐应用授权，打开和扩展按钮随行生效', status: 'passed', evidence: { authorized: selected.id, denied: other.id } });
+
+  await click(control);
+  await expectPreference(false, []);
+  await ready(false);
+  await page.evaluate(`${find(master)}.focus()`);
+  await sendKey(' ', 'Space', 0);
+  await expectPreference(true, []);
+  await ready(true);
+  assert.match(await rejection('word', 'extensions'), /没有可管理的浏览器扩展/);
+  const missing = initial.desktopApps.find((app) => !app.installed);
+  if (missing) assert.match(await rejection(missing.id), /尚未安装或无法定位/);
+  assert.match(await rejection('unknown-test-id'), /不支持此桌面应用/);
+  assert.equal(JSON.parse(await fs.readFile(settingsPath, 'utf8')).preferences.computerControlEnabled, true);
+  report.checks.push({ name: '全局授权通过键盘保存，应用类型与路径检查保留', status: 'passed', evidence: { missingPathChecked: missing?.id ?? null, unknownIdDenied: true } });
+
+  await click(control);
+  await expectPreference(true, [selected.id]);
+  await click(master);
+  await expectPreference(false, [selected.id]);
+  const { preferences: stored } = JSON.parse(await fs.readFile(settingsPath, 'utf8'));
+  assert.equal(stored.computerControlEnabled, false);
+  assert.deepEqual(stored.computerControlAppIds, [selected.id]);
+  assert.equal(Object.hasOwn(stored, 'computerAllowedApps'), false);
+  await quitCandidate();
+  await openPage();
+  await category('电脑操控');
+  await expectPreference(false, [selected.id]);
+  await ready(true);
+  assert.equal(await page.evaluate(`${find(control)}.getAttribute('aria-checked')`), 'true');
+  assert.equal(await page.evaluate(`${find(master)}.getAttribute('aria-checked')`), 'false');
+  assert.match(await rejection(other.id), /请先在“电脑操控”中启用此应用/);
+  await click(control);
+  await expectPreference(false, []);
+  await ready(false);
+  assert.match(await rejection(selected.id), /请先在“电脑操控”中启用此应用/);
+  report.checks.push({ name: '重启回显和权限恢复，撤销后立即拒绝', status: 'passed', evidence: { restarted: true, revoked: selected.id, externalAppLaunched: false } });
+  report.status = 'passed';
+}
+
 async function main() {
   temporaryRoot = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-integration-settings-'));
   profile = path.join(temporaryRoot, 'profile');
   codexHome = path.join(temporaryRoot, 'codex-home');
   referenceRoot = path.join(temporaryRoot, 'reference-codex');
+  if (computerAuthorizationOnly) return verifyComputerAuthorization();
   pluginPath = path.join(referenceRoot, 'plugins', 'cache', 'provider', 'sample-plugin', '1.0.0');
 
   await fs.mkdir(path.join(referenceRoot, 'browser'), { recursive: true });
@@ -171,6 +262,8 @@ async function main() {
   }, 'browser download approval persisted');
 
   await category('电脑操控');
+  await click('[aria-label="电脑操控跟随工作台外观"]');
+  await waitFor(async () => (await page.evaluate('window.scodex.getAppState()')).preferences.computerFollowTheme === false, 'Independent computer accent enabled');
   await setField('电脑操控强调色', '#6A45B3');
   await setField('电脑操控文字方向', 'rtl');
   await setField('电脑操控语言区域', 'en-GB');

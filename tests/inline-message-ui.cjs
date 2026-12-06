@@ -11,6 +11,7 @@ const root = path.resolve(__dirname, '..');
 const version = require('../package.json').version;
 const output = path.resolve(process.env.SCODEX_INLINE_OUTPUT || path.join(root, 'release/delivery-' + version + '/inline-ui'));
 const executable = process.env.SCODEX_INLINE_EXE || path.join(root, 'release/win-unpacked/Scodex工作台.exe');
+const development = process.env.SCODEX_INLINE_DEV === '1';
 const fixture = path.join(output, 'fixture-' + crypto.randomUUID());
 const profile = path.join(fixture, 'profile');
 const home = path.join(fixture, 'home');
@@ -29,15 +30,15 @@ async function attach(target) {
 }
 async function launch() {
   port = await freePort();
-  child = spawn(executable, ['--remote-debugging-port=' + port, '--user-data-dir=' + profile, '--disable-gpu'], {
-    cwd: output, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
+  child = spawn(executable, [...(development ? [root] : []), '--remote-debugging-port=' + port, '--user-data-dir=' + profile, '--disable-gpu'], {
+    cwd: development ? root : output, windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
     env: { ...process.env, SCODEX_HOME: home, SCODEX_REFERENCE_HOME: path.join(fixture, 'reference'), SCODEX_REFERENCE_AGENTS_HOME: path.join(fixture, 'agents') },
   });
   let stderr = '';
   child.stderr.on('data', part => { stderr = (stderr + part).slice(-2000); });
   const target = await wait(async () => {
     if (child.exitCode !== null) throw Error('EXE 退出：' + child.exitCode + ' ' + stderr);
-    return (await targets()).find(item => item.type === 'page' && item.url.startsWith('file:') && !item.url.includes('workspaceWindow='));
+    return (await targets()).find(item => item.type === 'page' && (development ? item.url.startsWith('http://127.0.0.1:4178') : item.url.startsWith('file:')) && !item.url.includes('workspaceWindow='));
   }, '程序启动', 45000);
   mainPage = await attach(target);
   await wait(() => mainPage.evaluate('Boolean(window.scodex && document.querySelector("[aria-label=输入工作内容]"))'), '主界面就绪');
@@ -97,21 +98,47 @@ async function setup() {
 
 async function main() {
   await setup(); await launch();
+  await check('reference user bubble and actions', async () => {
+    await mainPage.command('Page.bringToFront');
+    await mainPage.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    await mainPage.evaluate('document.querySelector("[data-message-id=u2]").scrollIntoView({block:"center"})');
+    await mainPage.command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2, buttons: 0 });
+    const before = await mainPage.evaluate('(()=>{const message=document.querySelector("[data-message-id=u2]"),content=message.querySelector(".user-message-content"),actions=message.querySelector(".user-message-actions"),rect=content.getBoundingClientRect();return{bubbleRadius:getComputedStyle(content).borderRadius,actionsOpacity:getComputedStyle(actions).opacity,rect:{x:rect.x,y:rect.y,width:rect.width,height:rect.height}}})()');
+    assert.equal(before.bubbleRadius, '14px 14px 5px');
+    assert.equal(before.actionsOpacity, '0');
+    await mainPage.command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: Math.round(before.rect.x + before.rect.width / 2), y: Math.round(before.rect.y + before.rect.height / 2), buttons: 0 });
+    await wait(() => mainPage.evaluate('getComputedStyle(document.querySelector("[data-message-id=u2] .user-message-actions")).opacity === "1"'), 'hover shows message actions');
+    await mainPage.command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 2, y: 2, buttons: 0 });
+    await wait(() => mainPage.evaluate('getComputedStyle(document.querySelector("[data-message-id=u2] .user-message-actions")).opacity === "0"'), 'actions hide after pointer leaves');
+    await mainPage.evaluate('document.querySelector("[data-message-id=u2] [aria-label=编辑此消息]").focus()');
+    await wait(() => mainPage.evaluate('getComputedStyle(document.querySelector("[data-message-id=u2] .user-message-actions")).opacity === "1"'), 'keyboard focus reveals actions');
+    await mainPage.evaluate('document.activeElement.blur()');
+    await wait(() => mainPage.evaluate('getComputedStyle(document.querySelector("[data-message-id=u2] .user-message-actions")).opacity === "0"'), 'actions hide after pointer leaves');
+    await mainPage.command('Emulation.setTouchEmulationEnabled', { enabled: true, maxTouchPoints: 1 });
+    await mainPage.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: true });
+    await wait(() => mainPage.evaluate('getComputedStyle(document.querySelector("[data-message-id=u2] .user-message-actions")).opacity === "1"'), 'touch actions stay visible');
+    const touch = await mainPage.evaluate('({coarse:matchMedia("(pointer: coarse)").matches,actionsOpacity:getComputedStyle(document.querySelector("[data-message-id=u2] .user-message-actions")).opacity})');
+    assert.equal(touch.coarse, true);
+    assert.equal(touch.actionsOpacity, '1');
+    await mainPage.command('Emulation.setTouchEmulationEnabled', { enabled: false });
+    await mainPage.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 900, deviceScaleFactor: 1, mobile: false });
+    return { bubbleRadius: before.bubbleRadius, hiddenAtRest: true, shownOnHover: true, shownOnKeyboardFocus: true, hiddenAfterPointerLeaves: true, touchActionsVisible: true };
+  });
   const connection = { name: '消息编辑隔离模型', baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1', model: 'fixture-model', models: ['fixture-model'], apiKey: 'fixture-key', retryLimit: 0, toolProtocol: 'native' };
   await mainPage.evaluate('window.scodex.saveModelConnection(' + json(connection) + ').then(()=>location.reload())');
   await wait(() => mainPage.evaluate('Boolean(document.querySelector("[data-message-id=u2] [aria-label=编辑此消息]"))'), '旧消息呈现');
   await check('气泡内编辑并用 Escape 取消', async () => {
-    const adjacent = await mainPage.evaluate('(()=>{const a=document.querySelector("[data-message-id=u2] .user-message-actions");return [...a.querySelectorAll("button")].map(b=>b.getAttribute("aria-label"))})()');
-    assert.deepEqual(adjacent.slice(0, 2), ['编辑此消息', '重试此消息']);
+    const actionLabels = await mainPage.evaluate('(()=>{const a=document.querySelector("[data-message-id=u2] .user-message-actions");return [...a.querySelectorAll("button")].map(b=>b.getAttribute("aria-label"))})()');
+    assert.deepEqual(actionLabels, ['重试此消息', '回复此消息', '编辑此消息', '复制消息']);
     await click('[data-message-id=u2] [aria-label=编辑此消息]');
     assert.equal(await mainPage.evaluate('Boolean(document.querySelector(".message-revision-dialog[open]"))'), false);
     assert.equal(await mainPage.evaluate('Boolean(document.querySelector("[data-message-id=u2] textarea[aria-label=在原消息内编辑]"))'), true);
     await mainPage.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Escape', code: 'Escape', windowsVirtualKeyCode: 27 });
     await wait(() => mainPage.evaluate('!document.querySelector("[data-message-id=u2] textarea")'), 'Escape 取消');
     assert.equal(report.requests.length, 0);
-    return { actions: adjacent, dialogOpened: false, cancelledWithoutRequest: true };
+    return { actions: actionLabels, dialogOpened: false, cancelledWithoutRequest: true };
   });
-  await check('编辑发送和相邻重试替换旧回答', async () => {
+  await check('编辑发送和重试替换旧回答', async () => {
     await click('[data-message-id=u2] [aria-label=编辑此消息]');
     await type('[data-message-id=u2] textarea[aria-label=在原消息内编辑]', '第二个修订问题');
     await click('[data-message-id=u2] .user-message-inline-buttons button[type=submit]');
@@ -131,20 +158,17 @@ async function main() {
     await saved(retried.messages.at(-1).content);
     return { edited: edited.messages[2].content, retryPrompt: report.requests.at(-1).prompt, removedAnswer: oldAnswer, noNewRetryVersion: true };
   });
-  await check('较早消息重试先确认并移除后续对话', async () => {
+  await check('较早消息重试撤回后续对话并保留已有版本', async () => {
     const before = await chat(), requestCount = report.requests.length;
-    await mainPage.evaluate('window.confirm=()=>false');
-    await click('[data-message-id=u1] [aria-label=重试此消息]');
-    assert.equal(report.requests.length, requestCount);
-    assert.deepEqual((await chat()).messages, before.messages);
-    await mainPage.evaluate('window.confirm=()=>true');
     await click('[data-message-id=u1] [aria-label=重试此消息]');
     const after = await finished(before.messages.at(-1).id);
+    assert.equal(report.requests.length, requestCount + 1);
     assert.equal(after.messages.length, 2);
     assert.equal(after.messages[0].content, '第一个问题');
     assert.equal(report.requests.at(-1).prompt, '第一个问题');
+    assert.deepEqual(after.revisions, before.revisions);
     await saved(after.messages.at(-1).content);
-    return { cancelledWithoutMutation: true, confirmedMessages: after.messages.length };
+    return { retainedMessages: after.messages.length, preservedEditVersions: true };
   });
   await check('独立窗口同步气泡编辑与重试', async () => {
     await mainPage.evaluate('window.scodex.openWorkspaceWindow("chat","inline-chat")');

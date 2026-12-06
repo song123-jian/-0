@@ -1,0 +1,53 @@
+.message-image-gallery.message-image-gallery { width: min(240px, 100%); }
+.message-image-gallery .message-image-list {
+  display: flex;
+  max-width: 100%;
+  gap: 8px;
+  overflow-x: auto;
+  padding: 4px 1px;
+}
+.message-image-gallery .message-image-list > button {
+  width: 80px;
+  min-width: 0;
+  height: 80px;
+  flex: 0 0 80px;
+  background: var(--paper);
+}
+.message-image-gallery .message-image-list img {
+  object-fit: contain;
+  background: var(--paper);
+}
+.message-image-gallery.message-image-gallery-inline { width: fit-content; max-width: 100%; }
+.message-image-gallery-inline .message-image-list {
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  overflow: visible;
+  padding: 0;
+}
+.message-image-gallery-inline .message-image-list > button { border-color: var(--line); }
+.message-image-gallery-inline .message-image-list img { object-fit: cover; }
+.message-image-gallery-inline button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
+.message-image-unavailable {
+  display: flex;
+  width: 100%;
+  height: 100%;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  padding: 8px;
+  color: var(--muted);
+  font-size: 13px;
+}
+.message-image-unavailable small { color: var(--muted); font-size: 12px; }
+.message-image-lightbox-failure {
+  display: flex;
+  width: min(560px, 90vw);
+  min-height: 240px;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 12px;
+  color: #fff;
+}
+.message-image-lightbox-failure span { color: rgb(255 255 255 / 78%); }

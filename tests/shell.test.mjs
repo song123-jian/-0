@@ -11,17 +11,18 @@ test('legacy and malformed preferences get readable safe defaults', () => {
     assert.deepEqual(defaults, normalizePreferences());
     assert.equal(defaults.defaultMode, 'answer');
     assert.equal(defaults.railCollapsed, false);
-    assert.equal(defaults.browserPanelOpen, true);
+    assert.equal(defaults.browserPanelOpen, false);
     assert.equal(defaults.browserPanelExpanded, false);
-    assert.equal(defaults.fontSize, 16);
+    assert.equal(defaults.fontSize, 14);
     assert.equal(defaults.contextAccess, 'manual');
   }
-  assert.equal(normalizePreferences({ fontSize: 9 }).fontSize, 16);
-  assert.equal(normalizePreferences({ fontSize: '20' }).fontSize, 16);
+  assert.equal(normalizePreferences({ fontSize: 9 }).fontSize, 14);
+  assert.equal(normalizePreferences({ fontSize: '20' }).fontSize, 14);
   const saved = normalizePreferences({ defaultMode: 'code', fontSize: 20, browserPanelOpen: false });
   assert.equal(saved.defaultMode, 'code');
   assert.equal(saved.fontSize, 20);
   assert.equal(saved.browserPanelOpen, false);
+  assert.equal(normalizePreferences({ browserPanelOpen: true }).browserPanelOpen, true);
 });
 test('browser accepts web addresses, ports and search while rejecting privileged protocols', () => {
   assert.equal(normalizeAddress('example.com/docs'), 'https://example.com/docs');

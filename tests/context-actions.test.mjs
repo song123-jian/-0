@@ -14,7 +14,7 @@ const projects=[{id:'p1',name:'项目甲'},{id:'p2',name:'项目乙'},{id:'pa',a
 function fixture(){const a=newChatRecord('p1'),b=newChatRecord('p1');a.title='中文任务';a.messages=[{id:'u',role:'user',content:'修改文件'},{id:'a',role:'assistant',content:'处理中',pending:true,approval:{id:'ap'},operations:[{id:'o',name:'write_file',status:'running',path:'file.txt'}]}];return {version:2,activeId:a.id,conversations:[a,b]};}
 const options={projects,activeProjectId:'p1'};
 test('fork keeps history and source immutable, with independent identities and no live actions',()=>{
- const l=fixture(),source=structuredClone(l.conversations[0]),f=forkChatRecord(source);assert.notEqual(f.id,source.id);assert.equal(f.parentId,source.id);assert.equal(f.projectId,'p1');assert.equal(f.messages[1].pending,false);assert.equal(f.messages[1].approval,null);assert.equal(f.messages[1].operations[0].status,'interrupted');assert.equal(f.messages[1].cancelled,true);assert.ok(f.messages.every((m,i)=>m.id!==source.messages[i].id));assert.deepEqual(source,l.conversations[0]);
+ const l=fixture(),source=structuredClone(l.conversations[0]),f=forkChatRecord(source);assert.notEqual(f.id,source.id);assert.equal(f.parentId,source.id);assert.equal(f.projectId,'p1');assert.equal(f.messages[1].pending,false);assert.equal(f.messages[1].approval,undefined);assert.equal(f.messages[1].operations[0].status,'interrupted');assert.equal(f.messages[1].cancelled,true);assert.ok(f.messages.every((m,i)=>m.id!==source.messages[i].id));assert.deepEqual(source,l.conversations[0]);
  f.messages[1].operations[0].path='another';assert.equal(source.messages[1].operations[0].path,'file.txt');
  const n=normalizeLibrary({version:2,activeId:f.id,conversations:[f]});assert.equal(n.conversations[0].parentId,source.id);assert.equal(normalizeLibrary({conversations:[{...f,parentId:f.id}]}).conversations[0].parentId,undefined);
 });
@@ -26,7 +26,7 @@ test('running chat cannot move, archive or delete while another idle chat can be
 });
 test('move/archive/delete select a valid current-project fallback and restore keeps history',()=>{
  for(const type of ['move','archive','delete']){const l=fixture(),id=l.activeId,n=applyConversationAction(l,{type,id,value:'p2'},options).library;assert.equal(n.activeId,l.conversations[1].id);if(type==='archive'){const restored=applyConversationAction(n,{type:'restore',id},options).library;assert.equal(restored.conversations[0].archivedAt,null);assert.deepEqual(restored.conversations[0].messages,l.conversations[0].messages);}}
- const l=fixture();l.conversations=l.conversations.slice(0,1);const n=applyConversationAction(l,{type:'delete',id:l.activeId},options).library;assert.equal(n.conversations.length,1);assert.equal(n.conversations[0].projectId,'p1');assert.equal(n.activeId,n.conversations[0].id);assert.throws(()=>applyConversationAction(l,{type:'move',id:l.activeId,value:'pa'},options),/不可用/);
+ const l=fixture();l.conversations=l.conversations.slice(0,1);const n=applyConversationAction(l,{type:'delete',id:l.activeId},options).library;assert.deepEqual(n.conversations,[]);assert.equal(n.activeId,null);assert.throws(()=>applyConversationAction(l,{type:'move',id:l.activeId,value:'pa'},options),/不可用/);
 });
 test('fork into another project does not move the main selection or source',()=>{
  const l=fixture(),r=applyConversationAction(l,{type:'fork',id:l.activeId,value:'p2'},options);assert.equal(r.library.activeId,l.activeId);assert.equal(r.created.projectId,'p2');assert.equal(r.library.conversations.length,3);assert.equal(r.library.conversations[1],l.conversations[0]);

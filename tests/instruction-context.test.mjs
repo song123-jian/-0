@@ -11,13 +11,15 @@ async function fixture(t){const base=await fs.mkdtemp(path.join(os.tmpdir(),'sco
 test('personal, ancestor and project instructions preserve full text, order and provenance',async t=>{
  const f=await fixture(t),long='中文规则。'.repeat(6500)+'TAIL-RULE';
  await fs.writeFile(path.join(f.global,'AGENTS.md'),'PERSONAL');await fs.writeFile(path.join(f.base,'AGENTS.md'),'ANCESTOR');await fs.writeFile(path.join(f.root,'AGENTS.md'),long);
- const c=await createInstructionContext({workspaceRoot:f.root,globalRoots:[f.global,f.global]});
+ await fs.writeFile(path.join(f.base,'.git'),'gitdir: example');
+ const c=await createInstructionContext({workspaceRoot:f.root,scodexRoot:f.global});
  assert.deepEqual(c.entries.map(e=>e.scope),['personal','ancestor','project']);assert.equal(c.entries[2].content,long);assert.ok(c.content.endsWith('TAIL-RULE'));assert.ok(c.entries.every(e=>/^[a-f0-9]{64}$/.test(e.hash)));await c.assertCurrent();
 });
 test('changed, removed and newly created effective rules stop an active request',async t=>{
  const f=await fixture(t);await fs.writeFile(path.join(f.root,'AGENTS.md'),'original');let c=await createInstructionContext({workspaceRoot:f.root});
  await fs.writeFile(path.join(f.root,'AGENTS.md'),'changed');await assert.rejects(c.assertCurrent(),/已变化/);
  c=await createInstructionContext({workspaceRoot:f.root});await fs.unlink(path.join(f.root,'AGENTS.md'));await assert.rejects(c.assertCurrent(),/已变化/);
+ await fs.writeFile(path.join(f.base,'.git'),'gitdir: example');
  c=await createInstructionContext({workspaceRoot:f.root});await fs.writeFile(path.join(f.base,'AGENTS.md'),'new ancestor');await assert.rejects(c.assertCurrent(),/已变化/);
 });
 test('invalid or junction instructions fail clearly while long rules remain intact',async t=>{
@@ -50,7 +52,7 @@ test('assigned-file agents inherit only applicable rules and keep other file rea
 test('non-empty overrides shadow ordinary guidance at personal and project scopes',async t=>{
  const f=await fixture(t);
  for(const dir of [f.global,f.root]){await fs.writeFile(path.join(dir,'AGENTS.md'),'SHADOWED');await fs.writeFile(path.join(dir,'AGENTS.override.md'),'OVERRIDE-'+path.basename(dir));}
- const c=await createInstructionContext({workspaceRoot:f.root,globalRoots:[f.global]});
+ const c=await createInstructionContext({workspaceRoot:f.root,scodexRoot:f.global});
  assert.deepEqual(c.entries.map(e=>path.basename(e.path)),['AGENTS.override.md','AGENTS.override.md']);assert.ok(!c.content.includes('SHADOWED'));await c.assertCurrent();
  await fs.writeFile(path.join(f.root,'AGENTS.override.md'),'CHANGED');await assert.rejects(c.assertCurrent(),/已变化/);
 });
@@ -66,4 +68,31 @@ test('nested override disclosure blocks effects and repeats only when effective 
  const first=await tools.execute('write_file',args);assert.equal(first.requires_instruction_review,true);assert.deepEqual(first.instructions.map(r=>r.content),['SCOPED-OVERRIDE']);await assert.rejects(fs.stat(path.join(dir,'new.txt')),/ENOENT/);
  assert.equal((await tools.execute('write_file',args)).ok,true);
  await fs.unlink(path.join(dir,'AGENTS.override.md'));const command=await tools.execute('run_command',{cwd:'nested',command:'Write-Output ok'});assert.equal(command.requires_instruction_review,true);assert.equal(command.instructions[0].content,'IGNORED');
+});
+
+
+test('uses Scodex home alone without workspace and does not promote handoffs or reference rules', async t => {
+  const f = await fixture(t), reference = path.join(f.base, 'codex-reference');
+  await fs.mkdir(reference);
+  await fs.writeFile(path.join(reference, 'AGENTS.override.md'), 'CODEX-ONLY');
+  await fs.writeFile(path.join(f.global, 'AGENTS.md'), 'SCODEX-ONLY');
+  await fs.writeFile(path.join(f.root, 'AGENTS.md'), 'WORKSPACE');
+  await fs.writeFile(path.join(f.global, 'HANDOFF.md'), 'HANDOFF-DATA');
+  const context = await createInstructionContext({ scodexRoot: f.global, referenceHome: reference });
+  assert.deepEqual(context.entries.map(entry => entry.content), ['SCODEX-ONLY']);
+  assert.doesNotMatch(context.content, /\bCODEX-ONLY\b|WORKSPACE|HANDOFF-DATA/);
+  await fs.writeFile(path.join(f.global, 'HANDOFF.md'), 'changed handoff');
+  await context.assertCurrent();
+});
+
+test('nearest repository boundary stops unrelated parent rules; non-repositories use their selected folder', async t => {
+  const f = await fixture(t), inner = path.join(f.root, 'inner');
+  await fs.mkdir(inner);
+  for (const [dir, text] of [[f.base, 'OUTER'], [f.root, 'ROOT'], [inner, 'INNER']]) await fs.writeFile(path.join(dir, 'AGENTS.md'), text);
+  const read = async () => (await createInstructionContext({ workspaceRoot: inner })).entries.map(entry => entry.content);
+  assert.deepEqual(await read(), ['INNER']);
+  await fs.mkdir(path.join(f.root, '.git'));
+  assert.deepEqual(await read(), ['ROOT', 'INNER']);
+  await fs.writeFile(path.join(inner, '.git'), 'gitdir: another-worktree');
+  assert.deepEqual(await read(), ['INNER']);
 });

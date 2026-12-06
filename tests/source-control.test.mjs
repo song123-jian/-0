@@ -6,12 +6,17 @@ import os from 'node:os';
 import { promisify } from 'node:util';
 import { execFile } from 'node:child_process';
 import { createRequire } from 'node:module';
-const require = createRequire(import.meta.url), { createGitService, parseStatus } = require('../electron/git-service.cjs');
+const require = createRequire(import.meta.url), { createGitService, parseStatus, protectedPushEnvironment } = require('../electron/git-service.cjs');
 const execute = promisify(execFile);
 const gitAt = async (directory, ...args) => (await execute('git', ['-c', 'core.quotepath=false', '-c', 'commit.gpgSign=false', '-C', directory, ...args], { windowsHide: true, encoding: 'utf8' })).stdout.trim();
 async function fixture(t, options = {}) {
-  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-git-unit-'));
-  t.after(async () => { assert.ok(path.basename(root).startsWith('scodex-git-unit-')); await fs.rm(root, { recursive: true, force: true }); });
+  const temp = await fs.realpath(os.tmpdir());
+  const root = await fs.mkdtemp(path.join(temp, 'scodex-git-unit-'));
+  t.after(async () => {
+    assert.equal(await fs.realpath(root), root);
+    assert.equal(path.dirname(root), temp);
+    await fs.rm(root, { recursive: true, force: true });
+  });
   const repo = path.join(root, 'repo'); await fs.mkdir(repo);
   const git = async (...args) => (await execute('git', ['-c', 'core.hooksPath=' + path.join(root, 'hooks'), '-C', repo, ...args], { windowsHide: true, encoding: 'utf8' })).stdout.trim();
   await git('init', '-b', 'main'); await git('config', 'user.name', 'Fixture'); await git('config', 'user.email', 'fixture@example.invalid'); await git('config', 'commit.gpgSign', 'false');
@@ -202,7 +207,11 @@ test('managed worktree authorizes shared common directory and local index', asyn
 
 test('only an exact registered worktree can use model files inside app data', async t => {
   const f = await fixture(t), { createWorktreeService } = require('../electron/worktrees.cjs'), { createAgentTools } = require('../electron/agent-tools.cjs'); await f.write('base.txt', 'base'); await f.stage('base.txt'); await f.commit();
-  const profile = path.join(f.root, 'profile'), manager = createWorktreeService(profile, () => f.repo), tree = await manager.create(f.repo);
+  const profile = path.join(f.root, 'profile'), internal = path.join(profile, 'custom-worktrees');
+  await fs.mkdir(internal, { recursive: true });
+  const manager = createWorktreeService(profile, () => f.repo);
+  await manager.setSettings({ rootDirectory: internal });
+  const tree = await manager.create(f.repo);
   assert.equal(await manager.isManagedWorkspace(tree.path), true); assert.equal(await manager.isManagedWorkspace(profile), false); assert.equal(await manager.isManagedWorkspace(path.join(tree.path, 'child')), false);
   const blocked = createAgentTools({ workspaceRoot: tree.path, protectedPaths: [profile] }); await assert.rejects(blocked.execute('read_file', { path: 'base.txt' }), /受保护目录/);
   const access = await manager.projectAccess(tree.path, [profile, path.join(f.root, 'secrets')]); assert.equal(access.managed, true); assert.deepEqual(access.paths, [path.join(f.root, 'secrets')]); await assert.rejects(manager.projectAccess(profile, [profile]), /必须是路径有效/);
@@ -215,7 +224,11 @@ test('registered worktree root replaced by junction is not allowed', async t => 
 
 test('development service resolves only a registered app-data worktree', async t => {
   const f = await fixture(t), { createWorktreeService } = require('../electron/worktrees.cjs'), { createDevServices } = require('../electron/dev-services.cjs'); await f.write('a.txt', 'base'); await f.stage('a.txt'); await f.commit();
-  const profile = path.join(f.root, 'profile'), manager = createWorktreeService(profile, () => f.repo), tree = await manager.create(f.repo);
+  const profile = path.join(f.root, 'profile'), internal = path.join(profile, 'custom-worktrees');
+  await fs.mkdir(internal, { recursive: true });
+  const manager = createWorktreeService(profile, () => f.repo);
+  await manager.setSettings({ rootDirectory: internal });
+  const tree = await manager.create(f.repo);
   const services = createDevServices({ protectedPaths: async root => (await manager.projectAccess(root, [profile])).paths }); t.after(() => services.shutdown());
   assert.equal((await services.resolve(tree.path, '.')).target, await fs.realpath(tree.path)); await assert.rejects(services.resolve(profile, '.'), /必须是路径有效/); await fs.mkdir(path.join(tree.path, '.codex')); await assert.rejects(services.resolve(tree.path, '.codex'), /凭据或应用配置目录/); await assert.rejects(services.resolve(tree.path, '../..'), /当前项目/);
 });
@@ -254,6 +267,95 @@ test('Push requires main-process confirmation, sets upstream once, and uses an o
   const result = await f.service.remote(f.repo, { type: 'push', remote: 'origin', token: initial.token, confirmed: true });
   assert.equal(result.state.upstream.remote, 'origin'); assert.equal(result.state.upstream.ahead, 0); assert.equal(result.state.upstream.behind, 0); assert.equal(result.warning, '');
   assert.equal(await gitAt(bare, 'rev-parse', 'refs/heads/main'), await f.git('rev-parse', 'HEAD'));
+});
+
+async function forcePushFixture(t, options = {}) {
+  const f = await fixture(t, { forcePushEnabled: () => true, ...options });
+  const bare = path.join(f.root, 'origin.git'), peer = path.join(f.root, 'peer');
+  const head = directory => gitAt(directory, 'rev-parse', 'refs/heads/main');
+  const force = async (input = {}) => f.service.remote(f.repo, { type: 'force-push', token: (await f.service.snapshot(f.repo)).token, ...input });
+  await f.write('base.txt', 'base\n'); await f.stage('base.txt'); await f.commit('base');
+  await execute('git', ['init', '--bare', '--initial-branch=main', bare], { windowsHide: true });
+  await f.git('remote', 'add', 'origin', bare); await f.git('push', '--set-upstream', 'origin', 'main');
+  await execute('git', ['clone', '--', bare, peer], { windowsHide: true });
+  await gitAt(peer, 'config', 'user.name', 'Peer'); await gitAt(peer, 'config', 'user.email', 'peer@example.invalid');
+  const peerPush = async () => { await gitAt(peer, 'commit', '--allow-empty', '-m', 'peer change'); await gitAt(peer, 'push'); return head(bare); };
+  const fetch = async () => f.service.remote(f.repo, { type: 'fetch', remote: 'origin', token: (await f.service.snapshot(f.repo)).token });
+  await peerPush(); await fetch();
+  await f.git('commit', '--allow-empty', '-m', 'local change');
+  return { ...f, bare, head, force, peerPush, fetch };
+}
+
+test('force push requires the saved preference, destination permission, and explicit confirmation', async t => {
+  let enabled = false, allowed = false, reviewed;
+  const f = await forcePushFixture(t, {
+    forcePushEnabled: () => enabled,
+    authorize: async (_meta, target) => { if (target && !allowed) throw Error('remote write denied'); },
+    confirm: async item => { reviewed = item; return false; },
+  });
+  const before = await f.head(f.bare);
+  await assert.rejects(f.force({ confirmed: true }), /请先在 Git 设置/);
+  enabled = true;
+  await assert.rejects(f.force({ confirmed: true }), /remote write denied/);
+  assert.equal(reviewed, undefined);
+  allowed = true;
+  assert.equal((await f.force({ confirmed: true })).cancelled, true);
+  assert.equal(reviewed.ref, 'refs/heads/main');
+  assert.equal(reviewed.expected, before);
+  assert.equal(reviewed.head, await f.head(f.repo));
+  assert.equal(await f.head(f.bare), before);
+});
+
+test('force push rejects a remote advance during confirmation and pushes only the approved branch after fetch', async t => {
+  let afterReview;
+  const f = await forcePushFixture(t, { confirm: async () => { await afterReview?.(); return true; } });
+  await f.git('branch', 'other');
+  await f.git('tag', '-a', 'local-only', '-m', 'tag'); await f.git('config', 'push.followTags', 'true');
+  await f.git('config', 'remote.origin.push', 'refs/heads/other:refs/heads/other');
+  let incoming;
+  afterReview = async () => { incoming = await f.peerPush(); };
+  await assert.rejects(f.force(), /远端提交已变化/);
+  assert.equal(await f.head(f.bare), incoming);
+  await f.fetch();
+  afterReview = null;
+  const result = await f.force({ remote: 'forged', expected: 'forged', head: 'forged' });
+  assert.equal(result.state.upstream.trackingCommit, await f.head(f.repo));
+  assert.equal(await f.head(f.bare), await f.head(f.repo));
+  assert.equal(await gitAt(f.bare, 'for-each-ref', '--format=%(refname)', 'refs'), 'refs/heads/main');
+});
+
+test('force push child resolves only the reviewed URL despite additional push addresses or rewrites', async t => {
+  const f = await fixture(t);
+  const reviewed = 'https://fixture.invalid/Reviewed.git?mode=fixture';
+  const unrelated = 'https://other.invalid/Other.git';
+  await f.git('remote', 'add', 'origin', unrelated);
+  await f.git('remote', 'set-url', '--add', '--push', 'origin', unrelated);
+  await f.git('remote', 'set-url', '--add', '--push', 'origin', 'https://third.invalid/Other.git');
+  await f.git('config', `url.${unrelated}.insteadOf`, reviewed);
+  await f.git('config', 'remote.origin.mirror', 'true');
+  const env = { ...process.env, ...protectedPushEnvironment('origin', reviewed) };
+  const run = (...args) => execute('git', ['-C', f.repo, ...args], { env, encoding:'utf8', windowsHide:true });
+  assert.equal((await run('remote', 'get-url', '--push', '--all', 'origin')).stdout.trim(), reviewed);
+  assert.equal((await run('config', '--bool', '--get', 'remote.origin.mirror')).stdout.trim(), 'false');
+  assert.equal(await f.git('config', '--bool', '--get', 'remote.origin.mirror'), 'true');
+  assert.equal((await f.git('remote', 'get-url', '--push', '--all', 'origin')).split(/\r?\n/).length, 2);
+});
+
+test('force push refuses an unfetched branch, different or multiple push URLs, and changes during confirmation', async t => {
+  let afterReview;
+  const f = await forcePushFixture(t, { confirm: async () => { await afterReview?.(); return true; } });
+  const before = await f.head(f.bare), other = path.join(f.root, 'elsewhere.git');
+  await f.git('update-ref', '-d', 'refs/remotes/origin/main');
+  await assert.rejects(f.force(), /需要已获取的上游分支/);
+  await f.fetch();
+  await f.git('remote', 'set-url', '--push', 'origin', other);
+  await assert.rejects(f.force(), /唯一且与获取地址相同/);
+  await f.git('remote', 'set-url', '--add', '--push', 'origin', f.bare);
+  await assert.rejects(f.force(), /唯一且与获取地址相同/);
+  await f.git('config', '--unset-all', 'remote.origin.pushurl');
+  afterReview = async () => { await f.git('remote', 'set-url', '--push', 'origin', other); };
+  await assert.rejects(f.force(), /仓库状态已变化/);
+  assert.equal(await f.head(f.bare), before);
 });
 
 test('diverged Pull and credential-bearing remote failures are refused without leaking URLs', async t => {

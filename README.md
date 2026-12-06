@@ -2,7 +2,11 @@
 
 A Windows desktop workbench built with Electron, React, and Vite. Start a conversation and complete local tasks without creating a project; projects are optional and the last project can be archived or deleted. It brings project files, coding tasks, Git and pull-request workflows, installed skills, and MCP connections into one local application.
 
-## Current source: 1.3.66
+## Source and release status
+
+The `main` branch now contains source version **1.3.169**. This update syncs source only. The public Windows release remains **v1.3.66**, so the download and acceptance details below describe that release.
+
+This source sync excludes generated installers, local model weights, encoder-decoder model files, and local model/sandbox runtime payloads. Building a complete offline client requires those assets separately. The workspace-tools archives are included.
 
 Automatic model handoff now saves an enable switch and capability levels for three modes. Two consecutive same-class tool failures or an explicit assistance request can select a configured stronger model, then return to mode one to verify, refine, and continue the same task. Manual selection takes priority and cancellation stops the relay. Settings default to off/unranked; model names are not used to guess capability.
 

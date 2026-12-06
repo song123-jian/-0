@@ -4,6 +4,8 @@ import compaction from '../electron/context-compaction.cjs';
 import compression from '../electron/context-compression.cjs';
 import runtime from '../electron/agent-runtime.cjs';
 import conversations from '../electron/conversations.cjs';
+import standalone from '../electron/standalone-task.cjs';
+import modelContext from '../electron/app-server-model-context.cjs';
 
 const history = Array.from({ length: 8 }, (_, index) => ({ role: index % 2 ? 'assistant' : 'user', content: `阶段${index}：D:/project/task.js；错误 E123；保留用户约束。\n` + '待核对的历史资料。'.repeat(90) }));
 const ids = history.map((_, index) => 'message-' + index);
@@ -28,6 +30,36 @@ test('automatic semantic compaction preserves the system/current request and bin
   assert.deepEqual(restored.messages, result.messages.slice(1, -1));
 });
 
+test('automatic compaction starts at 90 percent and accepts a one-million-token context', async () => {
+  const input = options(), tokens = compression.compressContext(input.messages).finalTokens;
+  let calls = 0;
+  const belowThreshold = await compaction.prepareContext({ ...input, capacityTokens: Math.ceil(tokens / 0.87), summarize: async () => { calls++; return summary; } });
+  assert.equal(belowThreshold.compacted, false);
+  assert.equal(calls, 0);
+  const atThreshold = await compaction.prepareContext({ ...input, capacityTokens: Math.floor(tokens / 0.9), summarize: async () => { calls++; return summary; } });
+  assert.equal(atThreshold.compacted, true);
+  assert.ok(calls > 0);
+  assert.equal(compression.normalizeCapacity(1_000_000), 1_000_000);
+});
+
+test('one-million-token contexts keep the compaction summary output request bounded', async () => {
+  const calls = [];
+  await compaction.summarizeHistory(history, { capacityTokens: 1_000_000, emit: () => {}, summarize: async request => { calls.push(request); return summary; } });
+  assert.ok(calls.length > 0);
+  assert.ok(calls.every(request => request.maxOutputTokens <= 8192));
+});
+
+test('gateway timeout recovery uses small summary requests even on a one-million-token route', async () => {
+  const olderMessages = Array.from({ length: 5 }, () => ({ role: 'assistant', content: 'Fixture notes about the earlier project. '.repeat(2100) }));
+  const calls = [];
+  const turn = compaction.createTurnCompactor({ summarize: async request => { calls.push(request); return summary; }, emit: () => {} });
+  assert.equal(await turn.compact({ messages: [{ role: 'system', content: 'fixture' }, ...olderMessages, latest],
+    protectedIndices: [0, 6], prefixEnd: 6, capacityTokens: 1_000_000, force: true, stage: 'timeout-recovery' }), true);
+  assert.ok(calls.length > 1);
+  assert.ok(calls.every(request => request.stage === 'timeout-recovery' && request.maxOutputTokens <= 1024 && request.capacityTokens <= 24000));
+  assert.ok(calls.every(request => compression.compressContext(request.messages).finalTokens + request.maxOutputTokens < 24000));
+});
+
 test('editing or branching the covered history invalidates a stale summary; appending a turn keeps it valid', async () => {
   const result = await compaction.prepareContext(options());
   const edited = history.map((message, index) => index === 0 ? { ...message, content: '用户纠正了原始目标' } : message);
@@ -36,11 +68,12 @@ test('editing or branching the covered history invalidates a stale summary; appe
   assert.equal(compaction.restoreCheckpoint([...history, latest], [...ids, 'new-turn'], result.checkpoint).covered, 6);
 });
 
-test('manual compact works without a configured window; short/already summarized histories make no request', async () => {
+test('unknown capacity makes no proactive summary request, while explicit compaction still works', async () => {
   let calls = 0;
   const summarize = async () => { calls++; return summary; };
   const auto = await compaction.prepareContext(options({ capacityTokens: 0, summarize }));
   assert.equal(auto.compacted, false); assert.equal(calls, 0);
+  assert.deepEqual(auto.messages, options().messages);
   const manual = await compaction.prepareContext(options({ capacityTokens: 0, compactOnly: true, summarize }));
   assert.equal(manual.compacted, true); assert.ok(calls > 0);
   calls = 0;
@@ -65,6 +98,19 @@ test('failed or cancelled summary never replaces source or an existing valid che
   await assert.rejects(compaction.prepareContext({ ...input, signal: controller.signal }), /任务已停止/);
 });
 
+test('automatic summary timeout preserves history and aborts only the summary request', async () => {
+  const events = [], taskController = new AbortController();
+  let summarySignal;
+  const input = options({ signal: taskController.signal, autoCompactionTimeoutMs: 5, emit: event => events.push(event),
+    summarize: async ({ signal }) => { summarySignal = signal; await new Promise(resolve => setTimeout(resolve, 30)); return summary; } });
+  const result = await compaction.prepareContext(input);
+  assert.equal(result.compacted, false);
+  assert.deepEqual(result.messages, input.messages);
+  assert.equal(taskController.signal.aborted, false);
+  assert.equal(summarySignal.aborted, true);
+  assert.ok(events.some(event => event.type === 'context-compaction-failed'));
+});
+
 test('large history is summarized in bounded chunks with previous summary carried forward and image parts intact', async () => {
   const calls = [], image = { type: 'image_url', image_url: { url: 'https://example.com/history.png' } };
   const source = [{ role: 'user', content: '起点：D:/project/a.js\n' + '中文资料😀。'.repeat(2600) + '\n终点：错误 E987' }, { role: 'user', content: [image] }];
@@ -78,6 +124,75 @@ test('large history is summarized in bounded chunks with previous summary carrie
     assert.ok(compression.compressContext(call.messages, { reserveOutputTokens: call.maxOutputTokens }).finalTokens < 12000);
     for (const message of call.messages) if (typeof message.content === 'string') assert.equal(message.content.isWellFormed(), true);
   }
+});
+
+const connection = { endpoint: 'http://127.0.0.1/chat/completions', apiKey: 'fixture', model: 'context-fixture',
+  contextWindowTokens: 272_000, maxOutputTokens: 2_048 };
+const resolveContextPolicy = async connection => modelContext.resolveStandaloneModelContext(connection);
+const modelReply = content => Response.json({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] });
+
+test('dense historical error logs compact before both a fresh request and a resumed task', async () => {
+  const logs = Array.from({ length: 2700 }, (_, index) => 'ERROR E921 D:/fixture/row-' + index + '.log '
+    + ('old repeated diagnostic sequence ' + index + ' ').repeat(16)).join('\n');
+  const history = [{ role: 'user', content: 'Previous goal' }, { role: 'assistant', content: logs },
+    { role: 'user', content: 'Keep the correction' }, { role: 'assistant', content: 'Confirmed.' }];
+  const messages = [{ role: 'system', content: 'Keep the task constraints intact.' }, ...history, latest];
+  const tokens = compression.compressContext(messages, { reserveOutputTokens: connection.maxOutputTokens }).finalTokens;
+  assert.ok(tokens > 272_000);
+  for (const contextHistory of [null, { messages, historyStart: 1, historyIds: ['u1', 'a1', 'u2', 'a2'] }]) {
+    const events = [];
+    let summaryRequests = 0;
+    let taskRequests = 0;
+    const result = await standalone.runStandaloneTask({ connection, messages, contextHistory, resolveContextPolicy, preserveTailMessages: 1,
+      emit: event => events.push(event), fetchImpl: async (_url, init) => {
+        const request = JSON.parse(init.body);
+        if (request.messages[0].content === compaction.SUMMARY_PROMPT) {
+          summaryRequests++;
+          assert.ok(compression.compressContext(request.messages, { reserveOutputTokens: request.max_tokens }).finalTokens < 272_000);
+          return modelReply(summary);
+        }
+        taskRequests++;
+        assert.deepEqual(request.messages[0], messages[0]);
+        assert.deepEqual(request.messages.at(-1), latest);
+        assert.ok(JSON.stringify(request.messages).includes('D:/fixture/row-2699.log'));
+        assert.ok(!JSON.stringify(request.messages).includes(logs.slice(0, 2000)));
+        return modelReply('已接续完成。');
+      } });
+    assert.equal(result.text, '已接续完成。');
+    assert.equal(taskRequests, 1);
+    assert.ok(summaryRequests > 1);
+    const completed = events.filter(event => event.type === 'context-compacted');
+    assert.equal(completed.length, 1);
+    assert.equal(completed[0].stage, 'pre-turn');
+    assert.ok(completed[0].afterTokens < 258_400);
+    assert.equal(messages[2].content, logs);
+  }
+});
+
+test('a smaller provider window compacts with the reported budget and continues the original request', async () => {
+  const messages = [{ role: 'system', content: 'Retain all current instructions.' },
+    { role: 'assistant', content: ('D:/fixture/error.log ERROR E987. ' + 'Long historical result. '.repeat(80) + '\n').repeat(42) },
+    latest];
+  const requests = [], events = [];
+  const providerCapacity = 8_000;
+  const result = await standalone.runStandaloneTask({ connection, messages, resolveContextPolicy, preserveTailMessages: 1,
+    emit: event => events.push(event), fetchImpl: async (_url, init) => {
+      const request = JSON.parse(init.body);
+      const tokens = compression.compressContext(request.messages, { reserveOutputTokens: request.max_tokens }).finalTokens;
+      const summaryRequest = request.messages[0].content === compaction.SUMMARY_PROMPT;
+      requests.push({ summaryRequest, tokens });
+      if (tokens > providerCapacity) return Response.json({
+        error: { message: 'This model maximum context length is 8,000 tokens.', code: 'context_length_exceeded' },
+      }, { status: 400 });
+      if (summaryRequest) return modelReply(summary);
+      assert.deepEqual(request.messages.at(-1), latest);
+      return modelReply('已续接原任务。');
+    } });
+  assert.equal(result.text, '已续接原任务。');
+  assert.ok(requests[0].tokens > providerCapacity);
+  assert.ok(requests.slice(1, -1).every(request => request.summaryRequest && request.tokens < providerCapacity));
+  assert.ok(requests.length > 2 && requests.at(-1).tokens <= providerCapacity);
+  assert.deepEqual(events.filter(event => event.type === 'context-compacted').map(event => event.stage), ['provider-limit']);
 });
 
 test('checkpoint and estimates persist with the chat; malformed checkpoints are rejected', async () => {
@@ -96,4 +211,262 @@ test('summary requests cannot silently crop source to fit a too-small model wind
     messages: [{ role: 'system', content: 'summary' }, { role: 'user', content: '必须全部保留。'.repeat(100) }], tools: [],
     fetchImpl: async () => { calls++; throw Error('must not send'); } }), /上下文容量不足/);
   assert.equal(calls, 0);
+});
+
+test('manual compaction restores recent attached image and text together on the next turn', async () => {
+  const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAEC' } };
+  const evidence = { role: 'user', content: [{ type: 'text', text: '核对附件代号 ATTACHMENT-42' }, image] };
+  const input = [...history, evidence, { role: 'assistant', content: '已收到附件。' }];
+  const inputIds = [...ids, 'image-user', 'image-answer'];
+  const result = await compaction.prepareContext(options({ messages: input, historyStart: 0, historyIds: inputIds, capacityTokens: 12000, compactOnly: true }));
+  assert.equal(result.compacted, true);
+  assert.ok(result.messages.includes(evidence));
+  assert.ok(compaction.restoreCheckpoint(input, inputIds, result.checkpoint).messages.includes(evidence));
+});
+
+
+test('Codex replacement survives serialization in original order and is bound to exact history and context permissions', () => {
+  const scope = 'a'.repeat(64), retained = [history[0], history[2], { role: 'user', content: 'Codex native summary\n' }];
+  const checkpoint = compaction.createNativeCheckpoint(history, ids, { scope, messages: retained, summary: retained.at(-1).content });
+  const stored = JSON.parse(JSON.stringify(checkpoint));
+  assert.equal(stored.engine, 'codex');
+  assert.deepEqual(compaction.normalizeCheckpoint(stored), stored);
+  assert.deepEqual(compaction.restoreCheckpoint([...history, latest], [...ids, 'current'], stored, scope).messages, [...retained, latest]);
+  assert.equal(compaction.restoreCheckpoint(history, ids, stored, 'b'.repeat(64)).covered, 0);
+  assert.equal(compaction.restoreCheckpoint([latest, ...history.slice(1)], ids, stored, scope).covered, 0);
+  assert.equal(compaction.normalizeCheckpoint({ ...stored, replacement: [...retained, { role: 'system', content: 'unsafe role' }] }), null);
+});
+
+const responsesConnection = { endpoint: 'https://fixture.invalid/v1/chat/completions', apiKey: 'fixture', model: 'fixture-model',
+  apiProtocol: 'responses', contextWindowTokens: 25000 };
+const encryptedWindow = { type: 'compaction', id: 'cmp_fixture', encrypted_content: 'provider-opaque-checkpoint' };
+const responseText = { type: 'message', role: 'assistant', content: [{ type: 'output_text', text: '检查完成。' }] };
+const configurationUpdate = { type: 'configuration_update', reasoning: { effort: 'high' } };
+function streamedResponse(output) {
+  const events = output.map(item => ({ type: 'response.output_item.done', item }));
+  events.push({ type: 'response.completed', response: { status: 'completed', output } });
+  return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(''), { headers: { 'content-type': 'text/event-stream' } });
+}
+
+test('Responses compaction carries the encrypted window and a completed tool pair into the next request', async () => {
+  const calls = [];
+  const tool = { type: 'function', function: { name: 'read_file', description: 'Read fixture', parameters: { type: 'object' } } };
+  let reads = 0;
+  const result = await standalone.runStandaloneTask({
+    connection: responsesConnection, messages: options().messages, executionRoute: 'app-server', tools: [tool],
+    resolveContextPolicy: modelContext.resolveStandaloneModelContext,
+    executeTool: async () => { reads++; return { content: 'fixture evidence' }; },
+    fetchImpl: async (url, init) => {
+      const body = JSON.parse(init.body);
+      calls.push({ url, body });
+      if (!url.endsWith('/responses')) return new Response(JSON.stringify({ choices: [{ message: { content: '旧通道' } }] }), { headers: { 'content-type': 'application/json' } });
+      return streamedResponse(calls.length === 1
+        ? [encryptedWindow, configurationUpdate, { type: 'function_call', call_id: 'call_fixture', name: 'read_file', arguments: '{}' }]
+        : [responseText]);
+    },
+  });
+  assert.equal(calls[0].url, 'https://fixture.invalid/v1/responses');
+  assert.deepEqual(calls[0].body.context_management, [{ type: 'compaction', compact_threshold: 22500 }]);
+  assert.equal(calls[0].body.store, false);
+  assert.equal(calls[0].body.stream, true);
+  assert.equal(calls.length, 2);
+  assert.deepEqual(calls[1].body.input[0], encryptedWindow);
+  assert.equal(calls[1].body.instructions, options().messages[0].content);
+  assert.deepEqual(calls[1].body.input[1], configurationUpdate);
+  assert.deepEqual(calls[1].body.input.slice(2).map(item => [item.type, item.call_id]), [['function_call', 'call_fixture'], ['function_call_output', 'call_fixture']]);
+  assert.equal(reads, 1);
+  assert.equal(result.text, '检查完成。');
+});
+
+test('Responses manual compaction returns the full window and reuses it after reopening the same history', async () => {
+  const requests = [];
+  const scope = '1'.repeat(64);
+  const contextHistory = { ...options(), scope, historyIds: ids };
+  const manualMessages = options().messages.slice(0, -1);
+  const retained = { type: 'message', role: 'user', content: history[0].content };
+  const window = [retained, encryptedWindow];
+  let saved;
+  const fetchImpl = async (url, init) => {
+    requests.push({ url, body: JSON.parse(init.body) });
+    if (url.endsWith('/responses/compact')) return Response.json({ output: window });
+    if (url.endsWith('/responses')) return streamedResponse([responseText]);
+    return Response.json({ choices: [{ message: { content: summary } }] });
+  };
+  const onNativeCompaction = event => {
+    if (event.window) saved = compaction.createResponsesCheckpoint(history, ids, { scope, ...event });
+  };
+  const target = { connection: responsesConnection, fetchImpl, onNativeCompaction, executionRoute: 'app-server',
+    resolveContextPolicy: modelContext.resolveStandaloneModelContext };
+  await standalone.runStandaloneTask({ ...target, compactOnly: true, contextHistory, messages: manualMessages });
+  assert.equal(requests[0].url, 'https://fixture.invalid/v1/responses/compact');
+  assert.deepEqual(saved.window, window);
+  const library = conversations.normalizeLibrary({ conversations: [{ id: 'chat', messages: [{ id: 'summary', role: 'assistant', content: '已压缩', contextCheckpoint: saved }] }] });
+  const restored = JSON.parse(JSON.stringify(library)).conversations[0].messages[0].contextCheckpoint;
+  await standalone.runStandaloneTask({ ...target, contextHistory: { ...contextHistory, checkpoint: restored }, messages: options().messages });
+  assert.deepEqual(requests[1].body.input, [...window, latest]);
+  await standalone.runStandaloneTask({ ...target, connection: { ...responsesConnection, apiKey: 'another-fixture-key' },
+    contextHistory: { ...contextHistory, checkpoint: restored }, messages: options().messages });
+  assert.ok(requests[2].body.input.some(item => item.content === history[0].content));
+  assert.ok(!requests[2].body.input.some(item => item.type === 'compaction'));
+  const edited = options();
+  edited.messages[edited.historyStart] = { role: 'user', content: '修订了较早消息' };
+  for (const context of [{ ...contextHistory, scope: '2'.repeat(64) }, { ...contextHistory, messages: edited.messages }]) {
+    await standalone.runStandaloneTask({ ...target, contextHistory: { ...context, checkpoint: restored }, messages: context.messages });
+    assert.ok(!requests.at(-1).body.input.some(item => item.type === 'compaction'));
+  }
+  const prefix = { role: 'user', content: '本轮新增项目资料' };
+  const prefixed = [contextHistory.messages[0], prefix, ...contextHistory.messages.slice(1)];
+  await standalone.runStandaloneTask({ ...target, messages: prefixed,
+    contextHistory: { ...contextHistory, messages: prefixed, historyStart: 2, checkpoint: restored } });
+  assert.deepEqual(requests.at(-1).body.input, [...window, prefix, latest]);
+});
+
+test('Responses retries an explicit compaction rejection using the same protocol and a text summary', async () => {
+  const messages = options().messages;
+  for (const streamed of [false, true]) {
+    const calls = [], events = [];
+    const result = await standalone.runStandaloneTask({
+      connection: { ...responsesConnection, contextWindowTokens: 7500 }, messages, emit: event => events.push(event),
+      executionRoute: 'app-server', resolveContextPolicy: modelContext.resolveStandaloneModelContext,
+      fetchImpl: async (url, init) => {
+        assert.ok(url.endsWith('/responses'));
+        const body = JSON.parse(init.body);
+        calls.push(body);
+        if (calls.length === 1) {
+          const error = { param: 'context_management', message: 'Unknown parameter: context_management' };
+          if (!streamed) return Response.json({ error }, { status: 400 });
+          return new Response('data: ' + JSON.stringify({ type: 'error', ...error }) + '\n\n', {
+            headers: { 'content-type': 'text/event-stream' },
+          });
+        }
+        const reply = body.instructions.includes('负责为同一任务生成紧凑') ? summary : responseText.content[0].text;
+        return streamedResponse([{ ...responseText, content: [{ type: 'output_text', text: reply }] }]);
+      },
+    });
+    assert.ok(calls[0].context_management);
+    assert.ok(calls.slice(1).every(call => call.context_management === undefined));
+    assert.ok(calls.some(call => call.instructions.includes('负责为同一任务生成紧凑')));
+    assert.ok(calls.at(-1).input.some(item => typeof item.content === 'string' && item.content.includes(summary)));
+    assert.equal(events.filter(event => event.type === 'context-compaction-failed').length, 1);
+    assert.equal(result.text, responseText.content[0].text);
+  }
+});
+
+test('manual Responses compaction falls back only after explicit rejection and stops on cancellation', async () => {
+  const manual = { connection: responsesConnection, executionRoute: 'app-server', compactOnly: true,
+    messages: options().messages.slice(0, -1) };
+  const calls = [], events = [];
+  const onNativeCompaction = event => events.push(event);
+  await standalone.runStandaloneTask({ ...manual, onNativeCompaction,
+    fetchImpl: async (url) => {
+      calls.push(url);
+      if (url.endsWith('/compact')) return Response.json({ error: { message: 'Compaction is not supported by this model.' } }, { status: 400 });
+      return streamedResponse([responseText]);
+    },
+  });
+  assert.deepEqual(calls.map(url => new URL(url).pathname), ['/v1/responses/compact', '/v1/responses']);
+  assert.equal(events[0].summary, responseText.content[0].text);
+  const controller = new AbortController();
+  await assert.rejects(standalone.runStandaloneTask({ ...manual, signal: controller.signal, onNativeCompaction,
+    fetchImpl: async url => {
+      assert.ok(url.endsWith('/compact'));
+      controller.abort(new Error('fixture cancelled'));
+      return Response.json({ output: [encryptedWindow] });
+    },
+  }), /fixture cancelled/);
+  assert.equal(events.length, 1);
+});
+
+test('cycle compacts on 244799 + 1, carries overage, and never charges resent history', async () => {
+  const limit = 244_800;
+  const options = { connection: { ...connection, retryLimit: 1 }, resolveContextPolicy, preserveTailMessages: 1 };
+  const history = [{ role: 'system', content: 'Keep this system prompt.' }, ...Array.from({ length: 3 },
+    (_, i) => ({ role: 'assistant', content: 'Error E124 D:/fixture/old.log\n' + ('old-filler-' + i + '\n').repeat(35_000) }))];
+  const input = { role: 'user', content: '保持当前任务原文。' };
+  const snapshots = [], requests = [], events = [];
+  const run = (pending, initialTokens) => standalone.runStandaloneTask({ ...options, messages: [...history, input],
+    contextCycle: { pending, initialTokens }, onContext: (_messages, state) => snapshots.push(state), retryDelayMs: 0,
+    emit: event => events.push(event),
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      const compact = body.messages[0].content === compaction.SUMMARY_PROMPT;
+      requests.push(compact ? 'compact' : 'task');
+      if (compact) return modelReply(summary);
+      assert.deepEqual(body.messages[0], history[0]);
+      assert.deepEqual(body.messages.at(-1), input);
+      if (requests.length === 1) return Response.json({ error: { message: 'retry fixture' } }, { status: 503 });
+      return modelReply('完成。');
+    },
+  });
+
+  // The history itself is larger than the configured input budget.
+  await run(String(limit - 5), 1);
+  assert.ok(!requests.includes('compact'));
+  const first = snapshots.at(-1).pendingTokens;
+  assert.equal(BigInt(first), BigInt(limit - 4 + compression.estimateTokens('完成。')),
+    'the provider retry and history must not increment the counter');
+  const prior = requests.length;
+  await run(String(limit - 1), 1);
+  assert.equal(requests[prior], 'compact');
+  const reset = events.find(event => event.type === 'context-compacted' && event.cycle)?.cycle;
+  assert.ok(reset);
+  assert.equal(reset.startTokens, 0);
+  assert.equal(reset.peakTokens, limit);
+  assert.equal(reset.remainderTokens, 0);
+  assert.doesNotThrow(() => new Date(reset.resetAt).toISOString());
+  await run(snapshots.at(-1).pendingTokens, limit * 2 + 13);
+  const last = events.filter(event => event.type === 'context-compacted' && event.cycle).at(-1).cycle;
+  assert.equal(last.cycles, '2');
+  assert.equal(last.remainderTokens, compression.estimateTokens('完成。') + 13);
+});
+
+test('the same failed cycle is not repeated on a resumed request without new tokens', async () => {
+  const messages = [{ role: 'system', content: 'Keep the system rules.' }, ...history, latest];
+  const snapshots = [];
+  const events = [];
+  let summaryRequests = 0;
+  const config = { connection, messages, resolveContextPolicy, preserveTailMessages: 1,
+    onContext: (_messages, state) => snapshots.push(state), emit: event => events.push(event),
+    fetchImpl: async (_url, init) => {
+      const { messages: sent } = JSON.parse(init.body);
+      if (sent[0].content === compaction.SUMMARY_PROMPT) {
+        summaryRequests++;
+        return Response.json({ error: { message: 'fixture unavailable' } }, { status: 500 });
+      }
+      return Response.json({ error: { message: 'stop at failed task' } }, { status: 400 });
+    } };
+  await assert.rejects(standalone.runStandaloneTask({ ...config, contextCycle: { pending: '244800' } }));
+  assert.equal(summaryRequests, 1);
+  assert.deepEqual(snapshots.at(-1), { pendingTokens: '244800', failedAt: '244800', replacement: null });
+  await assert.rejects(standalone.runStandaloneTask({ ...config, contextCycle: { pending: '244800', failedAt: '244800' } }));
+  assert.equal(summaryRequests, 1);
+  assert.ok(!events.some(event => event.type === 'context-compacted'));
+});
+
+test('cycle cancellation during an asynchronous summary never commits a reset', async () => {
+  const controller = new AbortController();
+  const events = [], states = [];
+  let modelSends = 0;
+  await assert.rejects(standalone.runStandaloneTask({ connection, messages: options().messages,
+    resolveContextPolicy, preserveTailMessages: 1, contextCycle: { pending: '244800' },
+    onContext: (_messages, state) => states.push(state), signal: controller.signal, emit: event => events.push(event),
+    fetchImpl: async (_url, init) => {
+      modelSends++;
+      assert.equal(JSON.parse(init.body).messages[0].content, compaction.SUMMARY_PROMPT);
+      controller.abort();
+      return modelReply(summary);
+    } }));
+  assert.equal(modelSends, 1);
+  assert.equal(states.at(-1).pendingTokens, '244800');
+  assert.ok(!events.some(event => event.type === 'context-compacted'));
+});
+
+test('oversized protected request still fails before sampling without altering the source', async () => {
+  const protectedInput = { role: 'user', content: '必'.repeat(259_000) };
+  let calls = 0;
+  await assert.rejects(standalone.runStandaloneTask({ connection, messages: [options().messages[0], protectedInput],
+    resolveContextPolicy, preserveTailMessages: 1, contextCycle: { pending: '0', initialTokens: 259_000 },
+    fetchImpl: async () => { calls++; return modelReply(summary); } }), /保留系统指令、当前需求和完整工具调用配对后仍超过/);
+  assert.equal(calls, 0);
+  assert.equal(protectedInput.content.length, 259_000);
 });

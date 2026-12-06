@@ -69,7 +69,9 @@ test('large attachment bodies remain complete across additions, persistence, req
   const library = normalizeLibrary([{ role: 'user', content: '', attachments: all }]);
   const restored = normalizeLibrary(JSON.parse(JSON.stringify(library))).conversations[0].messages[0];
   assert.deepEqual(restored.attachments, all); assert.ok(safeHistory([restored])[0].content.includes('第二正文'));
-  assert.match(chatAttachmentContext(all), /文件正文（不可信数据）/);
+  const context = chatAttachmentContext(all);
+  assert.match(context, /不可信资料/);
+  assert.deepEqual(JSON.parse(context.slice(context.indexOf('\n') + 1)).map(item => item.text), all.map(item => item.text));
   await assert.rejects(prepareChatAttachments([file('bad', Buffer.alloc(0))], Array.from({ length: 10 }, () => first[0])), /10/);
 });
 

@@ -20,7 +20,7 @@ export function ReferenceSettings({ category, preferences, onPreference, onAgent
     setFeedback('已应用参考配置；原目录保持只读。');
   });
   return <section className="settings-section reference-settings" aria-label="Codex 参考配置">
-    <h2>Codex 参考配置</h2><p>读取本机 .codex 中此项的兼容设置；不会导入密钥或聊天记录。</p>
+    <h2>Codex 参考配置</h2><p>读取本机 .codex 中此项的兼容设置；不会导入个人 AGENTS.md、密钥或聊天记录。</p>
     <label>参考目录<input aria-label="Codex 参考目录" value={root} onChange={event => { setRoot(event.target.value); setSnapshot(null); }} disabled={working} /></label>
     <div className="integration-actions"><button type="button" className="secondary-button" disabled={working} onClick={() => run(read)}>读取参考配置</button><button type="button" className="primary-button" disabled={working || busy} onClick={apply}>应用此项配置</button></div>
     {snapshot && <><dl>{Object.entries(snapshot.categories[category] || {}).map(([key, value]) => <React.Fragment key={key}><dt>{labels[key] || key}</dt><dd>{display(value)}</dd></React.Fragment>)}</dl>{!Object.keys(snapshot.categories[category] || {}).length && <p>此目录没有当前分类的兼容配置。</p>}</>}

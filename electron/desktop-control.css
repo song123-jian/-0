@@ -10,4 +10,11 @@ button { flex: none; padding: 8px 18px; border: 1px solid #a4b7d6; border-radius
 button:hover { background: #364967; }
 button:focus-visible { outline: 2px solid #b7d1ff; outline-offset: 2px; }
 button:disabled { opacity: .7; cursor: default; }
+:root[data-theme="light"] { color-scheme: light; }
+:root[data-theme="light"] body { background: #ffffff; color: #1b2825; }
+:root[data-theme="light"] main { border-color: #d9e2de; }
+:root[data-theme="light"] #hint { color: #53645e; }
+:root[data-theme="light"] button { border-color: #cbd7d2; background: #f4f8f6; color: #1b2825; }
+:root[data-theme="light"] button:hover { background: #e8f1ec; }
+button:focus-visible { outline-color: var(--accent, #b7d1ff); }
 @media (max-width: 380px) { main { gap: 8px; padding-inline: 10px; } strong { font-size: 12px; } button { padding-inline: 10px; } }

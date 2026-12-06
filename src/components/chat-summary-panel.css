@@ -1,0 +1,50 @@
+.chat-summary-panel {
+  position: absolute;
+  z-index: 40;
+  inset-block-start: calc(50% + 23px);
+  inset-inline-end: 8px;
+  inline-size: min(302px, calc(100% - 16px));
+  max-block-size: min(55vh, 340px);
+  overflow: auto;
+  overscroll-behavior: contain;
+  padding: 10px 18px 12px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: var(--paper);
+  color: var(--ink);
+  box-shadow: 0 4px 22px #0000000a, 0 1px 5px #00000008;
+  font-size: calc(13px + var(--font-step, 0px));
+}
+.chat-summary-panel section + section { margin-block-start: 16px; }
+.chat-summary-panel header { display: flex; min-height: 28px; align-items: center; justify-content: space-between; gap: 8px; }
+.chat-summary-panel header .icon-button { color: var(--muted); }
+.chat-summary-panel h2 { margin: 0; font-size: 1em; color: var(--muted); font-weight: 500; }
+.chat-summary-section-toggle { display: flex; min-height: 28px; align-items: center; gap: 5px; padding: 0; border: 0; background: transparent; color: var(--muted); font: inherit; }
+.chat-summary-section-toggle:hover { color: var(--ink); }
+.chat-summary-section-toggle svg { transition: transform .12s; }
+.chat-summary-section-toggle[aria-expanded="true"] .lucide-chevron-right { transform: rotate(90deg); }
+.chat-summary-section-toggle[aria-expanded="false"] .lucide-chevron-down { transform: rotate(-90deg); }
+.chat-summary-panel p { margin: 4px 0; color: var(--muted); }
+.chat-summary-panel ul { list-style: none; margin: 0; padding: 0; }
+.chat-summary-panel li button, .chat-summary-more { min-height: 28px; padding: 4px 2px; background: transparent; color: var(--muted); border: 0; border-radius: 5px; font: inherit; }
+.chat-summary-panel li button, .chat-summary-more { display: flex; inline-size: 100%; align-items: center; gap: 10px; text-align: start; }
+.chat-summary-panel li svg { flex: none; color: var(--muted); }
+.chat-summary-panel li span { min-inline-size: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-summary-panel li button:hover, .chat-summary-more:not(:disabled):hover { background: var(--surface-strong); color: var(--ink); }
+.chat-summary-more:disabled { opacity: .6; }
+.chat-summary-agent { display: flex; justify-content: space-between; gap: 10px; padding-block: 3px; }
+.chat-summary-agent small { flex: none; color: var(--muted); }
+.chat-summary-create-row, .chat-summary-create-menu button {
+  border: 0;
+  background: transparent;
+  color: var(--ink);
+  font: inherit;
+  cursor: pointer;
+  border-radius: 5px;
+  padding: 5px 6px;
+}
+.chat-summary-create-row { padding-inline: 0; color: var(--muted); }
+.chat-summary-create-row:disabled { cursor: default; opacity: .65; }
+.chat-summary-create-menu { margin-block: 4px; padding: 3px; border: 1px solid var(--line); border-radius: 7px; }
+.chat-summary-create-menu button { display: flex; inline-size: 100%; align-items: center; gap: 8px; text-align: start; }
+.chat-summary-create-row:not(:disabled):hover, .chat-summary-create-menu button:is(:hover, :focus-visible) { background: var(--surface-strong); }

@@ -44,27 +44,32 @@ function createTerminalSessions({ getWorkspaceRoot, getEnvironment = () => proce
     if (error) send(session, { type: 'error', message: error });
   };
 
-  const start = async (webContents) => {
-    const existing = [...sessions.values()].find((session) => session.webContents === webContents);
-    if (existing) return { sessionId: existing.id, directory: existing.directory };
+  const start = async (webContents, instanceId = 'default') => {
+    if (typeof instanceId !== 'string' || !/^[a-z0-9-]{1,48}$/i.test(instanceId)) throw new Error('终端实例无效。');
     const directory = getWorkspaceRoot();
     if (!directory) throw new Error('当前工作区不可用。');
+    const environment = await getEnvironment();
+    if (directory !== getWorkspaceRoot() || webContents.isDestroyed()) throw new Error('当前项目已变化，请重新打开终端。');
+    const owned = [...sessions.values()].filter((session) => session.webContents === webContents);
+    const existing = owned.find((session) => session.instanceId === instanceId && session.directory === directory);
+    if (existing) return existing.ready;
+    if (owned.length >= 4) throw new Error('请关闭暂时不用的终端后再打开。');
     const markerText = `SCODEX_${crypto.randomBytes(18).toString('hex')}:`;
     const marker = `${OUTPUT_START}${markerText}`;
     const executable = shellPath || path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'WindowsPowerShell', 'v1.0', 'powershell.exe');
     const script = buildPowerShellServerScript(markerText);
     const child = spawnProcess(executable, ['-NoLogo', '-NoProfile', '-ExecutionPolicy', 'Bypass', '-EncodedCommand', Buffer.from(script, 'utf16le').toString('base64')], {
       cwd: directory,
-      env: { ...process.env, ...(await getEnvironment()), SCODEX_TERMINAL_PROMPT_MARKER: markerText },
+      env: { ...process.env, ...environment, SCODEX_TERMINAL_PROMPT_MARKER: markerText },
       stdio: ['pipe', 'pipe', 'pipe'],
       windowsHide: true,
     });
-    const session = { id: crypto.randomUUID(), webContents, child, directory, marker, output: '' };
+    const session = { id: crypto.randomUUID(), webContents, child, directory, instanceId, marker, output: '' };
     sessions.set(session.id, session);
     child.stdout.setEncoding('utf8');
     child.stderr.setEncoding('utf8');
 
-    return new Promise((resolve, reject) => {
+    session.ready = new Promise((resolve, reject) => {
       let ready = false;
       let settled = false;
       const timeout = setTimeout(() => fail('PowerShell 启动超时。'), 8_000);
@@ -116,11 +121,13 @@ function createTerminalSessions({ getWorkspaceRoot, getEnvironment = () => proce
       });
       child.stdin.on('error', () => finish(session));
     });
+    return session.ready;
   };
 
   const write = (webContents, sessionId, command) => {
     const session = sessions.get(sessionId);
     if (!session || session.webContents !== webContents) throw new Error('终端会话已关闭。');
+    if (session.directory !== getWorkspaceRoot()) throw new Error('无法向其他项目的终端发送命令。');
     if (typeof command !== 'string' || command.length > MAX_COMMAND_LENGTH || /[\r\n\x00]/.test(command)) {
       throw new Error(`每次只能输入一行命令，最多 ${MAX_COMMAND_LENGTH} 个字符。`);
     }

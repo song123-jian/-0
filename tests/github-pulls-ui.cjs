@@ -5,17 +5,20 @@ const { spawn, execFile } = require('node:child_process');
 const execFileAsync = require('node:util').promisify(execFile);
 const { connect, wait, freePort } = require('./agent-workflow-ui.cjs');
 const { startGitHubFixture } = require('./github-pulls-fixture.cjs');
-const root = path.resolve(__dirname, '..'), version = '1.3.19', json = JSON.stringify;
+const root = path.resolve(__dirname, '..'), version = process.env.SCODEX_PR_VERSION || '1.3.19', json = JSON.stringify;
 const executable = path.resolve(process.env.SCODEX_PR_EXE || path.join(root, 'release/pr-flow-20261030/candidate/Scodex-Workbench-' + version + '-x64.exe'));
 const output = path.resolve(process.env.SCODEX_PR_OUTPUT || path.join(root, 'release/pr-flow-20261030/candidate-ui'));
 const entryOnly = process.env.SCODEX_PR_SCOPE === 'entry';
+const preferencesOnly = process.env.SCODEX_PR_SCOPE === 'preferences';
 const fixture = path.join(os.tmpdir(), 'scodex-pr-ui-' + crypto.randomUUID());
 const profile = path.join(fixture, 'profile'), project = path.join(fixture, 'project'), home = path.join(fixture, 'scodex'), plain = path.join(fixture, 'plain');
 const report = { status: 'running', version, executable, fixture, scope: entryOnly ? 'entry' : 'full', checks: [], environment: { platform: os.platform(), release: os.release(), node: process.version }, limitations: ['Actual packaged EXE/React/IPC, Windows safeStorage, native confirmation and real Git repository.', 'GitHub API and repository state are supplied by a loopback compatible service; no public account, repository, real branch protection or model request is tested.', 'CDP drives renderer interactions; native confirmations are clicked only for this test application PID.'] };
+if (preferencesOnly) report.scope = 'preferences';
 let child, cdp, socket, browserSocket, port, appPid, github;
 const save = () => fs.writeFile(path.join(output, 'github-pulls-ui-verification.json'), json(report, null, 2) + '\n');
 const ev = expression => cdp.evaluate(expression);
-const git = async (...args) => (await execFileAsync('git', ['-c', 'core.hooksPath=' + path.join(fixture, 'hooks'), '-c', 'commit.gpgSign=false', '-C', project, ...args], { windowsHide: true, encoding: 'utf8' })).stdout.trim();
+const gitIn = async (directory, ...args) => (await execFileAsync('git', ['-c', 'core.hooksPath=' + path.join(fixture, 'hooks'), '-c', 'commit.gpgSign=false', '-C', directory, ...args], { windowsHide: true, encoding: 'utf8' })).stdout.trim();
+const git = (...args) => gitIn(project, ...args);
 async function check(name, fn) { report.currentCheck = name; await save(); const evidence = await fn(); report.checks.push({ name, status: 'passed', evidence }); await save(); console.log('PASS ' + name); }
 async function clickSelector(selector) { await wait(() => ev('(()=>{const e=document.querySelector(' + json(selector) + ');if(!e||e.disabled)return false;e.click();return true})()'), selector); }
 const click = label => clickSelector('[aria-label="' + label + '"]');
@@ -24,7 +27,17 @@ async function input(label, value) { await ev('(()=>{const e=document.querySelec
 async function select(label, value) { await ev('(()=>{const e=document.querySelector(' + json('[aria-label="' + label + '"]') + ');e.value=' + json(value) + ';e.dispatchEvent(new Event("change",{bubbles:true}))})()'); }
 async function viewport(width, height) { await cdp.command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false }); await ev('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))'); }
 async function settled() { await wait(() => ev('!document.querySelector(".pr-workbench .spin") && !document.querySelector(".pr-dialog footer button:disabled")'), 'PR operation complete', 40000); }
-async function openGit() { await click('版本控制'); await wait(() => ev('!!document.querySelector(".pr-workbench")'), 'PR workbench'); await wait(() => ev('!document.querySelector(".git-panel .spin")'), 'Git snapshot ready'); }
+async function openGit() {
+  if (!await ev('!!document.querySelector(".pr-workbench")')) {
+    if (await ev('!!document.querySelector(\'[aria-label="版本控制"]\')')) await click('版本控制');
+    else {
+      if (!await ev('!!document.querySelector(".activity-rail .activity-menu")')) await click('更多');
+      await textClick('.activity-rail .activity-menu button', '版本控制');
+    }
+  }
+  await wait(() => ev('!!document.querySelector(".pr-workbench")'), 'PR workbench');
+  await wait(() => ev('!document.querySelector(".git-panel .spin")'), 'Git snapshot ready');
+}
 async function load() { await textClick('.pr-toolbar button', '读取 PR'); await settled(); await wait(() => ev('!!document.querySelector(".pr-pagination")'), 'PR list loaded'); }
 async function closeDialog() { await click('关闭 PR 对话框'); await wait(() => ev('!document.querySelector(".pr-dialog")'), 'PR dialog closed'); }
 async function createForm(draft = true) {
@@ -34,7 +47,7 @@ async function createForm(draft = true) {
   if (await ev('document.querySelector(".pr-draft-option input").checked') !== draft) await clickSelector('.pr-draft-option input');
 }
 async function attach(target) { const ws = new WebSocket(target.webSocketDebuggerUrl); await new Promise((resolve, reject) => { ws.addEventListener('open', resolve, { once: true }); ws.addEventListener('error', reject, { once: true }); }); return { ws, client: connect(ws) }; }
-async function launch() {
+async function launch(workspace = project) {
   port = await freePort();
   child = spawn(executable, ['--remote-debugging-port=' + port, '--user-data-dir=' + profile, '--disable-gpu'], { cwd: path.dirname(executable), windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, SCODEX_HOME: home, SCODEX_REFERENCE_HOME: path.join(fixture, 'reference'), SCODEX_REFERENCE_AGENTS_HOME: path.join(fixture, 'agents'), SCODEX_GITHUB_TEST_ENDPOINT: github.endpoint } });
   let stderr = ''; child.stderr.on('data', b => { stderr = (stderr + b.toString()).slice(-3000); });
@@ -44,7 +57,7 @@ async function launch() {
   const renderer = await attach(target); socket = renderer.ws; cdp = renderer.client;
   await wait(() => ev('!!document.querySelector("[aria-label=输入工作内容]")'), 'Renderer ready');
   const identity = await ev('window.scodex.getAppState().then(s=>({version:s.version,workspaceRoot:s.workspaceRoot,userDataPath:s.userDataPath}))');
-  assert.equal(identity.version, version); assert.equal(path.resolve(identity.workspaceRoot), project); assert.equal(path.resolve(identity.userDataPath), profile);
+  assert.equal(identity.version, version); assert.equal(path.resolve(identity.workspaceRoot), workspace); assert.equal(path.resolve(identity.userDataPath), profile);
   report.appPid = appPid; await cdp.command('Page.bringToFront');
   return { ...identity, pageUrl: target.url, nativeBrowserPid: appPid };
 }
@@ -68,10 +81,98 @@ async function setup() {
   github = await startGitHubFixture({ head: await git('rev-parse', 'HEAD') });
   github.state.pulls.push({ number: 1, node_id: 'PR_Fixture_1', title: '现有 PR：清晰的工作台', body: '中文内容和变更文件默认折叠。', draft: false, state: 'open', merged: false, user: { login: 'scodex-fixture' }, head: { ref: 'feature/review', sha: github.state.head }, base: { ref: 'main' }, updated_at: now, mergeable: true, mergeable_state: 'clean', additions: 12, deletions: 3, changed_files: 2, commits: 1 });
 }
+async function verifyGitPreferences() {
+  const draftLabel = '创建草稿 Pull Request', methodLabel = 'Pull Request 合并方法';
+  const readDisk = async () => JSON.parse(await fs.readFile(path.join(profile, 'settings.json'), 'utf8')).preferences;
+  const switchValue = async () => await ev(`document.querySelector('[aria-label="${draftLabel}"]')?.getAttribute('aria-checked')`) === 'true';
+  const displayedMethod = () => ev(`document.querySelector('[aria-label="${methodLabel}"] button[aria-pressed="true"]')?.textContent`);
+  async function openPreferences() {
+    await textClick('.app-menu-trigger', '编辑');
+    await textClick('.app-menu-popover [role=menuitem] > span', '设置');
+    await textClick('.settings-category', 'Git');
+    await wait(() => ev('!!document.querySelector(".git-settings")'), 'Git preference page');
+  }
+  async function setPreferences(draft, method) {
+    await openPreferences();
+    if (await switchValue() !== draft) await click(draftLabel);
+    await textClick(`[aria-label="${methodLabel}"] button`, method === 'merge' ? '合并' : '压缩合并');
+    await wait(async () => { const p = await readDisk(); return p.gitDraftPullRequest === draft && p.gitMergeMethod === method; }, 'Git defaults persisted');
+  }
+  async function confirmDefaults(draft, method) {
+    await openPreferences();
+    assert.equal(await switchValue(), draft);
+    assert.equal(await displayedMethod(), method === 'merge' ? '合并' : '压缩合并');
+  }
+  async function performPull(draft, method, title) {
+    const remote = github.state;
+    await openGit(); await load();
+    await textClick('.pr-toolbar button', '创建 PR');
+    await wait(() => ev('!!document.querySelector(".pr-draft-option input")'), 'PR draft field');
+    assert.equal(await ev('document.querySelector(".pr-draft-option input").checked'), draft);
+    assert.match(await ev('document.querySelector(".pr-dialog header").innerText'), new RegExp(remote.repository));
+    await input('PR 标题', title);
+    await textClick('.pr-dialog footer button', draft ? '创建草稿 PR' : '创建正式 PR'); await confirmed('确认创建');
+    assert.equal(remote.writes[0].body.draft, draft);
+    const pull = remote.pulls.find(x => x.title === title);
+    assert.equal(pull.draft, draft);
+    if (draft) {
+      await textClick('.pr-dialog footer button', '标记为可审查'); await confirmed('确认发起审查');
+      assert.equal(pull.draft, false);
+    }
+    await closeDialog(); await click('查看 PR #' + pull.number);
+    await wait(() => ev('!!document.querySelector(\'[aria-label="PR 合并方式"]\')'), 'PR merge method');
+    assert.equal(await ev('document.querySelector(\'[aria-label="PR 合并方式"]\').value'), method);
+    await textClick('.pr-dialog footer button', '合并 PR'); await confirmed('确认合并');
+    const write = remote.writes.find(x => x.type === 'merge');
+    assert.equal(write.body.merge_method, method); assert.equal(write.body.sha, remote.head);
+    assert.equal(pull.merged, true);
+    await closeDialog();
+    return { repository:remote.repository, number:pull.number, draft, method, sha:write.body.sha, writes:remote.writes.map(x=>x.type) };
+  }
+  const first = github;
+  const otherRepo = 'scodex-fixture/workbench-b';
+  await gitIn(plain, 'init', '-b', 'main');
+  await gitIn(plain, 'config', 'user.name', 'Project B Fixture');
+  await gitIn(plain, 'config', 'user.email', 'fixture@example.invalid');
+  await gitIn(plain, 'commit', '--allow-empty', '-m', 'Project B base');
+  await gitIn(plain, 'switch', '-c', 'feature/project-b');
+  await gitIn(plain, 'commit', '--allow-empty', '-m', 'Project B change');
+  await gitIn(plain, 'remote', 'add', 'origin', 'https://github.com/' + otherRepo + '.git');
+  const otherHead = await gitIn(plain, 'rev-parse', 'HEAD');
+  await check('Git settings apply to formal PR and squash merge in project A', async () => {
+    await setPreferences(false, 'squash');
+    await openGit(); await textClick('.pr-heading button', '连接 GitHub');
+    await input('GitHub 访问令牌', first.token); await textClick('.pr-auth-form button', '验证并加密保存');
+    await wait(() => ev('document.querySelector(".pr-heading button").textContent==="scodex-fixture"'), 'Fixture account connected');
+    return performPull(false, 'squash', '项目甲：正式 PR');
+  });
+  await clickSelector('[data-project-id="plain-project"]');
+  await wait(() => ev('window.scodex.getAppState().then(s=>s.activeProjectId==="plain-project")'), 'Project B selected');
+  await quit(); await first.close();
+  github = await startGitHubFixture({ head:otherHead, repository:otherRepo, token:first.token, port:Number(new URL(first.endpoint).port) });
+  assert.equal(github.endpoint, first.endpoint);
+  await launch(plain);
+  await check('Restart restores saved defaults; project B draft and merge stay isolated', async () => {
+    await confirmDefaults(false, 'squash');
+    assert.equal((await ev('window.scodex.githubStatus()')).connected, true);
+    assert.equal(github.state.writes.length, 0);
+    await setPreferences(true, 'merge');
+    await quit(); await launch(plain); await confirmDefaults(true, 'merge');
+    const result = await performPull(true, 'merge', '项目乙：草稿 PR');
+    assert.deepEqual(first.state.writes.map(x => x.type), ['create', 'merge']);
+    assert.notEqual(first.state.head, github.state.head);
+    return { ...result, firstProjectUnchanged:true, restartedTwice:true };
+  });
+}
 async function main() {
   try {
     await setup(); report.sha256 = crypto.createHash('sha256').update(await fs.readFile(executable)).digest('hex');
     await check('packaged-exe-identity', launch);
+    if (preferencesOnly) {
+      await verifyGitPreferences();
+      await quit(); report.status = 'passed';
+      return;
+    }
     await check('public-pr-read-and-windows-encrypted-connection', async () => {
       await openGit(); await load(); assert.match(await ev('document.querySelector(".pr-list").innerText'), /现有 PR：清晰的工作台/);
       assert.equal(github.state.requests.every(r => !r.authenticated), true);
@@ -162,7 +263,7 @@ async function main() {
     try { await quit(); } catch (error) { report.quitError = error.message; }
     socket?.close(); browserSocket?.close();
     if (github) { report.requests = github.state.requests; report.writes = github.state.writes; await github.close(); }
-    if (!child || child.exitCode !== null) { try { const resolved = path.resolve(fixture); assert.equal(path.dirname(resolved), path.resolve(os.tmpdir())); assert.ok(path.basename(resolved).startsWith('scodex-pr-ui-')); await fs.rm(resolved, { recursive: true, force: true }); report.cleanup = 'removed'; } catch (error) { report.cleanup = 'manual-required'; report.cleanupError = error.message; } }
+    if (!child || child.exitCode !== null) { try { const resolved = await fs.realpath(fixture); assert.equal(resolved, path.resolve(fixture)); assert.equal(path.dirname(resolved), await fs.realpath(os.tmpdir())); assert.ok(path.basename(resolved).startsWith('scodex-pr-ui-')); await fs.rm(resolved, { recursive: true, force: true }); report.cleanup = 'removed'; } catch (error) { report.cleanup = 'manual-required'; report.cleanupError = error.message; } }
     else report.cleanup = 'deferred-process-still-running';
     report.finishedAt = new Date().toISOString(); await save(); console.log('RESULT ' + report.status);
   }

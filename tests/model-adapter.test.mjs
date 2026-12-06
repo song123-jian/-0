@@ -60,10 +60,10 @@ for (const [status, detail] of [[401, unsupported], [403, unsupported], [404, un
   });
 }
 
-test('manual native channel fails directly and JSON channel skips capability probing', async () => {
+test('native preference has bounded fallback and JSON channel skips capability probing', async () => {
   let requests = 0;
   await assert.rejects(runModelTask({ connection: { ...base, toolProtocol: 'native' }, tools, messages: [], fetchImpl: async () => { requests++; return reject(unsupported); } }));
-  assert.equal(requests, 1);
+  assert.equal(requests, 2);
   await runModelTask({ connection: { ...base, toolProtocol: 'json' }, tools, messages: [], fetchImpl: async (_url, init) => { assert.equal(JSON.parse(init.body).tools, undefined); return jsonFinal(); } });
 });
 

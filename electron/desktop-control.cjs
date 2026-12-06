@@ -63,6 +63,7 @@ function createDesktopControl({ BrowserWindow, ipcMain, screen, watchEscape = st
     state(); window.showInactive();
   }
   return {
+    refresh: state,
     acquire(requestId, controller) {
       return serialize(async () => {
         if (disposed || controller.signal.aborted || stopping) throw new Error('电脑操控已停止。');

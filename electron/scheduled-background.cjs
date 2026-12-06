@@ -7,6 +7,7 @@ const { createSessionBackground } = require('./session-background.cjs');
 
 const execFileAsync = promisify(execFile);
 const BACKGROUND_SWITCH = '--scodex-background';
+const APP_SERVER_PREVIEW_SWITCH = '--scodex-app-server-preview';
 
 function createInProcessBackground({ now = () => new Date(), pid = process.pid } = {}) {
   let current = null;
@@ -51,7 +52,8 @@ function readLaunchOptions(argv) {
     if (!value || !path.isAbsolute(value) || /[\x00-\x1f]/.test(value)) throw new Error('启动参数需要有效的绝对路径：' + name);
     return path.resolve(value);
   };
-  return { background: argv.includes(BACKGROUND_SWITCH), profile: argument('--user-data-dir'), codexHome: argument('--scodex-home') };
+  return { background: argv.includes(BACKGROUND_SWITCH), profile: argument('--user-data-dir'), codexHome: argument('--scodex-home'),
+    appServerPreview: argv.includes(APP_SERVER_PREVIEW_SWITCH) };
 }
 
 function taskNameForProfile(profile) {
@@ -65,10 +67,11 @@ function quoteWindowsArgument(value) {
   return '"' + text.replace(/(\\*)"/g, '$1$1\\"').replace(/(\\+)$/, '$1$1') + '"';
 }
 
-function backgroundAction(executable, profile, codexHome) {
+function backgroundAction(executable, profile, codexHome, appServerPreview = false) {
   if (!path.isAbsolute(executable) || !path.isAbsolute(profile)) throw new Error('后台执行需要绝对程序路径和数据目录。');
   const args = [BACKGROUND_SWITCH, '--user-data-dir=' + path.resolve(profile)];
   if (codexHome) args.push('--scodex-home=' + path.resolve(codexHome));
+  if (appServerPreview) args.push(APP_SERVER_PREVIEW_SWITCH);
   return { executable: path.resolve(executable), arguments: args.map(quoteWindowsArgument).join(' '), workingDirectory: path.dirname(executable) };
 }
 
@@ -152,7 +155,7 @@ else {
   throw error;
 }
 
-function createScheduledBackground({ filePath, profile, executable, codexHome, platform = process.platform, packaged = true, operation = windowsTaskOperation, sessionOperation = createSessionBackground({ profile }), processOperation, now = () => new Date() }) {
+function createScheduledBackground({ filePath, profile, executable, codexHome, appServerPreview = false, platform = process.platform, packaged = true, operation = windowsTaskOperation, sessionOperation = createSessionBackground({ profile }), processOperation, now = () => new Date() }) {
   const available = platform === 'win32' && packaged;
   const name = taskNameForProfile(profile);
   let enabled = false;
@@ -185,7 +188,7 @@ function createScheduledBackground({ filePath, profile, executable, codexHome, p
       return snapshot();
     }
     try {
-      const action = backgroundAction(executable, profile, codexHome);
+      const action = backgroundAction(executable, profile, codexHome, appServerPreview);
       // A past due trigger must be in the near future; the runner keeps the original due time.
       const currentTime = now().getTime();
       const dueTime = Date.parse(earliest);

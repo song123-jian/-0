@@ -6,22 +6,53 @@ const crypto = require('node:crypto');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
 const { connect, wait, freePort } = require('./agent-workflow-ui.cjs');
-const root = path.resolve(__dirname, '..'), version = '1.3.64';
+const { estimateTokens, compressContext } = require('../electron/context-compression.cjs');
+const { historyHash } = require('../electron/context-compaction.cjs');
+const root = path.resolve(__dirname, '..'), { version } = require('../package.json');
 const scope = process.env.SCODEX_COMPACTION_SCOPE || 'all';
-if (!['all', 'context', 'layout', 'remaining', 'failure-retry'].includes(scope)) throw Error('Unknown scope');
+const architecture = process.env.SCODEX_COMPACTION_ARCHITECTURE;
+if (architecture) assert.ok(['current', 'app-server', 'decoder-only', 'encoder-decoder'].includes(architecture));
+const busyExit = scope === 'busy-exit';
+const transcriptCommand = busyExit || scope === 'transcript-command';
+const nativeSuite = scope === 'native-context';
+const responsesSuite = scope === 'responses-context';
+const nativeReview = scope === 'native-review';
+const reviewDirectoryTiming = nativeReview && process.env.SCODEX_REVIEW_DIRECTORY === '1';
+if (!transcriptCommand && !nativeReview && !['all', 'context', 'layout', 'remaining', 'failure-retry', 'automatic-fallback', 'mid-turn', 'attachment-steer', 'unknown-capacity', 'reference-read', 'timeout-recovery', 'timeout-team', 'native-context', 'responses-context'].includes(scope)) throw Error('Unknown scope');
 const executable = path.resolve(process.env.SCODEX_COMPACTION_EXE || path.join(root, `release/Scodex-Workbench-${version}/win-unpacked/Scodex工作台.exe`));
 const output = path.resolve(process.env.SCODEX_COMPACTION_OUTPUT || path.join(root, `release/codex-alignment-${version}/candidate-ui`));
 const tempRoot = path.resolve(process.env.SystemRoot || 'C:\\Windows', 'Temp');
 const fixture = path.join(tempRoot, 'scodex-context-' + crypto.randomUUID());
 const profile = path.join(fixture, 'profile'), home = path.join(fixture, 'home'), workspace = path.join(fixture, 'project');
 const json = JSON.stringify, promptSelector = '[aria-label="输入工作内容"]';
-const report = { status: 'running', version, executable, scope, fixture, checks: [], requests: [], limitations: ['Model HTTP responses/credentials are deterministic loopback fixtures. EXE, renderer, IPC, encrypted settings, history and restart are real. Public provider summary quality and Codex remote compaction are not tested.'] };
+const report = { status: 'running', version, executable, scope, fixture, checks: [], requests: [], ...(architecture && { architecture, routeMetrics: [] }), limitations: ['Model HTTP responses/credentials are deterministic loopback fixtures. EXE, renderer, IPC, encrypted settings, history and restart are real. Public provider compaction quality and capacity thresholds are not tested.'] };
 const bodies = [], holds = new Set(), keys = { main: 'context-main-fixture', subagent: 'context-two-fixture', advisor: 'context-three-fixture' };
 const summary = '目标：完成工作流。路径 D:/project/core.js。已确认错误 E123；保留用户修改及队列20条上限。已有验证通过，公网尚未验证。下一步：核对最新文件后继续当前需求，不重复已成功命令。';
-let app, page, socket, server, base, stage = 'setup', failSummary = true;
+let app, page, socket, server, base, heldDragResponse, pendingDragReceipt, stage = 'setup', failSummary = true;
+const attachmentSteer = scope === 'attachment-steer';
+const referenceRead = scope === 'reference-read';
+const timeoutTeam = scope === 'timeout-team';
+const timeoutRecovery = scope === 'timeout-recovery' || timeoutTeam;
+const cycleLimit = 244_800;
+const cycleFixture = ['context', 'mid-turn', 'automatic-fallback', 'responses-context'].includes(scope);
+const executionFixture = responsesSuite || scope === 'mid-turn' || attachmentSteer || referenceRead || transcriptCommand || timeoutRecovery || nativeReview;
+const fixtureContextWindow = scope === 'unknown-capacity' || referenceRead || nativeReview ? 0
+  : timeoutRecovery ? 120_000 : cycleFixture ? 272_000 : executionFixture ? 30_000 : 12_000;
+const procedure = 'C:/Users/Administrator/.codex/AGENTS-配套/专项流程.md';
+const protectedFixture = path.join(fixture, '.codex', 'config.toml');
+const unknownReply = '模型收到完整历史和当前请求。';
+const referenceReply = '已读取指定专项流程。';
+let procedureHash;
 async function persist() { await fs.writeFile(path.join(output, 'context-compaction-ui.json'), json(report, null, 2) + '\n'); }
 async function check(name, fn) { stage = name; const evidence = await fn(); report.checks.push({ name, status: 'passed', evidence }); await persist(); console.log('PASS ' + name); }
-async function click(selector) { await wait(() => page.evaluate(`(()=>{const e=document.querySelector(${json(selector)});if(!e||e.disabled||!e.getBoundingClientRect().width)return false;e.scrollIntoView({block:'nearest'});e.click();return true})()`), 'Clickable ' + selector); }
+async function click(selector) {
+  if (selector === '[aria-label="模型与连接"]') {
+    await click('.task-topbar [aria-label="聊天选项"]');
+    await click('.workspace-chat-header-menu [data-action="chat-tools"]');
+    selector = '.workspace-chat-header-submenu [data-action="model-dialog"]';
+  }
+  await wait(() => page.evaluate(`(()=>{const e=document.querySelector(${json(selector)});if(!e||e.disabled||!e.getBoundingClientRect().width)return false;e.scrollIntoView({block:'nearest'});e.click();return true})()`), 'Clickable ' + selector);
+}
 async function textClick(selector, text) { await wait(() => page.evaluate(`(()=>{const e=[...document.querySelectorAll(${json(selector)})].find(e=>e.textContent.trim()===${json(text)}&&e.getBoundingClientRect().width);if(!e||e.disabled)return false;e.scrollIntoView({block:'nearest'});e.click();return true})()`), 'Button ' + text); }
 async function input(selector, text) { await page.evaluate(`(()=>{const e=document.querySelector(${json(selector)});if(!e||e.disabled)throw Error('Input unavailable');e.focus();Object.getOwnPropertyDescriptor(e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype,'value').set.call(e,${json(text)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`); }
 async function saved(id) { return JSON.parse(await fs.readFile(path.join(profile, 'conversations.json'), 'utf8')).conversations.find(chat => chat.id === id); }
@@ -31,11 +62,19 @@ async function settled(count, expected = 'complete') {
   const event = await wait(async () => (await events()).slice(count).find(event => ['complete', 'error', 'cancelled'].includes(event.type)), 'Request terminal event', 45000);
   assert.equal(event.type, expected, json(event));
   await wait(() => page.evaluate('!document.querySelector("[aria-label=停止生成]")'), 'Request settled');
+  if (architecture) {
+    const metrics = (await events()).slice(count).filter(item => item.type === 'request-metrics');
+    const actual = metrics.map(({ configuredRoute, executionRoute }) => ({ configuredRoute, executionRoute }));
+    const expected = { configuredRoute: architecture, executionRoute: architecture === 'current' ? 'app-server' : architecture };
+    actual.forEach(item => assert.deepEqual(item, expected));
+    report.routeMetrics.push(...actual);
+  }
   return event;
 }
 async function send(text, expected = 'complete') { const count = (await events()).length; await input(promptSelector, text); await click('[aria-label="发送消息"]'); return settled(count, expected); }
 async function launch() {
   const port = await freePort();
+  if (nativeReview) reviewPort = port;
   app = spawn(executable, ['--remote-debugging-port=' + port, '--user-data-dir=' + profile, '--disable-gpu'], { cwd: path.dirname(executable), windowsHide: true, stdio: 'ignore',
     env: { ...process.env, SCODEX_HOME: home, SCODEX_REFERENCE_HOME: path.join(fixture, 'reference'), SCODEX_REFERENCE_AGENTS_HOME: path.join(fixture, 'agents'), APPDATA: path.join(fixture, 'appdata'), LOCALAPPDATA: path.join(fixture, 'localappdata') } });
   const target = await wait(async () => { if (app.exitCode !== null) throw Error('App exited: ' + app.exitCode); return (await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())).find(t => t.type === 'page' && t.url.startsWith('file:')); }, 'Packaged app startup', 45000);
@@ -47,49 +86,547 @@ async function launch() {
   return identity;
 }
 async function quit() { if (page && app?.exitCode === null) await page.evaluate('window.scodex.quitApp()'); if (app) await wait(() => Promise.resolve(app.exitCode !== null), 'App exit', 20000); socket?.close(); page = socket = null; }
+const midPrompt = '只读查看 mid.txt 中的测试内容，不要修改；核对标记。';
+const responsesMarker = 'RESPONSES_FIXTURE_READ_81';
+const autoWindowItem = { type: 'compaction', id: 'cmp_auto_fixture', encrypted_content: 'auto-fixture-window' };
+const manualWindowItem = { type: 'compaction', id: 'cmp_manual_fixture', encrypted_content: 'manual-fixture-window' };
+const responsesUpdate = { type: 'configuration_update', reasoning: { effort: 'high' } };
+const responsesToolCall = { type: 'function_call', name: 'read_file', status: 'completed', call_id: 'call_compaction_fixture',
+  arguments: json({ path: 'mid.txt' }) };
+const responsesReply = '已读取测试资料并核对标记。';
+const autoReopenPrompt = '验证自动压缩在重开后的续接。';
+const manualReopenPrompt = '验证手动压缩在重开后的续接。';
+const midFile = 'MID_EVIDENCE_73\n' + '真实读取测试数据，不能依靠模型猜测。'.repeat(1670);
+const midSummary = '已读取 mid.txt，真实标记 MID_EVIDENCE_73；继续本次只读核对，不重放读取。';
+const dragText = '追加核对两批拖放附件和图片。';
+const dragReply = '已核对两批附件、图片及工具结果。';
+const dragNames = ['drop-first.txt', 'drop-second.txt', 'drop-image.png'];
+const dragMarkers = ['DROPPED_FILE_ONE_57', 'DROPPED_FILE_TWO_19'];
+const removedName = 'drop-remove.txt', removedMarker = 'DROPPED_FILE_CANCELLED_16';
+const midReply = '已通过真实文件读取核对 MID_EVIDENCE_73。';
+const commandOpening = '我先运行测试命令。';
+const commandOutput = 'TRANSCRIPT_COMMAND_FIXTURE';
+const commandDirectory = 'tool-fixture';
+const script = `Start-Sleep -Seconds 4; Write-Output '${commandOutput}'`;
+const transcriptQuery = 'TRANSCRIPT_SEARCH_FIXTURE';
+const transcriptSearchLine = commandDirectory + '/record.txt:1 ' + transcriptQuery;
+const transcriptReadCommand = "Get-Content -LiteralPath 'record.txt' -TotalCount 1";
+const transcriptWebQuery = 'Scodex transcript test';
+const transcriptCommandFailure = 'TRANSCRIPT_COMMAND_FAILED';
+let releaseCommand, releaseCommandReply, releaseFinalCommandReply;
+let releaseReview, releaseReviewAnswer, reviewPort;
+const reviewFiles = { 'delegate.js': 'function quote() {\n  return 42;\n}\n', 'verify.js': 'assert.equal(quote(), 42);\n' };
+const reviewResult = [
+  '已核对 delegate.js 和 verify.js，未修改项目。',
+  '',
+  '| 检查项 | 源码 |',
+  '| --- | --- |',
+  '| 导出 | [导出入口](delegate.js#L2-L3) |',
+  '',
+  '[文件不存在](missing.js#L1) · [行号越界](verify.js:999) · [项目之外](<'+fixture.replaceAll('\\', '/')+'/outside.js#L1>)',
+  '',
+  '::code-comment{title="[P1] 导出返回值固定" body="当前实现直接返回 42。" file="delegate.js" start=2 end=3 priority=1}',
+  '::code-comment{title="核对测试断言" body="补充不同输入的覆盖。" file="verify.js" start=1 priority=2}',
+].join('\n');
+const rawReviewMarker = 'STALE_REVIEW_PAYLOAD_92064';
+const reviewLimit = 244800;
 function respond(res, content) { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end('data: ' + json({ choices: [{ delta: { content }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n'); }
 async function setup() {
   await fs.mkdir(output, { recursive: true });
   for (const dir of [profile, home, workspace, path.join(fixture, 'appdata'), path.join(fixture, 'localappdata')]) await fs.mkdir(dir, { recursive: true });
+  if (transcriptCommand) await fs.mkdir(path.join(workspace, commandDirectory));
+  if (transcriptCommand && !busyExit) {
+    await fs.writeFile(path.join(workspace, commandDirectory, 'record.txt'), transcriptQuery + '\n', { flag: 'wx' });
+  }
+  if (timeoutRecovery) await fs.writeFile(path.join(fixture, timeoutAttachment), timeoutAttachmentContent, { flag: 'wx' });
   const now = new Date().toISOString();
-  const chats = ['auto', 'manual', 'fail', 'cancel'].map(kind => ({ id: kind + '-chat', title: kind + '上下文验收', projectId: 'context-project', createdAt: now, updatedAt: now, mode: 'answer', modelMode: 'main',
-    messages: Array.from({ length: kind === 'auto' ? 16 : 8 }, (_, index) => ({ id: kind + '-' + index, role: index % 2 ? 'assistant' : 'user',
-      content: `${kind}-${index}：路径 D:/project/core.js；错误 E123；${kind === 'fail' ? 'FAIL_SUMMARY' : kind === 'cancel' ? 'HOLD_SUMMARY' : '保留队列20条上限'}\n` + '历史资料需要继续核对。'.repeat(kind === 'auto' ? 110 : 40), model: 'context-main', modelMode: 'main', executionEnabled: false })) }));
-  await fs.writeFile(path.join(profile, 'settings.json'), json({ workspaceRoot: workspace, projects: [{ id: 'context-project', name: '上下文隔离验收', path: workspace }], activeProjectId: 'context-project', preferences: { contextAccess: 'chat-only', trayEnabled: false, closeConfirmation: 'never', browserPanelOpen: false } }));
-  await fs.writeFile(path.join(profile, 'conversations.json'), json({ version: 2, activeId: 'auto-chat', conversations: chats }));
-  await fs.writeFile(path.join(home, 'codex-settings.json'), json({ sandboxMode: 'read-only', approvalPolicy: 'never', networkAccess: true, networkDomains: ['127.0.0.1'], workspaceDependencies: false }));
+  const canonicalWorkspace = await fs.realpath(workspace);
+  const longHistory = (kind) => kind === 'auto' || (kind === 'fail' && scope === 'automatic-fallback');
+  const chats = (nativeReview ? ['review'] : responsesSuite ? ['auto', 'manual'] : timeoutRecovery ? timeoutCases : executionFixture ? ['mid'] : ['auto', 'manual', 'fail', 'cancel']).map(kind => ({ id: kind + '-chat', title: kind + '上下文验收', projectId: 'context-project', createdAt: now, updatedAt: now, mode: 'answer', modelMode: 'main',
+    messages: Array.from({ length: kind === 'timeout-new' ? 0 : longHistory(kind) || timeoutRecovery ? 16 : 8 }, (_, index) => ({ id: kind + '-' + index, role: index % 2 ? 'assistant' : 'user',
+      content: `${kind}-${index}：路径 D:/project/core.js；错误 E123；${kind === 'fail' ? 'FAIL_SUMMARY' : kind === 'cancel' ? 'HOLD_SUMMARY' : '保留队列20条上限'}\n` + '历史资料需要继续核对。'.repeat(longHistory(kind) ? 110 : 40), model: 'context-main', modelMode: 'main', executionEnabled: false })) }));
+  if (cycleFixture) {
+    const firstRequest = responsesSuite ? midPrompt : scope === 'context' ? '自动压缩后继续：保持当前需求原文。'
+      : scope === 'automatic-fallback' ? '请继续原来的验收任务。' : midPrompt;
+    const capacityFixture = scope === 'context';
+    for (const chat of chats) {
+      const seed = chat.id === 'auto-chat' && !capacityFixture || chat.id === 'fail-chat' && scope === 'automatic-fallback'
+        ? cycleLimit - estimateTokens(firstRequest) : chat.id === 'mid-chat' ? cycleLimit - 1000 : null;
+      if (seed !== null) chat.messages.at(-1).contextCycle = {
+        scope: historyHash([historyHash(['context-project', canonicalWorkspace, executionFixture || scope === 'context' ? 'manual' : 'chat-only']), chat.id]),
+        pendingTokens: String(seed),
+      };
+      if (chat.id === 'auto-chat' && capacityFixture) {
+        const target = chat.messages.findLast(entry => entry.role === 'assistant');
+        const log = 'Error E919 D:/fixture/duplicate.log: '.repeat(1000) + '\n'
+          + Array.from({ length: 4500 }, (_, i) => `ERROR E941 D:/fixture/archive-${i}.log ${'record '.repeat(50)}`).join('\n')
+          + '\nError E975 D:/fixture/newest.log: newest failure evidence';
+        target.operations = [{ id: 'large-error-log', name: 'run_command', title: '历史错误日志', status: 'failed', output: log }];
+      }
+    }
+  }
+  if (nativeReview) {
+    const notes = chats[0].messages.at(-1);
+    notes.operations = [{ id: 'review-old-output', name: 'read_file', status: 'succeeded', path: 'delegate.js', detail: '从第 1 行',
+      output: '1: earlier evidence\n' + 'old data '.repeat(1400) + rawReviewMarker }];
+    const reference = path.join(fixture, 'reference');
+    await fs.mkdir(reference);
+    await fs.writeFile(path.join(reference, 'config.toml'), 'model_catalog_json = "models.json"\n', { flag: 'wx' });
+    await fs.writeFile(path.join(reference, 'models.json'), json({ models: [{ slug: 'context-main', context_window: 272000, auto_compact_token_limit: reviewLimit }] }), { flag: 'wx' });
+    for (const [file, content] of Object.entries(reviewFiles)) await fs.writeFile(path.join(workspace, file), content, { flag: 'wx' });
+  }
+  await fs.writeFile(path.join(profile, 'settings.json'), json({ workspaceRoot: workspace, projects: [{ id: 'context-project', name: '上下文隔离验收', path: workspace }], activeProjectId: 'context-project',
+    preferences: { contextAccess: executionFixture || scope === 'context' ? 'full' : 'chat-only', trayEnabled: false, closeConfirmation: busyExit ? 'busy' : 'never', browserPanelOpen: false,
+      ...(transcriptCommand && !busyExit && { browserAiEnabled: true, browserSiteRules: [{ host: 'www.bing.com', browse: 'block' }] }),
+      notifyOnComplete: false, notifyOnIssues: false, notifyOnPermissions: false, notifyOnQuestions: false } }));
+  await fs.writeFile(path.join(profile, 'conversations.json'), json({ version: 2, activeId: chats[0].id, conversations: chats }));
+  if (scope === 'mid-turn' || responsesSuite) await fs.writeFile(path.join(workspace, 'mid.txt'), responsesSuite ? responsesMarker : midFile);
+  if (referenceRead) {
+    procedureHash = crypto.createHash('sha256').update(await fs.readFile(procedure)).digest('hex');
+    await fs.mkdir(path.dirname(protectedFixture));
+    await fs.writeFile(protectedFixture, 'FIXTURE_PROTECTED_FIELD');
+  }
+  if (attachmentSteer) {
+    await fs.writeFile(path.join(workspace, 'mid.txt'), 'DRAG_TOOL_EVIDENCE_89');
+    await fs.writeFile(path.join(fixture, removedName), removedMarker);
+    for (const [index, marker] of dragMarkers.entries()) await fs.writeFile(path.join(fixture, dragNames[index]), marker);
+    await fs.copyFile(path.join(root, 'build', 'icon.png'), path.join(fixture, dragNames[2]));
+  }
+  await fs.writeFile(path.join(home, 'codex-settings.json'), json({ sandboxMode: referenceRead || transcriptCommand || timeoutRecovery ? 'danger-full-access' : 'read-only', approvalPolicy: 'never', networkAccess: true, networkDomains: ['127.0.0.1'], allowLocalBinding: executionFixture, workspaceDependencies: false }));
   server = http.createServer(async (req, res) => {
     try {
       const role = req.url.includes('/two/') ? 'subagent' : req.url.includes('/three/') ? 'advisor' : 'main';
       if (req.method === 'GET' && req.url.endsWith('/models')) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(json({ data: [{ id: 'context-main' }, { id: 'context-fast' }] })); return; }
       let raw = ''; for await (const part of req) raw += part;
-      const body = JSON.parse(raw), text = json(body.messages), isSummary = String(body.messages[0]?.content).includes('你负责为同一任务生成紧凑的交接摘要');
+      const body = JSON.parse(raw);
+      if (responsesSuite) return handleResponsesFixture(req, res, body);
+      const text = json(body.messages), isSummary = nativeSuite || nativeReview
+        ? String(body.messages.at(-1)?.content).startsWith('You are performing a CONTEXT CHECKPOINT COMPACTION.')
+        : String(body.messages[0]?.content).includes('你负责为同一任务生成紧凑的交接摘要');
       const credentialMatched = req.headers.authorization === 'Bearer ' + keys[role];
-      const request = { kind: isSummary ? 'summary' : 'task', model: body.model, role, credentialMatched, toolCount: body.tools?.length || 0, hasSummary: text.includes('此前对话的压缩摘要'), hasRawAutoStart: text.includes('auto-0：'), hasRawManualStart: text.includes('manual-0：'), prompt: String(body.messages.at(-1)?.content).slice(0, 180) };
+      const rawStarts = prefix => body.messages.some(message => typeof message.content === 'string' && message.content.startsWith(prefix));
+      const returnedSummary = scope === 'mid-turn' ? midSummary : summary;
+      const request = { kind: isSummary ? 'summary' : 'task', model: body.model, role, credentialMatched, toolCount: body.tools?.length || 0, hasSummary: body.messages.some(message => typeof message.content === 'string' && message.content.includes(returnedSummary)), hasRawAutoStart: rawStarts('auto-0：'), hasRawManualStart: rawStarts('manual-0：'), prompt: String(body.messages.at(-1)?.content).slice(0, 180) };
       report.requests.push(request); bodies.push(body);
-      assert.equal(credentialMatched, true); assert.equal(request.toolCount, 0);
+      assert.equal(credentialMatched, true);
+      if (nativeReview) return await handleNativeReview(res, body, text, request);
+      if (nativeSuite) {
+        if (isSummary) {
+          assert.equal(request.toolCount, 0);
+          if (text.includes('HOLD_SUMMARY')) {
+            holds.add(res); res.on('close', () => holds.delete(res));
+            res.writeHead(200, { 'content-type': 'text/event-stream' }); res.flushHeaders();
+            return;
+          }
+          if (text.includes('FAIL_SUMMARY')) { res.writeHead(401).end('{}'); return; }
+          return respond(res, summary);
+        }
+        return respond(res, '原生上下文中的后续答复。');
+      }
+      if (timeoutRecovery) {
+        await handleTimeoutFixture(body, request, text, res);
+        return;
+      }
+      if (transcriptCommand) {
+        assert.equal(isSummary, false);
+        holds.add(res);
+        res.on('close', () => holds.delete(res));
+        if (bodies.length === 1) {
+          assert.ok(body.tools.some(tool => tool.function.name === 'run_command'));
+          const call = { index: 0, id: 'fixture-transcript-command', type: 'function',
+            function: { name: 'run_command', arguments: json({ command: script, cwd: commandDirectory, timeout_ms: 15000 }) } };
+          releaseCommand = () => {
+            res.writeHead(200, { 'content-type': 'text/event-stream' });
+            res.end('data: ' + json({ choices: [{ delta: { content: commandOpening + '\n\n' }, finish_reason: null }] }) + '\n\ndata: '
+              + json({ choices: [{ delta: { tool_calls: [call] }, finish_reason: 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n');
+          };
+        } else {
+          const results = body.messages.filter(message => message.role === 'tool');
+          assert.equal(results[0].tool_call_id, 'fixture-transcript-command');
+          assert.match(results[0].content, new RegExp(commandOutput));
+          if (busyExit) {
+            assert.equal(results.length, 1);
+            assert.ok(bodies.length === 2 || bodies.length === 3);
+            if (bodies.length === 3) respond(res, '测试命令已完成。');
+            else releaseCommandReply = () => respond(res, '测试命令已完成。');
+          } else if (bodies.length === 2) {
+            assert.equal(results.length, 1);
+            const operations = [
+              ['search_text', { query: transcriptQuery, path: commandDirectory }],
+              ['browser_search', { query: transcriptWebQuery }],
+              ['run_command', { command: `Start-Sleep -Seconds 5; Write-Output '${transcriptCommandFailure}'; exit 7`, cwd: commandDirectory }],
+              ['run_command', { command: transcriptReadCommand, cwd: commandDirectory }],
+              ['list_directory', { path: commandDirectory }],
+            ];
+            const toolCalls = operations.map(([name, args], index) => {
+              assert.ok(body.tools.some(tool => tool.function.name === name), 'Tool catalog: ' + name);
+              return { index, id: 'fixture-transcript-followup-' + index, type: 'function', function: { name, arguments: json(args) } };
+            });
+            releaseCommandReply = () => {
+              res.writeHead(200, { 'content-type': 'text/event-stream' });
+              res.end('data: ' + json({ choices: [{ delta: { tool_calls: toolCalls }, finish_reason: 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n');
+            };
+          } else {
+            assert.equal(bodies.length, 3);
+            assert.equal(results.length, 6);
+            assert.equal(JSON.parse(results[1].content).matches[0].text, transcriptQuery);
+            assert.match(JSON.parse(results[2].content).error, /浏览器权限中禁止访问/);
+            assert.equal(JSON.parse(results[3].content).exitCode, 7);
+            assert.match(JSON.parse(results[3].content).output, new RegExp(transcriptCommandFailure));
+            assert.match(JSON.parse(results[4].content).output, new RegExp(transcriptQuery));
+            assert.match(results[5].content, /record\.txt/);
+            releaseFinalCommandReply = () => respond(res, '本轮验收已完成。');
+          }
+        }
+        return;
+      }
+      if (scope === 'unknown-capacity') {
+        assert.equal(isSummary, false);
+        assert.equal(request.hasRawAutoStart, true);
+        assert.ok(text.includes('未知容量普通发送'));
+        respond(res, unknownReply);
+        return;
+      }
+      if (referenceRead) {
+        assert.equal(isSummary, false);
+        if (bodies.length === 1) {
+          assert.ok(body.tools.some(tool => tool.function.name === 'read_file'));
+          const calls = [procedure, protectedFixture].map((file, index) => ({ index, id: 'fixture-read-' + index, type: 'function',
+            function: { name: 'read_file', arguments: json({ path: file, max_lines: 5 }) } }));
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          res.end('data: ' + json({ choices: [{ delta: { content: '我先核对指定文档。\n\n' }, finish_reason: null }] }) + '\n\ndata: '
+            + json({ choices: [{ delta: { tool_calls: calls }, finish_reason: 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n');
+        } else {
+          assert.equal(bodies.length, 2);
+          const results = body.messages.filter(message => message.role === 'tool').map(message => JSON.parse(message.content));
+          assert.equal(results.length, 2);
+          assert.equal(results[0].ok, true);
+          assert.equal(results[0].hash, procedureHash);
+          assert.equal(results[0].path, procedure);
+          assert.deepEqual(results[0].instructions, []);
+          assert.equal(results[1].ok, false);
+          assert.match(results[1].error, /受保护目录/);
+          assert.ok(!text.includes('FIXTURE_PROTECTED_FIELD'));
+          respond(res, referenceReply);
+        }
+        return;
+      }
+      if (attachmentSteer) {
+        assert.equal(isSummary, false);
+        if (bodies.length === 1) {
+          assert.equal(dragMarkers.some(marker => text.includes(marker)), false, 'Drafts are not sent on drop');
+          assert.ok(body.tools.some(tool => tool.function.name === 'read_file'));
+          heldDragResponse = res;
+          holds.add(res);
+          res.on('close', () => holds.delete(res));
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          res.write('data: ' + json({ choices: [{ delta: { content: '正在核对测试资料。' }, finish_reason: null }] }) + '\n\n');
+        } else {
+          assert.equal(bodies.length, 2, 'One original round and one continuation');
+          assert.ok(dragMarkers.every(marker => text.includes(marker)), 'Both file bodies reach the model');
+          assert.ok(!text.includes(removedMarker), 'Removed and withdrawn file body stays out of the request');
+          assert.ok(body.messages.some(message => message.role === 'tool' && String(message.content).includes('DRAG_TOOL_EVIDENCE_89')));
+          const steering = body.messages.find(message => message.role === 'user' && json(message.content).includes(dragText));
+          assert.ok(Array.isArray(steering?.content), 'Steering is a multimodal user message');
+          assert.equal(steering.content.filter(part => part.type === 'image_url' && part.image_url.url.startsWith('data:image/jpeg;base64,')).length, 1);
+          pendingDragReceipt = res;
+          holds.add(res);
+          res.on('close', () => holds.delete(res));
+        }
+        return;
+      }
+      if (scope === 'mid-turn' && !isSummary) {
+        assert.ok(body.tools.some(tool => tool.function.name === 'read_file'));
+        assert.ok(body.messages.some(message => message.role === 'user' && message.content === midPrompt));
+        if (report.requests.filter(entry => entry.kind === 'task').length === 1) {
+          assert.equal(request.hasSummary, false);
+          const call = { index: 0, id: 'fixture-mid-read', type: 'function', function: { name: 'read_file', arguments: json({ path: 'mid.txt' }) } };
+          res.writeHead(200, { 'content-type': 'text/event-stream' });
+          res.end('data: ' + json({ choices: [{ delta: { content: '我先读取测试文件。\n\n' }, finish_reason: null }] }) + '\n\ndata: '
+            + json({ choices: [{ delta: { tool_calls: [call] }, finish_reason: 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n');
+        } else {
+          assert.ok(request.hasSummary, 'follow-up uses the semantic summary');
+          assert.ok(text.includes('MID_EVIDENCE_73'));
+          respond(res, midReply);
+        }
+        return;
+      }
+      if (scope !== 'context' || isSummary) assert.equal(request.toolCount, 0);
       if (isSummary && failSummary && text.includes('FAIL_SUMMARY')) { res.writeHead(500, { 'content-type': 'application/json' }); res.end(json({ error: { message: 'Controlled summary failure' } })); return; }
       if (isSummary && text.includes('HOLD_SUMMARY')) { holds.add(res); res.on('close', () => holds.delete(res)); return; }
-      respond(res, isSummary ? summary : '已接续当前需求，并保留已有工作。');
-    } catch (error) { report.fixtureError = error.stack; if (!res.headersSent) res.writeHead(500); res.end(); }
+      respond(res, isSummary ? returnedSummary : '已接续当前需求，并保留已有工作。');
+    } catch (error) { report.fixtureError ??= error.stack; if (!res.headersSent) res.writeHead(500); res.end(); }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); base = 'http://127.0.0.1:' + server.address().port;
 }
 async function configure() {
-  await page.evaluate('window.scodex.saveModelConnection(' + json({ name: '模型与上下文验收', note: '原备注', baseUrl: base + '/v1', apiKey: keys.main, models: ['context-main', 'context-fast'], model: 'context-main', contextWindowTokens: 12000,
+  await page.evaluate('window.scodex.saveModelConnection(' + json({ name: '模型与上下文验收', note: '原备注', baseUrl: base + '/v1', apiKey: keys.main, models: ['context-main', 'context-fast'], model: 'context-main', contextWindowTokens: fixtureContextWindow,
+    ...(responsesSuite && { apiProtocol: 'responses' }),
+    ...(architecture && architecture !== 'current' && { modelArchitectures: {
+      main: { type: architecture, model: 'context-main', baseUrl: base + '/v1' },
+    } }),
     subagentBaseUrl: base + '/two/v1', subagentApiKey: keys.subagent, subagentModel: 'context-two', subagentModels: ['context-two'], subagentContextWindowTokens: 12000,
-    advisorBaseUrl: base + '/three/v1', advisorApiKey: keys.advisor, advisorModel: 'context-three', advisorModels: ['context-three'], advisorContextWindowTokens: 12000, advisorEnabled: false, toolProtocol: 'native', retryLimit: 0 }) + ')');
+    advisorBaseUrl: base + '/three/v1', advisorApiKey: keys.advisor, advisorModel: 'context-three', advisorModels: ['context-three'], advisorContextWindowTokens: 12000, advisorEnabled: false, toolProtocol: 'native', retryLimit: 0,
+    ...(executionFixture ? { subagentRouteEnabled: timeoutTeam, advisorRouteEnabled: false, mode4RouteEnabled: false, mode5RouteEnabled: false, mode6RouteEnabled: false } : {}) }) + ')');
   await quit(); await launch();
+  if (architecture) {
+    assert.equal(await page.evaluate('window.scodex.getModelConnection().then(c=>c.modelArchitectures?.main?.type || "current")'), architecture);
+  }
+}
+async function dragFiles(selector, names, expectedOverlay = '松开即可添加') {
+  const center = await page.evaluate(`(() => { const el = document.querySelector(` + json(selector) + `); const rect = el.getBoundingClientRect(); return { x: Math.round(rect.left + rect.width / 2), y: Math.round(rect.top + rect.height / 2) }; })()`);
+  const data = { items: [], files: names.map(name => path.join(fixture, name)), dragOperationsMask: 1 };
+  await page.command('Input.dispatchDragEvent', { type: 'dragEnter', ...center, data });
+  try {
+    await page.command('Input.dispatchDragEvent', { type: 'dragOver', ...center, data });
+    const overlay = await wait(() => page.evaluate('document.querySelector(".chat-file-drop-overlay strong")?.textContent'), 'Drop overlay');
+    assert.equal(overlay, expectedOverlay, 'Visible drag eligibility for ' + names.join(', '));
+    await page.command('Input.dispatchDragEvent', { type: 'drop', ...center, data });
+    await wait(() => page.evaluate('!document.querySelector(".chat-file-drop-overlay")'), 'Drop overlay cleared');
+  } catch (error) {
+    await page.command('Input.dispatchDragEvent', { type: 'dragCancel', ...center, data }).catch(() => {});
+    throw error;
+  }
+}
+async function attachmentSteeringChecks() {
+  await check('running-generation-accepts-consecutive-file-drops-and-steers', async () => {
+    await input(promptSelector, midPrompt);
+    await click('[aria-label="发送消息"]');
+    await wait(() => Boolean(heldDragResponse), 'Original request is streaming');
+    await wait(() => page.evaluate('Boolean(document.querySelector("[aria-label=停止生成]"))'), 'Original turn stop button');
+    await page.evaluate(`(() => {
+      const read = File.prototype.arrayBuffer;
+      File.prototype.arrayBuffer = function () {
+        const bytes = read.call(this);
+        if (this.name !== 'drop-remove.txt' || window.__releaseFirstDrop) return bytes;
+        return new Promise((resolve, reject) => {
+          window.__releaseFirstDrop = () => bytes.then(resolve, reject);
+        });
+      };
+      window.__trustedDrops = [];
+      window.addEventListener('drop', (event) => window.__trustedDrops.push({ trusted: event.isTrusted, files: [...event.dataTransfer.files].map(file => file.name) }), true);
+    })()`);
+    try {
+      await dragFiles(promptSelector, [removedName]);
+      await wait(() => page.evaluate('typeof window.__releaseFirstDrop === "function"'), 'First attachment held during read');
+      await dragFiles(promptSelector, dragNames.slice(0, 1));
+      assert.equal(heldDragResponse.writableEnded, false, 'Initial response still streaming');
+      await dragFiles('.assistant-view', dragNames.slice(1));
+      const remove = '[aria-label=' + json('移除附件 ' + removedName) + ']';
+      await click(remove);
+      await wait(() => page.evaluate('!document.querySelector(' + json(remove) + ')'), 'In-progress preview disappears before the read completes');
+    } finally {
+      await page.evaluate('window.__releaseFirstDrop?.()').catch(() => {});
+    }
+    const previews = await wait(() => page.evaluate(`(() => {
+      const files = [...document.querySelectorAll('.composer-attachment-list .chat-file-card strong')].map(el => el.textContent);
+      const images = [...document.querySelectorAll('.composer-image-preview-list img')].map(el => el.alt);
+      return files.length === 2 && images.length === 1 && { files, images, drops: window.__trustedDrops };
+    })()`), 'Both drops appear in the draft');
+    assert.deepEqual(previews.files, dragNames.slice(0, 2));
+    assert.deepEqual(previews.images, dragNames.slice(2));
+    assert.deepEqual(previews.drops, [{ trusted: true, files: [removedName] }, { trusted: true, files: dragNames.slice(0, 1) }, { trusted: true, files: dragNames.slice(1) }]);
+    assert.equal(bodies.length, 1);
+    assert.equal(heldDragResponse.writableEnded, false);
+    const toolCalls = [
+      { index: 0, id: 'attachment-steering-read', type: 'function', function: { name: 'read_file', arguments: json({ path: 'mid.txt' }) } },
+      { index: 1, id: 'attachment-steering-question', type: 'function', function: { name: 'request_user_input', arguments: json({ questions: [{
+        id: 'continue', header: '测试任务', question: '何时继续核对附件？',
+        options: [{ label: '现在继续', description: '核对已附加内容' }, { label: '稍后继续', description: '等待其他资料' }],
+      }] }) } },
+    ];
+    heldDragResponse.end('data: ' + json({ choices: [{ delta: { tool_calls: toolCalls }, finish_reason: 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n');
+    await wait(() => page.evaluate('Boolean(document.querySelector("form.input-question"))'), 'Model waits after the original read');
+    await input(promptSelector, dragText);
+    await click('[aria-label="提交运行中补充"]');
+    await wait(async () => (await saved('mid-chat'))?.messages.some(message => message.content === dragText && message.steering?.status === 'queued'), 'Queued steering persisted while waiting');
+    assert.equal(bodies.length, 1, 'The model is still waiting for an answer');
+    await dragFiles(promptSelector, [removedName]);
+    await wait(() => page.evaluate('Boolean(document.querySelector(".composer-attachment-list .chat-file-card"))'), 'Second supplement preview');
+    await click('[aria-label="提交运行中补充"]');
+    const withdrawn = await wait(async () => (await saved('mid-chat'))?.messages.find(message => message.steering?.status === 'queued' && message.attachments?.some(item => item.name === removedName)), 'Second supplement queued');
+    await click('[data-message-id=' + json(withdrawn.id) + '] [aria-label="撤回补充"]');
+    await wait(async () => !(await saved('mid-chat'))?.messages.some(message => message.id === withdrawn.id), 'Withdrawn supplement removed from history');
+    assert.equal(bodies.length, 1, 'The withdrawn supplement is never sent');
+    await textClick('.input-question-actions button', '跳过提问');
+    await wait(() => Boolean(pendingDragReceipt), 'Continuation started');
+    await wait(() => page.evaluate('document.querySelector(".steering-message-status[data-state=queued]")?.innerText.includes("正在提交给模型") && !document.querySelector("[aria-label=撤回补充]")'), 'In-flight supplement cannot be withdrawn');
+    respond(pendingDragReceipt, dragReply);
+    const terminal = await settled(0);
+    const emitted = await events();
+    assert.equal(new Set(emitted.filter(event => event.requestId).map(event => event.requestId)).size, 1);
+    assert.equal(emitted.filter(event => event.type === 'steering-accepted').length, 1);
+    await wait(async () => (await saved('mid-chat'))?.messages.some(message => message.role === 'assistant' && message.content.includes(dragReply)), 'Final response persisted');
+    const chat = await saved('mid-chat');
+    const followUp = chat.messages.find(message => message.content === dragText);
+    assert.equal(followUp?.steering?.status, 'accepted');
+    assert.equal(followUp.attachments.length, 2);
+    assert.equal(followUp.images.length, 1);
+    assert.ok(!chat.messages.some(message => message.attachments?.some(item => item.name === removedName)));
+    assert.ok(!chat.queuedMessages?.some(item => item.id === withdrawn.id));
+    await quit(); await launch();
+    await wait(() => page.evaluate('document.body.innerText.includes(' + json(dragReply) + ')'), 'Same chat response after restart');
+    assert.deepEqual((await saved('mid-chat')).messages.map(message => message.id), chat.messages.map(message => message.id));
+    return { ...previews, requestId: terminal.requestId, modelRequests: bodies.length, toolRounds: 1, removedDuringRead: true, unsentSupplementWithdrawn: true, steeringAccepted: true, reopened: true };
+  });
 }
 async function contextChecks() {
+  if (scope === 'unknown-capacity') {
+    await check('unknown-capacity-sends-the-original-history-without-proactive-compaction', async () => {
+      const original = (await saved('auto-chat')).messages;
+      const completed = await send('未知容量普通发送：继续原来的工作。');
+      await wait(async () => (await saved('auto-chat')).messages.at(-1)?.content === unknownReply, 'Original-history answer persisted');
+      assert.equal(completed.text, unknownReply);
+      assert.deepEqual((await saved('auto-chat')).messages.slice(0, original.length), original);
+      assert.equal(bodies.length, 1);
+      assert.ok(!(await events()).some(event => event.type.startsWith('context-compact')));
+      assert.equal(await page.evaluate('document.querySelector(".assistant-transcript")?.innerText.includes("准备工作")'), false);
+      const chip = await page.evaluate('document.querySelector(".conversation-context summary")?.innerText');
+      assert.match(chip, /^[\d,]+ tokens$/);
+      assert.equal(await page.evaluate('document.querySelectorAll(".context-usage-ring").length'), 0);
+      return { requestCount: bodies.length, originalHistoryPreserved: true, usageWithoutKnownCapacity: chip };
+    });
+    return;
+  }
+  if (referenceRead) {
+    await check('explicit-procedure-path-read-and-protected-fixture-denial', async () => {
+      const result = await send('只读查看 ' + procedure + '，确认可以读取。');
+      assert.ok(result.text.endsWith(referenceReply));
+      await wait(async () => (await saved('mid-chat')).messages.at(-1)?.content === result.text, 'Read response persisted');
+      const chat = await saved('mid-chat');
+      const reply = chat.messages.at(-1);
+      assert.deepEqual(reply.operations.filter(op => op.name === 'read_file').map(op => op.status), ['succeeded', 'failed']);
+      const before = crypto.createHash('sha256').update(json(chat.messages)).digest('hex');
+      await quit(); await launch();
+      assert.equal(crypto.createHash('sha256').update(json((await saved('mid-chat')).messages)).digest('hex'), before);
+      assert.ok(await page.evaluate('document.querySelector(".chat-message-list, .assistant-transcript") && document.body.innerText.includes(' + json(referenceReply) + ')'));
+      assert.equal(crypto.createHash('sha256').update(await fs.readFile(procedure)).digest('hex'), procedureHash);
+      return { originalProcedureHash: procedureHash, toolReadSucceeded: true, protectedFixtureDenied: true, reopened: true };
+    });
+    return;
+  }
+  if (scope === 'mid-turn') {
+    await check('actual-tool-round-triggers-semantic-compaction-and-preserves-chat', async () => {
+      await switchChat('mid-chat');
+      const before = (await saved('mid-chat')).messages;
+      const done = await send(midPrompt);
+      await wait(async () => (await saved('mid-chat')).messages.at(-1)?.content.includes(midReply), 'Visible answer saved');
+      const chat = await saved('mid-chat'), answer = chat.messages.at(-1);
+      assert.deepEqual(chat.messages.slice(0, before.length), before);
+      assert.equal(answer.content, done.text);
+      assert.equal(answer.operations.filter(op => op.name === 'read_file' && op.status === 'succeeded').length, 1);
+      assert.equal(answer.operations.filter(op => op.name === 'context_compaction' && op.status === 'succeeded').length, 1);
+      const readSummaries = 'Array.from(document.querySelectorAll(".assistant-transcript .message-file-read"), row => row.textContent)';
+      const expectedReadSummaries = ['已读取 mid.txt。'];
+      assert.deepEqual(await page.evaluate(readSummaries), expectedReadSummaries);
+      assert.equal(await page.evaluate('document.querySelectorAll(\'[data-operation-name="read_file"]\').length'), 0);
+      const completed = (await events()).filter(event => event.type === 'context-compacted');
+      assert.deepEqual(completed.map(event => event.stage), ['mid-turn']);
+      assert.equal(completed[0].cycle.peakTokens, cycleLimit);
+      assert.ok(completed[0].afterTokens < completed[0].beforeTokens);
+      assert.deepEqual(report.requests.map(item => item.kind), ['task', 'summary', 'task']);
+      const [, summaryRequest, followUp] = bodies;
+      const toolCallId = 'fixture-mid-read';
+      const summaryInput = summaryRequest.messages.map(message => String(message.content));
+      assert.ok(summaryInput.some(text => text.includes('[工具调用记录]') && text.includes('"id":"' + toolCallId + '"') && text.includes('"name":"read_file"')));
+      assert.ok(summaryInput.some(text => text.includes('[工具结果对应调用 ' + toolCallId + ']')));
+      assert.ok(summaryInput.some(text => text.includes('MID_EVIDENCE_73')));
+      assert.ok(followUp.messages.some(message => String(message.content).includes(midSummary)));
+      const observedCalls = followUp.messages.flatMap(message => message.tool_calls || []).map(call => call.id);
+      assert.deepEqual(followUp.messages.filter(message => message.role === 'tool').map(message => message.tool_call_id), observedCalls);
+      const endSignature = crypto.createHash('sha256').update(json(chat.messages)).digest('hex');
+      await quit(); await launch(); await switchChat('mid-chat');
+      assert.equal(crypto.createHash('sha256').update(json((await saved('mid-chat')).messages)).digest('hex'), endSignature);
+      assert.ok(await page.evaluate(`document.querySelector('.assistant-transcript [data-operation-name="context_compaction"] summary')?.textContent.includes('自动压缩')`));
+      assert.deepEqual(await page.evaluate(readSummaries), expectedReadSummaries);
+      assert.equal(report.requests.length, 3);
+      return { afterTokens: completed[0].afterTokens, beforeTokens: completed[0].beforeTokens, transcriptSha256: endSignature,
+        toolExecutions: 1, taskRequests: 2, summaryToolCall: toolCallId, followUpToolCalls: observedCalls,
+        readSummary: expectedReadSummaries[0], reopened: true };
+    });
+    return;
+  }
+  if (scope === 'automatic-fallback') {
+    await check('automatic-compaction-failure-remains-visible-and-the-request-continues', async () => {
+      await switchChat('fail-chat');
+      const original = (await saved('fail-chat')).messages;
+      const start = (await events()).length;
+      const completed = await send('请继续原来的验收任务。');
+      const emitted = (await events()).slice(start);
+      const failure = emitted.find(event => event.type === 'context-compaction-failed');
+      assert.equal(failure?.message, '未生成新摘要。已保留原聊天和已有摘要。');
+      assert.ok(emitted.some(event => event.type === 'context-compacting'));
+      assert.ok(report.requests.some(request => request.kind === 'summary'));
+      assert.ok(report.requests.some(request => request.kind === 'task' && !request.hasSummary));
+      await wait(async () => (await saved('fail-chat')).messages.at(-1)?.content === completed.text, 'Fallback answer persisted');
+      const persisted = (await saved('fail-chat')).messages;
+      assert.deepEqual(persisted.slice(0, original.length), original);
+      assert.equal(persisted.at(-1).contextCheckpoint, undefined);
+      assert.ok(Number(persisted.at(-1).contextCycle.pendingTokens) >= cycleLimit);
+      const visible = await page.evaluate(`(() => {
+        const row = document.querySelector('.agent-operation.failed[data-operation-name=context_compaction]');
+        return row && { closed: !row.open, label: row.querySelector('summary').innerText, standalone: !row.closest('.agent-activity-group') };
+      })()`);
+      assert.ok(visible?.closed && visible.standalone);
+      assert.match(visible.label, /上下文压缩失败/);
+      assert.ok(!visible.label.includes('保留原聊天'));
+      await click('.agent-operation.failed[data-operation-name=context_compaction] > summary');
+      const detail = await page.evaluate('document.querySelector(".agent-operation.failed[data-operation-name=context_compaction]")?.innerText');
+      assert.equal(detail.split('已保留原聊天和已有摘要。').length, 2);
+      assert.ok(!detail.includes('容量保护'));
+      return { originalHistoryPreserved: true, fallbackAnswerGenerated: true, warningVisible: true };
+    });
+    return;
+  }
   if (!['remaining', 'failure-retry'].includes(scope)) {
   await check('automatic-summary-keeps-current-request-and-full-chat', async () => {
     const original = (await saved('auto-chat')).messages;
+    if (scope === 'context') {
+      const before = report.requests.length, initial = '先核对新错误是否仍在，保持当前需求原文。';
+      const completed = await send(initial);
+      const reportTurn = await wait(async () => {
+        const entry = (await saved('auto-chat')).messages.at(-1);
+        return entry?.content === completed.text && entry.contextCycle && entry;
+      }, 'The uncompressed cycle counter was persisted');
+      assert.equal(report.requests.length, before + 1);
+      assert.equal(reportTurn.contextCycle.pendingTokens, String(estimateTokens(initial) + estimateTokens(completed.text)));
+      const first = bodies[before];
+      assert.equal(first.messages.at(-1).content, initial);
+      assert.ok(json(first).includes('Error E975 D:/fixture/newest.log: newest failure evidence'));
+      assert.ok(compressContext(first.messages, { tools: first.tools }).finalTokens <= 258_400);
+      assert.deepEqual((await saved('auto-chat')).messages.slice(0, original.length), original);
+      const increments = ['甲', '乙', '丙', '丁'];
+      for (const mark of increments) await send(mark.repeat(60_000));
+      await wait(async () => Number((await saved('auto-chat')).messages.at(-1)?.contextCycle?.pendingTokens) >= 240_000, 'Saved accumulated new input');
+      await quit(); await launch(); await switchChat('auto-chat');
+      const beforeCycle = (await saved('auto-chat')).messages.at(-1).contextCycle;
+      const boundary = '戊'.repeat(cycleLimit - Number(beforeCycle.pendingTokens));
+      const summaryStart = report.requests.length;
+      await send(boundary);
+      const entry = await wait(async () => {
+        const item = (await saved('auto-chat')).messages.at(-1);
+        return item.contextCheckpoint && !item.pending && item;
+      }, 'Cycle checkpoint saved');
+      const reset = (await events()).find(event => event.type === 'context-compacted').cycle;
+      assert.equal(reset.peakTokens, cycleLimit);
+      assert.equal(reset.startTokens, 0);
+      assert.equal(reset.remainderTokens, 0);
+      assert.equal(reset.cycles, '1');
+      assert.ok(Number.isFinite(Date.parse(reset.resetAt)));
+      assert.match(entry.operations.find(item => item.name === 'context_compaction').detail, /244800/);
+      assert.equal(report.requests.filter(r => r.kind === 'summary').length, 1);
+      assert.equal(report.requests.length, summaryStart + 2);
+      assert.deepEqual((await saved('auto-chat')).messages.slice(0, original.length), original);
+      return { reset, checkpointThrough: entry.contextCheckpoint.throughId, oldEvidencePreserved: true, firstRequestWithoutSummary: true };
+    }
     await send('自动压缩后继续：保持当前需求原文。');
     await wait(async () => (await saved('auto-chat')).messages.at(-1)?.contextCheckpoint, 'Checkpoint saved');
     const chat = await saved('auto-chat'), checkpoint = chat.messages.at(-1).contextCheckpoint;
     assert.deepEqual(chat.messages.slice(0, 16), original); assert.equal(chat.messages.length, 18);
-    assert.equal(checkpoint.throughId, 'auto-13'); assert.equal(checkpoint.summary, summary);
+    assert.equal(checkpoint.throughId, 'auto-13');
+    const [modelSummary, preservedEvidence] = checkpoint.summary.split('\n\n附录中的原始路径与错误节选（完整记录仍保存在原对话中）：\n');
+    assert.equal(modelSummary, summary);
+    assert.deepEqual(preservedEvidence?.split('\n'), original.slice(0, 14).reverse().map(message => message.content.split('\n')[0]));
     assert.ok(report.requests.some(req => req.kind === 'summary'));
     const task = report.requests.at(-1); assert.equal(task.hasSummary, true); assert.equal(task.hasRawAutoStart, false); assert.equal(task.prompt, '自动压缩后继续：保持当前需求原文。');
     assert.ok((await events()).some(event => event.type === 'context-compacted' && event.mode === 'auto'));
@@ -99,69 +636,134 @@ async function contextChecks() {
     const before = (await saved('auto-chat')).messages.at(-1).contextCheckpoint, count = report.requests.length;
     await quit(); await launch(); await switchChat('auto-chat'); assert.equal(report.requests.length, count);
     assert.deepEqual((await saved('auto-chat')).messages.at(-1).contextCheckpoint, before);
-    await send('重开后继续同一任务'); assert.equal(report.requests.length, count + 1); assert.equal(report.requests.at(-1).hasSummary, true); assert.equal(report.requests.at(-1).hasRawAutoStart, false);
-    assert.match(await page.evaluate('document.querySelector(".conversation-context").innerText'), /上下文约.*tokens|上下文约.*%/);
-    return { checkpointRestored: true, restartRequests: 0, followupRequests: 1, contextEstimateVisible: true };
+    const completed = await send('重开后继续同一任务');
+    assert.equal(report.requests.length, count + 1);
+    assert.equal(report.requests.at(-1).hasSummary, true);
+    assert.ok(!bodies.at(-1).messages.some(item => String(item.content).startsWith('auto-1：')));
+    if (scope !== 'context') assert.equal(report.requests.at(-1).hasRawAutoStart, false);
+    await click('.conversation-context > summary');
+    assert.match(await page.evaluate('document.querySelector(".conversation-context[open] .context-estimate").innerText'), /请求上下文估算.*tokens/);
+    let secondCycle;
+    if (scope === 'context') {
+      for (const mark of ['己', '庚', '辛', '壬']) await send(mark.repeat(60_000));
+      const current = await wait(async () => {
+        const item = (await saved('auto-chat')).messages.at(-1);
+        return item?.content === completed.text && !item.pending && Number(item.contextCycle?.pendingTokens) >= 240_000 && item.contextCycle;
+      }, 'Saved second cycle');
+      const next = '癸'.repeat(cycleLimit - Number(current.pendingTokens) + 9);
+      const beforeSend = report.requests.length;
+      await send(next);
+      assert.equal(report.requests.length, beforeSend + 2);
+      secondCycle = (await events()).findLast(event => event.type === 'context-compacted').cycle;
+      assert.equal(secondCycle.peakTokens, cycleLimit);
+      assert.equal(secondCycle.remainderTokens, 9);
+      assert.equal(secondCycle.startTokens, 0);
+    }
+    return { checkpointRestored: true, restartRequests: 0, followupRequests: 1, contextEstimateVisible: true, secondCycle };
   });
   }
   if (scope !== 'failure-retry') {
-  await check('manual-compact-preserves-draft-and-reuses-summary', async () => {
+  await check('manual-compact-command-preserves-history-and-reuses-summary', async () => {
     await switchChat('manual-chat'); const original = (await saved('manual-chat')).messages;
-    await input(promptSelector, '尚未发送的用户草稿'); const count = (await events()).length;
-    await textClick('.conversation-context button', '压缩上下文'); await settled(count);
+    const start = report.requests.length;
+    await send('/compact');
     await wait(async () => (await saved('manual-chat')).messages.at(-1)?.contextCheckpoint, 'Manual checkpoint saved');
-    assert.equal(await page.evaluate(`document.querySelector(${json(promptSelector)}).value`), '尚未发送的用户草稿');
+    assert.equal(await page.evaluate(`document.querySelector(${json(promptSelector)}).value`), '');
     const chat = await saved('manual-chat'); assert.deepEqual(chat.messages.slice(0, 8), original); assert.equal(chat.messages.at(-1).contextCheckpoint.throughId, 'manual-7');
-    const start = report.requests.length; await send('手动压缩后继续'); assert.equal(report.requests.length, start + 1); assert.equal(report.requests.at(-1).hasSummary, true); assert.equal(report.requests.at(-1).hasRawManualStart, false);
-    return { manualButton: true, fullHistoryRetained: true, draftRetained: true, nextRequestUsesSummary: true };
+    assert.ok(report.requests.length > start);
+    assert.ok(report.requests.slice(start).every(request => request.kind === 'summary'));
+    const followUp = report.requests.length; await send('手动压缩后继续'); assert.equal(report.requests.length, followUp + 1); assert.equal(report.requests.at(-1).hasSummary, true); assert.equal(report.requests.at(-1).hasRawManualStart, false);
+    return { slashCommand: true, fullHistoryRetained: true, commandCleared: true, nextRequestUsesSummary: true };
   });
-  await check('editing-covered-message-creates-version-without-stale-summary', async () => {
-    const original = await saved('manual-chat');
-    await click('[data-message-id="manual-6"] [aria-label="编辑此消息"]');
-    await wait(() => page.evaluate('Boolean(document.querySelector(".user-message-inline-editor"))'), 'Inline revision editor');
-    await input('[aria-label="在原消息内编辑"]', '用户已纠正目标：保持新的需求'); const count = (await events()).length;
-    await textClick('.user-message-inline-buttons button', '保存为新版本并发送'); await settled(count);
-    await wait(async () => (await saved('manual-chat')).messages.at(-2)?.content === '用户已纠正目标：保持新的需求', 'Edited version saved');
-    const chat = await saved('manual-chat'); assert.notEqual(chat.revisionId, original.revisionId); assert.equal(report.requests.at(-1).hasSummary, false); assert.equal(report.requests.at(-1).hasRawManualStart, true);
-    assert.ok(chat.revisions.some(revision => revision.messages.some(message => message.contextCheckpoint)));
-    return { newVersion: chat.revisionId, staleSummaryNotSent: true, originalVersionAndSummaryRetained: true };
+  await check('editing-latest-message-reuses-summary-and-replaces-the-previous-turn', async () => {
+    const original = await wait(async () => {
+      const { messages } = await saved('manual-chat');
+      return messages.at(-2)?.content === '手动压缩后继续' && !messages.at(-1)?.pending && messages;
+    }, 'Manual compaction follow-up saved');
+    const latest = original.at(-2);
+    assert.equal(latest.role, 'user');
+    assert.equal(await page.evaluate('Boolean(document.querySelector(\'[data-message-id="manual-6"] [aria-label="编辑此消息"]\'))'), false);
+    await click('[data-message-id=' + json(latest.id) + '] [aria-label="编辑此消息"]');
+    await wait(() => page.evaluate('Boolean(document.querySelector(".user-message-inline-editor"))'), 'Inline message editor');
+    const edited = '用户已纠正目标：保持新的需求';
+    const count = (await events()).length;
+    const requests = report.requests.length;
+    await input('[aria-label="在原消息内编辑"]', edited);
+    await textClick('.user-message-inline-buttons button', '发送');
+    await settled(count);
+    const chat = await wait(async () => {
+      const conversation = await saved('manual-chat');
+      return conversation.messages.at(-2)?.content === edited && !conversation.messages.at(-1)?.pending && conversation;
+    }, 'Edited turn saved');
+    assert.deepEqual(chat.messages.slice(0, -2), original.slice(0, -2));
+    assert.equal(report.requests.length, requests + 1);
+    const request = report.requests.at(-1);
+    assert.equal(request.prompt, edited);
+    assert.equal(request.hasSummary, true);
+    assert.equal(request.hasRawManualStart, false);
+    assert.ok(!bodies.at(-1).messages.some(message => message.content === latest.content));
+    return { editedPromptSent: true, previousPromptOmitted: true, checkpointRetained: true };
   });
   }
   await check('slash-compact-failure-and-cancellation-preserve-original-history', async () => {
     await switchChat('fail-chat'); const original = (await saved('fail-chat')).messages;
     await send('/compact', 'error'); await wait(async () => Boolean((await saved('fail-chat')).messages.at(-1)?.error), 'Failed summary saved');
     const failed = await saved('fail-chat'); assert.deepEqual(failed.messages.slice(0, 8), original); assert.ok(failed.messages.every(message => !message.contextCheckpoint));
-    failSummary = false; const retryCount = (await events()).length;
-    await click('.retry-message'); await settled(retryCount);
+    failSummary = false;
+    await send('/compact');
     await wait(async () => (await saved('fail-chat')).messages.at(-1)?.contextCheckpoint, 'Retried summary saved');
     const retried = await saved('fail-chat'); assert.deepEqual(retried.messages.slice(0, 8), original); assert.equal(retried.messages.at(-1).contextAction, true); assert.equal(retried.messages.at(-1).contextCheckpoint.throughId, 'fail-7');
     assert.equal(report.requests.at(-1).kind, 'summary');
     await send('摘要失败恢复后继续普通请求'); assert.equal(report.requests.at(-1).kind, 'task'); assert.equal(report.requests.at(-1).hasSummary, true);
     await switchChat('cancel-chat'); const before = (await saved('cancel-chat')).messages, count = (await events()).length;
     await input(promptSelector, '/compact'); await click('[aria-label="发送消息"]'); await wait(async () => holds.size > 0, 'Held summary request');
+    const compacting = await wait(() => page.evaluate(`(() => { const row = document.querySelector('.message-progress[data-state="running"]');
+      return row?.textContent.includes('正在压缩上下文') && { title: row.querySelector('.message-elapsed')?.title, elapsed: row.querySelector('.message-elapsed')?.textContent }; })()`), 'Real compaction progress displayed');
+    assert.equal(compacting.title, '本次上下文压缩用时'); assert.match(compacting.elapsed, /秒$/);
     await click('[aria-label="停止生成"]'); await settled(count, 'cancelled');
     await wait(async () => (await saved('cancel-chat')).messages.at(-1)?.cancelled, 'Cancelled summary saved');
     const cancelled = await saved('cancel-chat'); assert.deepEqual(cancelled.messages.slice(0, 8), before); assert.ok(cancelled.messages.every(message => !message.contextCheckpoint));
-    return { slashCommand: true, failureOriginalKept: true, actualRetrySummarizedHistory: true, failureFollowupSucceeded: true, cancellationOriginalKept: true, noCheckpointWrittenOnFailureOrCancellation: true };
+    return { slashCommand: true, failureOriginalKept: true, actualRetrySummarizedHistory: true, failureFollowupSucceeded: true, cancellationOriginalKept: true, noCheckpointWrittenOnFailureOrCancellation: true, compacting };
+  });
+  await check('one-million-context-window-saves-and-restores', async () => {
+    const openContextSetting = async () => {
+      await click('[aria-label="模型与连接"]');
+      await textClick('.model-config-panel:not([hidden]) .model-config-details > summary', '执行通道与上下文');
+    };
+    await openContextSetting();
+    await wait(() => page.evaluate(`document.querySelector("#model-context-window")?.value === ${json(String(fixtureContextWindow))}`), 'Model context setting loaded');
+    const label = await page.evaluate('document.querySelector("label[for=model-context-window]")?.textContent');
+    assert.match(label, /模型1上下文窗口/);
+    await input('#model-context-window', '1000000');
+    await textClick('.model-form-footer button', '保存配置');
+    await wait(() => page.evaluate('window.scodex.getModelConnection().then(c=>c.contextWindowTokens===1000000)'), 'One-million context saved');
+    assert.equal(await page.evaluate('document.querySelector("#model-context-window").value'), '1000000');
+    await click('[aria-label="关闭模型与连接"]');
+    await quit(); await launch();
+    assert.equal((await page.evaluate('window.scodex.getModelConnection()')).contextWindowTokens, 1_000_000);
+    await openContextSetting();
+    await wait(() => page.evaluate('document.querySelector("#model-context-window")?.value === "1000000"'), 'One-million context restored in settings');
+    await click('[aria-label="关闭模型与连接"]');
+    return { previousValue: fixtureContextWindow, inputValue: 1_000_000, saved: true, readBack: true, restoredAfterRestart: true };
   });
 }
 async function layoutChecks() {
   await check('model-tabs-preserve-drafts-and-save-roles-independently', async () => {
     await click('[aria-label="模型与连接"]');
     await wait(() => page.evaluate('Boolean(document.querySelector(".model-config-tabs"))'), 'Model config ready');
-    assert.deepEqual(await page.evaluate('[...document.querySelectorAll(".model-config-tabs [role=tab]")].map(e=>e.textContent)'), ['模型一', '模型二', '模型三', '通用设置', '用量与诊断']);
-    await textClick('.model-config-details > summary', '服务信息'); await input('#model-service-note', '模型一尚未保存的备注');
-    await textClick('.model-config-tabs button', '模型二'); await input('#model-subagent-api-key', 'new-two-fixture');
-    await textClick('.model-key-input button', '保存模型二'); keys.subagent = 'new-two-fixture';
-    await wait(() => page.evaluate('document.querySelector(".model-message")?.textContent.includes("模型二配置和密钥已单独保存")'), 'Model two saved');
+    assert.deepEqual(await page.evaluate('[...document.querySelectorAll(".model-config-tabs [role=tab]")].map(e=>e.textContent)'), ['模型1', '模型2', '模型3', '通用设置', '用量与诊断']);
+    await textClick('.model-config-details > summary', '服务信息'); await input('#model-service-note', '模型1尚未保存的备注');
+    await textClick('.model-config-tabs button', '模型2'); await input('#model-subagent-api-key', 'new-two-fixture');
+    await textClick('.model-key-input button', '保存模型2'); keys.subagent = 'new-two-fixture';
+    await wait(() => page.evaluate('document.querySelector(".model-message")?.textContent.includes("模型2配置和密钥已单独保存")'), 'Model two saved');
     assert.equal(await page.evaluate('window.scodex.getModelConnection().then(c=>c.note)'), '原备注');
-    await textClick('.model-config-tabs button', '模型三'); await input('#model-advisor-api-key', 'new-three-fixture');
-    await textClick('.model-config-tabs button', '模型一'); assert.equal(await page.evaluate('document.querySelector("#model-service-note").value'), '模型一尚未保存的备注');
-    await textClick('.model-key-input button', '保存模型一');
-    await wait(() => page.evaluate('document.querySelector(".model-message")?.textContent.includes("模型一配置和密钥已单独保存")'), 'Model one saved');
-    await textClick('.model-config-tabs button', '模型三'); assert.equal(await page.evaluate('document.querySelector("#model-advisor-api-key").value'), 'new-three-fixture');
-    await textClick('.model-key-input button', '保存模型三'); keys.advisor = 'new-three-fixture';
-    await wait(() => page.evaluate('document.querySelector(".model-message")?.textContent.includes("模型三配置和密钥已单独保存")'), 'Model three saved');
+    await textClick('.model-config-tabs button', '模型3'); await input('#model-advisor-api-key', 'new-three-fixture');
+    await textClick('.model-config-tabs button', '模型1'); assert.equal(await page.evaluate('document.querySelector("#model-service-note").value'), '模型1尚未保存的备注');
+    await textClick('.model-key-input button', '保存模型1');
+    await wait(() => page.evaluate('document.querySelector(".model-message")?.textContent.includes("模型1配置和密钥已单独保存")'), 'Model one saved');
+    await textClick('.model-config-tabs button', '模型3'); assert.equal(await page.evaluate('document.querySelector("#model-advisor-api-key").value'), 'new-three-fixture');
+    await textClick('.model-key-input button', '保存模型3'); keys.advisor = 'new-three-fixture';
+    await wait(() => page.evaluate('document.querySelector(".model-message")?.textContent.includes("模型3配置和密钥已单独保存")'), 'Model three saved');
     await textClick('.model-config-tabs button', '通用设置'); await input('#model-image', 'optional-image-fixture');
     await textClick('.model-form-footer button', '保存配置');
     await wait(() => page.evaluate('window.scodex.getModelConnection().then(c=>c.imageModel==="optional-image-fixture")'), 'All config saved');
@@ -171,7 +773,7 @@ async function layoutChecks() {
     assert.equal(await page.evaluate('[...document.querySelectorAll(".model-config-panel")].filter(e=>!e.hidden).length'), 1);
     await click('[aria-label="关闭模型与连接"]');
     for (const role of ['subagent', 'advisor']) {
-      await page.evaluate(`(()=>{const e=document.querySelector('[aria-label="选择模型模式"]');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(e,${json(role)});e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+      await page.evaluate(`(()=>{const e=document.querySelector('[aria-label="选择执行模型"]');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(e,${json(role)});e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
       await send('验证独立凭据 ' + role); assert.equal(report.requests.at(-1).role, role); assert.equal(report.requests.at(-1).credentialMatched, true);
     }
     return { categories: 5, draftRetainedAcrossTabs: true, independentSaves: 3, allConfigSaved: true, keyboardTabs: true, actualNewCredentialsUsed: ['subagent', 'advisor'] };
@@ -180,7 +782,7 @@ async function layoutChecks() {
     await click('[aria-label="模型与连接"]'); const geometry = [];
     for (const width of [600, 1280]) {
       await page.command('Emulation.setDeviceMetricsOverride', { width, height: 900, deviceScaleFactor: 1, mobile: false });
-      for (const label of ['模型一', '模型二', '模型三', '通用设置', '用量与诊断']) {
+      for (const label of ['模型1', '模型2', '模型3', '通用设置', '用量与诊断']) {
         await textClick('.model-config-tabs button', label); await page.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(r)))');
         const state = await page.evaluate('(()=>{const d=document.querySelector(".model-connection-dialog"),b=d.getBoundingClientRect();const controls=[...d.querySelectorAll("input,select,button")].filter(e=>e.getBoundingClientRect().width&&getComputedStyle(e).visibility!=="hidden").map(e=>{const r=e.getBoundingClientRect();return {label:e.getAttribute("aria-label")||e.id||e.textContent,left:r.left,right:r.right,top:r.top,bottom:r.bottom}});return {width:innerWidth,height:innerHeight,documentWidth:document.documentElement.scrollWidth,bodyWidth:d.querySelector(".model-dialog-body").clientWidth,bodyScroll:d.querySelector(".model-dialog-body").scrollWidth,left:b.left,right:b.right,controls}})()');
         assert.ok(state.documentWidth <= width + 1 && state.left >= 0 && state.right <= width + 1 && state.bodyScroll <= state.bodyWidth + 1, json(state));
@@ -194,7 +796,7 @@ async function layoutChecks() {
         geometry.push({ width, tab: label, noHorizontalOverflow: true });
       }
     }
-    await textClick('.model-config-tabs button', '模型一');
+    await textClick('.model-config-tabs button', '模型1');
     await page.evaluate('document.querySelector(".model-dialog-body").scrollTop=0');
     const screenshot = await page.command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
     report.screenshot = path.join(output, 'model-connection-final.png'); await fs.writeFile(report.screenshot, Buffer.from(screenshot.data, 'base64'));
@@ -202,16 +804,645 @@ async function layoutChecks() {
     return { geometry, saveButtonDoesNotOverlapKey: true, screenshot: report.screenshot };
   });
 }
+async function checkLiveCommand() {
+  const count = (await events()).length;
+  await input(promptSelector, '请实际运行测试命令，核对控制台输出。');
+  await click('[aria-label="发送消息"]');
+  const transcript = '.assistant-message:last-of-type .assistant-transcript';
+  const activity = transcript + ' > [data-operation-name="run_command"]';
+  const group = transcript + ' > [data-group=steps]:has([data-operation-name=search_text])';
+  const rowDetails = ' > .agent-operation-body';
+  const successSelector = '[data-operation-name=run_command].succeeded';
+  const groupedSuccess = group + ' ' + successSelector;
+  const local = group + ' [data-operation-name=search_text].succeeded';
+  const web = group + ' [data-operation-name=browser_search].failed';
+  const failedCommand = group + ' [data-operation-name=run_command].failed';
+  const readOpenText = (row, selector) => page.evaluate(`document.querySelector(${json(row + '[open] ' + selector)})?.innerText.trim()`);
+  const detailsVisible = row => page.evaluate(`document.querySelector(${json(row + rowDetails)})?.checkVisibility({ visibilityProperty: true })`);
+  const progress = () => page.evaluate(`document.querySelector(${json(transcript + ' .message-progress-label')})?.innerText`);
+  const firstWait = await wait(async () => releaseCommand && await progress(), 'Visible progress before any prose');
+  assert.match(firstWait, /已提交请求.*回复或操作/);
+  assert.equal(await page.evaluate(`Boolean(document.querySelector(${json(transcript + ' .assistant-message-content')}))`), false);
+  releaseCommand();
+  const running = await wait(() => page.evaluate(`(() => {
+    const row = document.querySelector(${json(activity + '.running')});
+    if (!row) return false;
+    const transcript = row.closest('.assistant-transcript');
+    const label = transcript.querySelector('.message-progress-label')?.innerText;
+    if (!label?.includes(${json(commandDirectory)})) return false;
+    const summary = row.querySelector('summary');
+    return { before: row.previousElementSibling?.innerText, label, expanded: row.open,
+      detailVisible: row.querySelector('.agent-shell').checkVisibility({ visibilityProperty: true }),
+      preview: summary.innerText, height: summary.getBoundingClientRect().height };
+  })()`), 'Live command names the authorized working directory');
+  assert.equal(running.before, commandOpening);
+  assert.match(running.label, /^正在运行项目命令/);
+  assert.equal(running.expanded, false);
+  assert.equal(running.detailVisible, false);
+  assert.match(running.preview, /Start-Sleep/);
+  assert.ok(running.height > 0 && running.height <= 26);
+  if (!busyExit) {
+    await click(activity + '.running > summary');
+    assert.equal(await readOpenText(activity + '.running', '.agent-shell-heading'), 'Shell');
+    assert.equal(await readOpenText(activity + '.running', '.agent-exit-code'), '等待进程退出');
+  }
+  const secondWait = await wait(async () => releaseCommandReply && await progress(), 'Waiting for model after real command exits');
+  assert.match(secondWait, /第 2 轮.*下一步/);
+  assert.doesNotMatch(secondWait, /正在运行/);
+  if (busyExit) {
+    const exitDraft = '正在运行时新输入的草稿。';
+    await input(promptSelector, exitDraft);
+    await quit();
+    const exitCode = app.exitCode;
+    assert.equal(exitCode, 0);
+    await wait(() => holds.size === 0, 'Upstream connection closed');
+    const stopped = (await saved('mid-chat')).messages.at(-1);
+    assert.equal(stopped.pending, undefined);
+    assert.equal(stopped.cancelled, true);
+    assert.match(stopped.content, new RegExp(commandOpening));
+    assert.equal((await saved('mid-chat')).draft, exitDraft);
+    await launch();
+    assert.equal(await page.evaluate(`document.querySelector(${json(promptSelector)}).value`), exitDraft);
+    await click('[aria-label="接续已停止的任务"]');
+    await settled(0);
+    const finished = await wait(async () => {
+      const current = (await saved('mid-chat')).messages.at(-1);
+      return !current.pending && current.content.includes('测试命令已完成。') && current;
+    }, 'Resumed answer is saved to the conversation');
+    assert.equal(finished.id, stopped.id);
+    assert.match(finished.content, /测试命令已完成/);
+    assert.equal(finished.operations.filter(item => item.name === 'run_command' && item.status === 'succeeded').length, 1);
+    return { firstWait, running, secondWait, exitCode, draftRestored: true, checkpointResumed: true, commandRequests: bodies.length };
+  }
+  const readOutput = row => readOpenText(row, '.agent-operation-output');
+  assert.equal(await readOutput(activity + '.succeeded'), commandOutput);
+  assert.equal(await readOpenText(activity + '.succeeded', '.agent-exit-code'), '0');
+  releaseCommandReply();
+  const groupBeforeClick = await wait(() => page.evaluate(`(() => {
+    const group = document.querySelector(${json(group)});
+    if (!group?.querySelector('[data-operation-name=run_command].running')) return false;
+    return { open: group.open, visible: group.querySelector('.agent-command-operation').checkVisibility(), caption: group.querySelector('summary').innerText };
+  })()`), 'Live tool group displayed');
+  assert.equal(groupBeforeClick.open, false, 'A running group should start closed even after a child was manually opened');
+  assert.equal(groupBeforeClick.visible, false);
+  assert.match(groupBeforeClick.caption, /进行中/);
+  await page.evaluate(`document.querySelector(${json(group + ' > summary')}).scrollIntoView({ block: 'center' })`);
+  const capture = await page.command('Page.captureScreenshot', { format: 'png', fromSurface: true });
+  await fs.writeFile(path.join(output, 'running-commands.png'), Buffer.from(capture.data, 'base64'), { flag: 'wx' });
+  await click(group + ' > summary');
+  const grouped = await wait(() => page.evaluate(`(() => {
+    const group = document.querySelector(${json(group + '[open]')});
+    if (!group?.querySelector('[data-operation-name=run_command].running')) return false;
+    const rows = [...group.querySelectorAll(':scope > .agent-operation-body > .agent-operation')];
+    return { names: rows.map(row => row.dataset.operationName), expanded: rows.map(row => row.open),
+      heights: rows.map(row => row.querySelector('summary').getBoundingClientRect().height) };
+  })()`), 'Consecutive live commands and searches are visible as rows');
+  assert.deepEqual(grouped.names, ['run_command', 'search_text', 'browser_search', 'run_command']);
+  assert.deepEqual(grouped.expanded, [true, false, false, false]);
+  assert.ok(grouped.heights.every(height => height > 0 && height <= 26), json(grouped.heights));
+  assert.equal(await readOutput(groupedSuccess), commandOutput);
+  await click(groupedSuccess + ' > summary');
+  for (const row of [groupedSuccess, local, web, group + ' [data-operation-name=run_command].running']) {
+    assert.equal(await detailsVisible(row), false);
+  }
+  const finalWait = await wait(async () => releaseFinalCommandReply && await progress(), 'Waiting for model after grouped tools exit');
+  assert.match(finalWait, /第 3 轮.*下一步/);
+  assert.equal(await page.evaluate(`document.querySelector(${json(group)})?.open`), true);
+  assert.equal(await detailsVisible(failedCommand), false);
+  const inspectionRows = transcript + ' :is(.message-file-read, [data-operation-name=list_directory])';
+  assert.equal(await page.evaluate(`document.querySelectorAll(${json(inspectionRows)}).length`), 0);
+  assert.equal(await page.evaluate(`document.querySelectorAll(${json(transcript + ' .agent-command-operation')}).length`), 2);
+  await click(group + ' > summary');
+  releaseFinalCommandReply();
+  await settled(count);
+  assert.equal(await progress(), '用时');
+  const finishedTime = transcript + ' .message-progress[data-state="complete"] .message-finished-at';
+  assert.ok(await page.evaluate(`document.querySelector(${json(finishedTime)})?.dateTime`));
+  assert.match(await page.evaluate(`document.querySelector(${json(group + ' > summary')}).innerText`), /2 项失败/);
+  assert.equal(await page.evaluate(`document.querySelector(${json(group)})?.open`), false);
+  await click(group + ' > summary');
+  for (const row of [groupedSuccess, local, web, failedCommand]) assert.equal(await detailsVisible(row), false);
+  await click(groupedSuccess + ' > summary');
+  assert.equal(await readOutput(groupedSuccess), commandOutput);
+  assert.equal(await readOpenText(groupedSuccess, '.agent-exit-code'), '0');
+  assert.match(await readOpenText(groupedSuccess, '.agent-tool-details'), /工作目录.*tool-fixture/s);
+  await click(groupedSuccess + ' > summary');
+  await click(local + ' > summary');
+  assert.equal(await readOutput(local), transcriptSearchLine);
+  assert.match(await readOpenText(local, '.agent-tool-details'), /搜索范围.*tool-fixture/s);
+  await click(local + ' > summary');
+  assert.match(await page.evaluate(`document.querySelector(${json(web + ' > summary')}).innerText`), /失败.*Scodex transcript test/s);
+  await click(web + ' > summary');
+  assert.match(await readOutput(web), /浏览器权限中禁止访问/);
+  await click(web + ' > summary');
+  await click(failedCommand + ' > summary');
+  assert.match(await readOutput(failedCommand), new RegExp(transcriptCommandFailure));
+  assert.equal(await readOpenText(failedCommand, '.agent-exit-code'), '7');
+  const entries = (await wait(async () => {
+    const message = (await saved('mid-chat')).messages.at(-1);
+    return message.content.endsWith('本轮验收已完成。') && !message.pending && message.operations;
+  }, 'Completed operations persisted'));
+  assert.equal(await page.evaluate(`document.querySelectorAll(${json(inspectionRows)}).length`), 0);
+  assert.equal(entries.find(item => item.name === 'list_directory').status, 'succeeded');
+  assert.equal(entries.filter(item => item.name === 'run_command').length, 3);
+  assert.match(entries.find(item => item.detail === transcriptReadCommand).output, new RegExp(transcriptQuery));
+  assert.equal(entries.find(item => item.name === 'browser_search').detail, transcriptWebQuery);
+  assert.equal(entries.find(item => item.name === 'search_text').output, transcriptSearchLine);
+  return { firstWait, running, groupBeforeClick, grouped, secondWait, finalWait, fileAndDirectoryRowsHidden: true, commandOutput, exitCodes: [0, 7], projectSearch: transcriptSearchLine,
+    webSearchBlockedAndRecorded: true, modelRequests: bodies.length, persisted: true };
+}
+const timeoutCases = timeoutTeam ? [scope] : ['timeout-recover', 'timeout-repeat', 'timeout-summary', 'timeout-new'];
+const timeoutAttachment = 'synthetic-project.txt';
+const timeoutAttachmentContent = 'PROJECT_ATTACHMENT_524_91';
+const commandFile = 'command-receipt.txt';
+const commandReceipt = 'PROJECT_COMMAND_524_19';
+const recoveryCommand = `Add-Content -LiteralPath '${commandFile}' -Value '${commandReceipt}'; Write-Output '${commandReceipt}'`;
+const recoveryReply = '已核对项目附件。\n\n- **项目命令**执行一次。\n- 标记为 `PROJECT_COMMAND_524_19`。';
+const recoveryOpening = '我先运行项目验收命令。';
+const timeoutPrompt = kind => kind === 'timeout-recover' || timeoutTeam ? `请实际运行测试命令。验收项目 ${kind}，核对附件和操作结果。` : `验收项目 ${kind}。核对附件和操作结果，完成后报告。`;
+
+async function handleTimeoutFixture(body, request, text, res) {
+  if (body.messages.some(message => message.role === 'user' && message.content === '你好')) {
+    request.kind = 'probe';
+    assert.equal(body.messages.length, 2);
+    assert.ok(body.tools.some(tool => tool.function.name === 'connection_probe'));
+    respond(res, '你好');
+    return;
+  }
+  const isSummary = request.kind === 'summary';
+  const kind = timeoutCases.find(id => text.includes(isSummary ? id + '-0' : timeoutPrompt(id)));
+  assert.ok(kind, 'Unexpected fixture request');
+  request.case = kind;
+  request.messageSize = text.length;
+  const count = report.requests.filter(item => item.case === kind && item.kind === request.kind).length;
+  const fail = (status, message) => {
+    res.writeHead(status, { 'content-type': 'application/json' });
+    res.end(json({ error: { message } }));
+  };
+  const tool = (id, name, args, opening = '') => {
+    const call = { index: 0, id, type: 'function', function: { name, arguments: json(args) } };
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    if (opening) res.write('data: ' + json({ choices: [{ delta: { content: opening }, finish_reason: null }] }) + '\n\n');
+    res.end('data: ' + json({ choices: [{ delta: { tool_calls: [call] }, finish_reason: 'tool_calls' }] }) + '\n\ndata: [DONE]\n\n');
+  };
+  if (isSummary) {
+    assert.equal(request.toolCount, 0);
+    assert.ok((body.max_tokens ?? body.max_completion_tokens) <= 1024);
+    assert.equal(text.includes(commandReceipt), false);
+    assert.equal(text.includes(timeoutPrompt(kind)), false);
+    assert.equal(text.includes(timeoutAttachmentContent), false);
+    if (kind === 'timeout-summary') fail(500, 'Controlled summary rejection');
+    else respond(res, '合成项目旧记录。继续当前核对并保留本轮证据。');
+    return;
+  }
+  if (timeoutTeam) {
+    assert.ok(String(body.messages[0]?.content).includes('只读候选分析者'));
+    assert.ok(body.tools.some(tool => tool.function.name === 'read_file'));
+    assert.ok(!body.tools.some(tool => tool.function.name === 'run_command'));
+    if (request.role === 'subagent') respond(res, '模型2已经完成项目资料候选。');
+    else fail(524, 'Controlled candidate upstream timeout');
+    return;
+  }
+  if (kind !== 'timeout-recover') {
+    fail(524, 'Controlled project upstream timeout');
+    return;
+  }
+  assert.ok(text.includes(timeoutAttachmentContent), 'Current attachment kept in all project requests');
+  const args = { command: recoveryCommand, cwd: '.', timeout_ms: 15000 };
+  const evidence = id => JSON.parse(body.messages.find(message => message.tool_call_id === id)?.content || '{}');
+  if (count === 1) {
+    assert.ok(text.includes(kind + '-0'));
+    assert.ok(body.tools.some(entry => entry.function.name === 'run_command'));
+    tool('timeout-original', 'run_command', args, recoveryOpening + '\n\n');
+  } else if (count === 2) {
+    assert.match(evidence('timeout-original').output, new RegExp(commandReceipt));
+    fail(524, 'Controlled project upstream timeout');
+  } else if (count === 3) {
+    assert.ok(request.hasSummary);
+    assert.equal(body.messages.some(message => typeof message.content === 'string' && message.content.startsWith(kind + '-0：')), false);
+    assert.match(evidence('timeout-original').output, new RegExp(commandReceipt));
+    assert.ok(request.messageSize < report.requests.find(item => item.case === kind && item.kind === 'task' && item.hasSummary === false).messageSize);
+    tool('timeout-duplicate', 'run_command', args);
+  } else if (count === 4) {
+    assert.equal(evidence('timeout-duplicate').loop_replay_blocked, true);
+    tool('timeout-wrong-directory', 'list_directory', { path: commandFile });
+  } else {
+    assert.equal(count, 5);
+    assert.match(evidence('timeout-wrong-directory').error, /不是目录.*读取文件请使用 read_file/);
+    respond(res, recoveryReply);
+  }
+}
+
+async function timeoutChecks() {
+  await check('short-connection-test-succeeds-on-the-same-chat-interface', async () => {
+    const probe = await page.evaluate('window.scodex.testModelConnection()');
+    assert.equal(probe.status, 'succeeded');
+    assert.equal(probe.httpStatus, 200);
+    assert.equal(probe.model, 'context-main');
+    assert.equal(report.requests[0].kind, 'probe');
+    return { model: probe.model, httpStatus: probe.httpStatus };
+  });
+  let answer;
+  const recoveryCase = timeoutCases[0];
+  await check('project-timeout-compacts-only-old-history-and-completed-command-runs-once', async () => {
+    await dragFiles(promptSelector, [timeoutAttachment]);
+    await wait(() => page.evaluate(`document.body.innerText.includes(${json(timeoutAttachment)})`), 'Attached synthetic file');
+    const start = (await events()).length;
+    const done = await send(timeoutPrompt(recoveryCase));
+    const observed = (await events()).slice(start);
+    assert.equal(observed.filter(event => event.type === 'context-compacted' && event.stage === 'timeout-recovery').length, 1);
+    assert.ok(done.text.endsWith(recoveryReply));
+    assert.deepEqual((await fs.readFile(path.join(workspace, commandFile), 'utf8')).trim().split(/\r?\n/), [commandReceipt]);
+    answer = await wait(async () => {
+      const chat = await saved(recoveryCase + '-chat');
+      const last = chat?.messages.at(-1);
+      return last?.content === done.text && !last.pending && last;
+    }, 'Persisted completed recovery');
+    const row = '[data-message-id=' + json(answer.id) + ']';
+    const stepGroup = row + ' .assistant-transcript [data-group=steps]:has([data-operation-name=run_command])';
+    await wait(() => page.evaluate(`document.querySelector(${json(stepGroup)})?.open === false`), 'Command group defaults to collapsed');
+    await click(stepGroup + ' > summary');
+    const command = stepGroup + ' [data-operation-name=run_command].succeeded';
+    await click(command + ' > summary');
+    assert.equal(await page.evaluate(`document.querySelector(${json(command + ' .agent-operation-output')})?.innerText.trim()`), commandReceipt);
+    const rendered = await page.evaluate(`Array.from(document.querySelectorAll(${json(row + ' .assistant-message-content')}), e => e.innerText).join(String.fromCharCode(10))`);
+    assert.match(rendered, /我先运行项目验收命令。/);
+    assert.match(rendered, /项目命令执行一次。/);
+    assert.match(rendered, /PROJECT_COMMAND_524_19/);
+    await page.evaluate('Object.defineProperty(navigator.clipboard, "writeText", { configurable: true, value: async value => { window.__timeoutCopied = value; } })');
+    await click(row + ' [aria-label="复制回答"]');
+    const copied = await wait(() => page.evaluate('window.__timeoutCopied'), 'Copy button delivered answer');
+    assert.equal(copied, done.text);
+    return { commandExecutions: 1, copyMatchesModel: true, replySha256: crypto.createHash('sha256').update(done.text).digest('hex') };
+  });
+  for (const [kind, taskCount, summaryCount] of [['timeout-repeat', 2, 1], ['timeout-summary', 1, 1], ['timeout-new', 1, 0]]) {
+    await check(kind + '-stops-with-actionable-failure', async () => {
+      await switchChat(kind + '-chat');
+      const terminal = await send(timeoutPrompt(kind), 'error');
+      const requests = report.requests.filter(item => item.case === kind);
+      assert.equal(requests.filter(item => item.kind === 'task').length, taskCount);
+      assert.equal(requests.filter(item => item.kind === 'summary').length, summaryCount);
+      const message = terminal.message || terminal.error || '';
+      assert.match(message, /HTTP 524.*保留/);
+      const chat = await saved(kind + '-chat');
+      if (kind !== 'timeout-new') assert.ok(chat.messages.some(item => item.id === kind + '-0'));
+      return { taskCount, summaryCount, message };
+    });
+  }
+  await check('restart-preserves-original-project-history-attachment-and-final-answer', async () => {
+    const previousRequests = report.requests.length;
+    await quit();
+    await launch();
+    await switchChat(recoveryCase + '-chat');
+    const row = '[data-message-id=' + json(answer.id) + ']';
+    await wait(() => page.evaluate(`document.querySelector(${json(row)})?.innerText.includes('项目命令执行一次。')`), 'Final answer visible after restart');
+    const chat = await saved(recoveryCase + '-chat');
+    assert.equal(chat.messages.find(item => item.id === answer.id).content, answer.content);
+    assert.ok(chat.messages.some(item => item.id === recoveryCase + '-0'));
+    assert.ok(chat.messages.some(item => item.role === 'user' && item.attachments?.some(attachment => attachment.name === timeoutAttachment)));
+    assert.equal(report.requests.length, previousRequests);
+    return { persistedAnswer: true, retainedHistory: true, retainedAttachment: true, replayedRequests: 0 };
+  });
+}
+
+function handleResponsesFixture(req, res, body) {
+  assert.equal(req.headers.authorization, 'Bearer ' + keys.main);
+  assert.equal(body.model, 'context-main');
+  assert.ok(Array.isArray(body.input));
+  bodies.push(body);
+  const step = bodies.length;
+  report.requests.push({ kind: req.url.endsWith('/compact') ? 'manual' : 'responses',
+    route: req.url, streaming: body.stream === true, threshold: body.context_management?.[0]?.compact_threshold,
+    replayTypes: body.input.map(item => item.type || item.role) });
+  if (step === 1) {
+    assert.equal(req.url, '/v1/responses/compact');
+    assert.ok(body.input.some(item => typeof item.content === 'string' && item.content.startsWith('auto-0：')));
+    assert.ok(!body.input.some(item => item.role === 'system' || item.content === midPrompt));
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(json({ output: [autoWindowItem, responsesUpdate] }));
+    return;
+  }
+  if (step === 4) {
+    assert.equal(req.url, '/v1/responses/compact');
+    assert.ok(body.input[0]?.content.startsWith('manual-0：'));
+    assert.ok(!body.input.some(item => item.role === 'system'));
+    res.writeHead(200, { 'content-type': 'application/json' });
+    res.end(json({ output: [{ type: 'message', ...body.input[0] }, manualWindowItem] }));
+    return;
+  }
+
+  assert.equal(req.url, '/v1/responses');
+  assert.equal(body.stream, true);
+  assert.equal(body.store, false);
+  assert.equal(typeof body.instructions, 'string');
+  assert.equal(body.context_management, undefined);
+  let reply = responsesReply;
+  let items;
+  if (step === 2) {
+    assert.ok(body.input.some(item => item.content === midPrompt));
+    assert.deepEqual(body.input.slice(0, 2), [autoWindowItem, responsesUpdate]);
+    assert.ok(body.tools.some(tool => tool.type === 'function' && tool.name === 'read_file'));
+    items = [responsesToolCall];
+    reply = '';
+  } else if (step === 3) {
+    assert.deepEqual(body.input.slice(0, 2), [autoWindowItem, responsesUpdate]);
+    const callIndex = body.input.findIndex(item => item.type === 'function_call');
+    assert.deepEqual(body.input[callIndex], responsesToolCall);
+    assert.equal(body.input[callIndex + 1].type, 'function_call_output');
+    assert.equal(body.input[callIndex + 1].call_id, responsesToolCall.call_id);
+    assert.match(body.input[callIndex + 1].output, new RegExp(responsesMarker));
+  } else if (step === 5) {
+    assert.equal(body.input[0].type, 'message');
+    assert.ok(body.input[0].content.startsWith('manual-0：'));
+    assert.deepEqual(body.input[1], manualWindowItem);
+    assert.ok(!body.input.some(item => typeof item.content === 'string' && item.content.startsWith('manual-7：')));
+    assert.ok(body.input.some(item => item.content === manualReopenPrompt));
+  } else {
+    assert.equal(step, 6);
+    assert.deepEqual(body.input.slice(0, 2), [autoWindowItem, responsesUpdate]);
+    assert.ok(!body.input.some(item => typeof item.content === 'string' && item.content.startsWith('auto-0：')));
+    assert.ok(body.input.some(item => item.content === responsesReply || String(item.content).startsWith(responsesReply)));
+    assert.ok(body.input.some(item => item.content === autoReopenPrompt));
+  }
+  items ||= [{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: reply }] }];
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  if (reply) res.write('data: ' + json({ type: 'response.output_text.delta', delta: reply }) + '\n\n');
+  for (const item of items) res.write('data: ' + json({ type: 'response.output_item.done', item }) + '\n\n');
+  res.end('data: ' + json({ type: 'response.completed', response: { status: 'completed', model: 'context-main', output: items } }) + '\n\n');
+}
+
+async function responsesContextChecks() {
+  await check('responses-auto-compaction-continues-with-real-tool-output', async () => {
+    await switchChat('auto-chat');
+    const original = (await saved('auto-chat')).messages;
+    assert.equal((await send(midPrompt)).text, responsesReply);
+    const answer = await wait(async () => {
+      const entry = (await saved('auto-chat')).messages.at(-1);
+      return !entry.pending && entry.content === responsesReply && entry.contextCheckpoint && entry;
+    }, 'Automatic Responses checkpoint persisted');
+    assert.equal(answer.contextCheckpoint.engine, 'responses');
+    assert.deepEqual(answer.contextCheckpoint.window, [autoWindowItem, responsesUpdate]);
+    assert.equal(answer.operations.filter(item => item.name === 'read_file' && item.status === 'succeeded').length, 1);
+    assert.ok(answer.operations.some(item => item.name === 'context_compaction' && item.detail.includes('加密压缩项')));
+    await wait(() => page.evaluate('document.body.innerText.includes("上下文已自动压缩")'), 'Responses compaction visible in the transcript');
+    assert.deepEqual((await saved('auto-chat')).messages.slice(0, original.length), original);
+    return { originalMessages: original.length, requests: bodies.length, reads: 1, checkpointRetained: true };
+  });
+  await check('responses-manual-and-auto-checkpoints-reused-after-restart', async () => {
+    await switchChat('manual-chat');
+    const original = (await saved('manual-chat')).messages;
+    await send('/compact');
+    const checkpoint = await wait(async () => (await saved('manual-chat')).messages.at(-1)?.contextCheckpoint, 'Manual Responses checkpoint persisted');
+    assert.equal(checkpoint.engine, 'responses');
+    assert.equal(checkpoint.throughId, original.at(-1).id);
+    assert.equal(checkpoint.window[0].content, original[0].content);
+    assert.deepEqual(checkpoint.window[1], manualWindowItem);
+    await quit(); await launch();
+    await switchChat('manual-chat');
+    assert.equal((await send(manualReopenPrompt)).text, responsesReply);
+    assert.deepEqual((await saved('manual-chat')).messages.slice(0, original.length), original);
+    await switchChat('auto-chat');
+    assert.equal((await send(autoReopenPrompt)).text, responsesReply);
+    assert.equal(bodies.length, 6);
+    return { originalMessages: original.length, requests: bodies.length, manualWindowReused: true, automaticWindowReused: true };
+  });
+}
+
+async function nativeContextChecks() {
+  await check('native slash compact preserves full chat and restores Codex replacement after restart', async () => {
+    await switchChat('manual-chat');
+    const original = (await saved('manual-chat')).messages;
+    await send('/compact');
+    const checkpoint = await wait(async () => (await saved('manual-chat')).messages.at(-1)?.contextCheckpoint, 'Native checkpoint saved');
+    assert.equal(checkpoint.engine, 'codex');
+    assert.equal(checkpoint.throughId, 'manual-7');
+    assert.match(checkpoint.summary, /Another language model started/);
+    assert.ok(checkpoint.summary.includes(summary));
+    assert.deepEqual((await saved('manual-chat')).messages.slice(0, original.length), original);
+    assert.deepEqual(report.requests.map(request => request.kind), ['summary']);
+    await quit(); await launch(); await switchChat('manual-chat');
+    assert.equal(report.requests.length, 1);
+    await send('验证重启后的原生压缩上下文');
+    assert.deepEqual(report.requests.map(request => request.kind), ['summary', 'task']);
+    assert.ok(report.requests.at(-1).hasSummary);
+    assert.ok(report.requests.at(-1).hasRawManualStart, 'Codex retains selected original user inputs');
+    assert.ok(!bodies.at(-1).messages.some(msg => String(msg.content).startsWith('manual-7：')), 'Covered assistant history is not resent');
+    assert.deepEqual((await saved('manual-chat')).messages.slice(0, original.length), original);
+    return { native: true, completeChatRetained: true, restartReusesCodexReplacement: true };
+  });
+  await check('native compact failure and stop do not overwrite the chat or create a checkpoint', async () => {
+    for (const id of ['fail-chat', 'cancel-chat']) {
+      await switchChat(id); const before = (await saved(id)).messages;
+      if (id === 'fail-chat') {
+        const outcome = await send('/compact', 'error');
+        assert.match(outcome.message, /HTTP 401/);
+      } else {
+        const count = (await events()).length;
+        await input(promptSelector, '/compact'); await click('[aria-label="发送消息"]');
+        await wait(() => Promise.resolve(holds.size > 0), 'Native summary stream held');
+        await wait(() => page.evaluate('document.querySelector(".message-progress")?.textContent.includes("正在压缩上下文")'), 'Native compaction visible');
+        await click('[aria-label="停止生成"]'); await settled(count, 'cancelled');
+      }
+      const chat = await saved(id);
+      assert.deepEqual(chat.messages.slice(0, before.length), before);
+      assert.ok(!chat.messages.some(message => message.contextCheckpoint));
+    }
+    return { modelErrorPreservesChat: true, cancellationPreservesChat: true, noReplacementOnFailure: true };
+  });
+}
+
+async function handleNativeReview(res, body, text, request) {
+  const step = bodies.length;
+  assert.doesNotMatch(text, new RegExp(rawReviewMarker));
+  if (step > 3) {
+    assert.ok(request.hasSummary);
+    assert.ok(!body.messages.some(item => String(item.content).startsWith('review-7：')));
+    if (step !== 4) return respond(res, '已核对重启后的上下文。');
+    const split = reviewResult.indexOf('::code-comment') + '::code-comment{title="'.length;
+    const frame = (content, finish_reason) => 'data: ' + json({ choices: [{ delta: { content }, finish_reason }] }) + '\n\n';
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write(frame(reviewResult.slice(0, split), null));
+    holds.add(res);
+    await new Promise(resolve => { releaseReviewAnswer = resolve; res.once('close', resolve); });
+    holds.delete(res);
+    if (!res.destroyed) res.end(frame(reviewResult.slice(split), 'stop') + 'data: [DONE]\n\n');
+    return;
+  }
+  if (step === 3) {
+    assert.equal(request.kind, 'summary');
+    assert.equal(request.toolCount, 0);
+    assert.match(text, /return 42/);
+    return respond(res, summary);
+  }
+  assert.equal(request.kind, 'task');
+  assert.ok(!body.tools.some(tool => ['write_file', 'edit_file'].includes(tool.function.name)));
+  assert.equal(body.stream_options, undefined);
+  if (step === 1) {
+    assert.match(text, /earlier evidence/);
+    if (reviewDirectoryTiming) {
+      const system = body.messages.find(item => item.role === 'system')?.content || '';
+      const hint = system.split('\n').find(line => line.startsWith('{"items":'));
+      assert.ok(hint, 'The first review round must include bounded root metadata');
+      const index = JSON.parse(hint);
+      assert.deepEqual(index, { items: Object.keys(reviewFiles).map(name => ({ name, directory: false })), truncated: false });
+      assert.doesNotMatch(system, /return 42|assert\.equal\(quote/);
+      report.reviewDirectory = index;
+    }
+    report.requestedInlineComments = text.includes('::code-comment');
+    assert.ok(body.tools.some(tool => tool.function.name === 'read_files'));
+  } else {
+    const batch = JSON.parse(body.messages.find(item => item.role === 'tool').content);
+    assert.deepEqual(batch.reads.map(item => item.path), Object.keys(reviewFiles));
+    assert.ok(batch.reads[0].content.includes('2:   return 42;\n3: }'));
+    holds.add(res);
+    await new Promise(resolve => { releaseReview = resolve; res.once('close', resolve); });
+    holds.delete(res);
+    if (res.destroyed) return;
+  }
+  const call = { index: 0, id: `review-read-${step}`, type: 'function', function: step === 1
+    ? { name: 'read_files', arguments: json({ files: [{ path: 'delegate.js', max_lines: 2 }, { path: 'delegate.js', start_line: 2, max_lines: 2 }, { path: 'verify.js' }] }) }
+    : { name: 'read_file', arguments: json({ path: 'verify.js' }) } };
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  res.write('data: ' + json({ choices: [{ delta: { tool_calls: [call] }, finish_reason: 'tool_calls' }] }) + '\n\n');
+  await new Promise(resolve => setTimeout(resolve, 35));
+  const input = step === 1 ? reviewLimit - 2000 : reviewLimit;
+  res.end('data: ' + json({ choices: [], usage: { prompt_tokens: input, completion_tokens: 15, total_tokens: input + 15,
+    prompt_tokens_details: { cached_tokens: 1200 }, completion_tokens_details: { reasoning_tokens: 9 } } }) + '\n\ndata: [DONE]\n\n');
+}
+
+async function nativeReviewChecks() {
+  await check('default connection aligns auto compact, keeps original evidence and shows the real waiting round', async () => {
+    await switchChat('review-chat');
+    const original = (await saved('review-chat')).messages;
+    assert.ok(original.at(-1).operations[0].output.includes(rawReviewMarker));
+    const count = (await events()).length;
+    await input(promptSelector, '检查一遍代码质量给出合理方案，只读取证，不要修改项目文件。');
+    await click('[aria-label="发送消息"]');
+    const waitLabel = await wait(async () => {
+      if (report.fixtureError) throw new Error(report.fixtureError);
+      const terminal = (await events()).slice(count).find(item => ['error', 'cancelled', 'complete'].includes(item.type));
+      if (terminal) throw new Error('Expected an active second round: ' + (terminal.message || terminal.type));
+      if (!releaseReview) return false;
+      return page.evaluate(`document.querySelector('.assistant-transcript .message-progress[data-state="running"]')?.innerText.includes('第 2 轮') && document.querySelector('.assistant-transcript .message-progress[data-state="running"]').innerText`);
+    }, 'Waiting label after batch reading');
+    assert.match(waitLabel, /第 2 轮.*等待模型返回下一步/s);
+    assert.doesNotMatch(waitLabel, /已批量读取文件/);
+    assert.match(waitLabel, /等待.*总用时/s);
+    await page.evaluate(`document.querySelector('.assistant-transcript .message-progress[data-state="running"]').scrollIntoView({ block: 'center' })`);
+    const screenshot = path.join(output, 'native-review-waiting.png');
+    const capture = await page.command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    await fs.writeFile(screenshot, Buffer.from(capture.data, 'base64'), { flag: 'wx' });
+    releaseReview();
+    await wait(() => releaseReviewAnswer && page.evaluate(`Array.from(document.querySelectorAll('.assistant-message-content')).some(node => node.innerText.includes('已核对 delegate.js 和 verify.js'))`), 'Prose while final stream is still open');
+    assert.equal(await page.evaluate(`document.querySelectorAll('.review-comment').length`), 0, 'No actionable card from a partial directive');
+    assert.equal(await page.evaluate(`document.querySelector('.message-list').innerText.includes('::code-comment{')`), false);
+    releaseReviewAnswer();
+    const answer = await settled(count);
+    assert.match(answer.text, /未修改项目/);
+    assert.deepEqual(report.requests.map(item => item.kind), ['task', 'task', 'summary', 'task']);
+    const allEvents = await events();
+    const compaction = allEvents.filter(item => item.type === 'context-compacted');
+    assert.equal(compaction.length, 1);
+    assert.equal(compaction[0].mode, 'auto');
+    assert.equal(compaction[0].checkpoint.engine, 'codex');
+    assert.equal(allEvents.filter(item => item.type === 'operation' && item.operation.name === 'read_files' && item.operation.status === 'succeeded').length, 1);
+    const after = await wait(async () => {
+      const chat = await saved('review-chat');
+      const last = chat?.messages.at(-1);
+      return last?.role === 'assistant' && last.content === answer.text && last.contextCheckpoint && chat;
+    }, 'Review answer and native checkpoint saved');
+    assert.deepEqual(after.messages.slice(0, original.length), original);
+    assert.match(after.messages.at(-1).contextCheckpoint.summary, /E123/);
+    const usage = await page.evaluate('window.scodex.getModelUsage()');
+    assert.ok(usage.records.some(item => item.usage?.cachedInputTokens === 1200 && item.usage.reasoningOutputTokens === 9));
+    assert.equal(usage.records.filter(item => item.requestKind === 'compact').length, 1);
+    const inputBytes = bodies.slice(0, 4).map(body => Buffer.byteLength(json(body.messages)));
+    assert.ok(inputBytes[3] < inputBytes[1], 'First ordinary request after compaction must carry a smaller input');
+    for (const [file, content] of Object.entries(reviewFiles)) assert.equal(await fs.readFile(path.join(workspace, file), 'utf8'), content);
+    return { waitLabel, screenshot, inputBytes, requests: report.requests.map(item => item.kind), lateUsageRetained: true, transcriptPreserved: true, workspaceUnchanged: true };
+  });
+  await check('review body and structured comments navigate to exact source lines', async () => {
+    const visible = await page.evaluate(`({cards:document.querySelectorAll('.review-comment').length,raw:document.querySelector('.message-list').innerText.includes('::code-comment{'),table:document.querySelectorAll('table .message-path-link').length})`);
+    assert.deepEqual(visible, { cards: 2, raw: false, table: 1 }, 'Review must show two cards, not protocol text, and a line link in the table');
+    assert.equal(report.requestedInlineComments, true, 'The selected model receives the review presentation contract');
+    const locate = async (selector, line, expected) => {
+      await click(selector);
+      return wait(() => page.evaluate(`(()=>{const e=document.querySelector('.source-reference-row[data-line="${line}"]');return document.activeElement===e && e?.textContent.includes(${json(expected)})})()`), 'Exact source line ' + line);
+    };
+    await locate('table .message-path-link', 2, 'return 42');
+    const range = await page.evaluate('[...document.querySelectorAll(".source-reference-row.is-target")].map(e=>Number(e.dataset.line))');
+    assert.deepEqual(range, [2, 3]);
+    await locate('.review-comment:nth-child(2) .review-comment-jump', 1, 'assert.equal');
+    for (const [label, expected] of [['文件不存在','不存在'], ['行号越界','超出'], ['项目之外','当前项目']]) {
+      await click('.assistant-message-content .message-path-link[aria-label^=' + json('定位源码：' + label + '，') + ']');
+      await wait(() => page.evaluate(`document.querySelector('.source-reference [role=alert]')?.textContent.includes(${json(expected)})`), label);
+      assert.equal(await page.evaluate('document.querySelectorAll(".source-reference-row").length'), 0);
+    }
+    await locate('.review-comment:nth-child(1) .review-comment-jump', 2, 'return 42');
+    const screenshot = path.join(output, 'native-review-source-reference.png');
+    const capture = await page.command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    await fs.writeFile(screenshot, Buffer.from(capture.data, 'base64'), { flag: 'wx' });
+    return { ...visible, range, firstLine: 2, secondFileLine: 1, missingRejected: true, invalidLineRejected: true, outsideRejected: true, screenshot };
+  });
+  await check('automatic replacement survives desktop restart and lean review does not restore old tool output', async () => {
+    await quit(); await launch(); await switchChat('review-chat');
+    await wait(() => page.evaluate('document.querySelectorAll(".review-comment").length===2'), 'Saved review cards after restart');
+    await click('.review-comment:nth-child(1) .review-comment-jump');
+    await wait(() => page.evaluate('document.activeElement?.classList.contains("source-reference-row") && document.activeElement.dataset.line === "2"'), 'Saved reference opens exact source after restart');
+    await send('检查代码质量，核对重启后的压缩上下文。');
+    assert.equal(report.requests.length, 5);
+    assert.ok(report.requests.at(-1).hasSummary);
+    return { requests: report.requests.length, resumedReplacement: true, sourceReferenceRestored: true };
+  });
+  await check('detached review opens its cited file and rejects uncited line changes', async () => {
+    await page.evaluate('window.scodex.openWorkspaceWindow("chat","review-chat")');
+    const childTarget = await wait(async () => (await fetch(`http://127.0.0.1:${reviewPort}/json/list`).then(response => response.json())).find(item => item.url.includes('workspaceWindow=chat')), 'Detached chat window');
+    const childSocket = new WebSocket(childTarget.webSocketDebuggerUrl);
+    await new Promise((resolve, reject) => { childSocket.addEventListener('open', resolve, { once: true }); childSocket.addEventListener('error', reject, { once: true }); });
+    const child = connect(childSocket);
+    try {
+      const id = (await saved('review-chat')).messages.findLast(item => item.content === reviewResult).id;
+      await wait(() => child.evaluate('document.querySelectorAll(".review-comment").length === 2'), 'Detached comments');
+      const invalid = await child.evaluate(`window.scodexWindow.action(${json({ type: 'source-reference', messageId: id, reference: { path: 'delegate.js', line: 3 } })}).then(()=>'', e=>e.message)`);
+      assert.match(invalid, /不属于当前聊天/);
+      await child.evaluate(`document.querySelector('.review-comment:nth-child(2) .review-comment-jump').click()`);
+      await wait(() => page.evaluate(`document.activeElement?.classList.contains('source-reference-row') && document.activeElement?.dataset.line === '1' && document.activeElement.textContent.includes('assert.equal')`), 'Detached target in main workbench');
+    } finally { childSocket.close(); }
+    return { transfer: true, uncitedPositionDenied: true };
+  });
+}
+
 async function main() {
   try {
     await setup(); await check('packaged-exe-and-isolated-profile', launch); await configure();
-    if (scope !== 'layout') await contextChecks();
-    if (!['context', 'failure-retry'].includes(scope)) await layoutChecks();
+    if (responsesSuite) await responsesContextChecks();
+    else if (nativeSuite) await nativeContextChecks();
+    else if (nativeReview) await nativeReviewChecks();
+    else if (timeoutTeam) await check('candidate-timeout-keeps-peer-result-and-offers-continue', async () => {
+      const error = await send(timeoutPrompt(timeoutCases[0]), 'error');
+      assert.match(error.message, /模型1.*HTTP 524.*已保留已完成的候选/);
+      assert.equal(error.resumable, true);
+      assert.deepEqual(report.requests.filter(item => item.role === 'main').map(item => item.kind), ['task', 'summary', 'task']);
+      assert.deepEqual(report.requests.filter(item => item.role === 'subagent').map(item => item.kind), ['task']);
+      const candidate = (await events()).find(event => event.type === 'operation' && event.operation.name === 'independent_model' && event.operation.status === 'succeeded');
+      assert.match(candidate?.operation.output, /模型2已经完成项目资料候选/);
+      assert.ok((await events()).some(event => event.type === 'operation' && event.operation.name === 'context_compaction' && event.operation.status === 'succeeded'));
+      await wait(() => page.evaluate('Array.from(document.querySelectorAll("button")).some(e => e.textContent.trim() === "继续" && !e.disabled)'), 'Visible Continue button');
+      return { timedOutLaneRequests: 2, summaryRequests: 1, completedPeerRequests: 1, resumable: true };
+    });
+    else if (timeoutRecovery) await timeoutChecks();
+    else if (transcriptCommand) await check(busyExit ? 'busy-exit-preserves-the-executed-command' : 'live-command-and-search-details-disclose-results-and-failures', checkLiveCommand);
+    else {
+      if (attachmentSteer) await attachmentSteeringChecks();
+      else if (scope !== 'layout') await contextChecks();
+      if (!['context', 'failure-retry', 'automatic-fallback', 'mid-turn', 'attachment-steer', 'unknown-capacity', 'reference-read'].includes(scope)) await layoutChecks();
+    }
     if (report.fixtureError) throw Error(report.fixtureError);
+    if (architecture) assert.ok(report.routeMetrics.length, 'The desktop runtime emitted request metrics');
     report.status = 'passed';
   } catch (error) {
     report.status = 'failed'; report.failedStage = stage; report.error = error.stack; process.exitCode = 1; console.error(error);
-    if (page) report.failureUI = await page.evaluate('({text:document.body.innerText.slice(-5500),dialog:document.querySelector("dialog[open]")?.innerText,focus:document.activeElement?.outerHTML})').catch(() => null);
+    if (page) report.failureUI = await page.evaluate('({text:document.body.innerText.slice(-5500),dialog:document.querySelector("dialog[open]")?.innerText,focus:document.activeElement?.tagName})').catch(() => null);
   } finally {
     try {
       if (page && app?.exitCode === null) {

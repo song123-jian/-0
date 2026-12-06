@@ -79,7 +79,7 @@ function createMcpStore(file, { encryption }) {
       ...(hasSecrets?{encrypted:encryption.encryptString(JSON.stringify(secrets)).toString('base64')}:{}) };
   }
   function publicEntry(entry) {
-    const { encrypted, ...config } = entry;
+    const { encrypted, oauthRevision, ...config } = entry;
     // Secret values never leave the main process, including while editing.
     return { ...config, envNames: entry.envNames || [], headerNames: entry.headerNames || [], hasToken: Boolean(entry.hasToken) };
   }
@@ -92,7 +92,7 @@ function createMcpStore(file, { encryption }) {
   function mutate(fn) { const next = queue.then(fn); queue = next.catch(() => {}); return next; }
   return {
     async list() { await queue; return (await read()).map(publicEntry); },
-    async load(id) { await queue; const entry = (await read()).find((v) => v.id === id); if (!entry) throw new Error('找不到此 MCP 连接。'); return { config: publicEntry(entry), secrets: decrypt(entry) }; },
+    async load(id) { await queue; const entry = (await read()).find((v) => v.id === id); if (!entry) throw new Error('找不到此 MCP 连接。'); return { config: publicEntry(entry), secrets: decrypt(entry), oauthRevision: entry.oauthRevision ?? null }; },
     save(input) { return mutate(async () => {
       const entries = await read(); const previous = input?.id ? entries.find((v) => v.id === input.id) : undefined;
       if (input?.id && !previous) throw new Error('连接已被删除，请刷新后重试。');
@@ -106,16 +106,25 @@ function createMcpStore(file, { encryption }) {
       const keepOAuth = old.oauth && previous && config.authMode==='oauth' && oauthConfigKey(previous)===oauthConfigKey(config);
       const secrets = config.transport === 'stdio' ? { env, headers: {}, token: '' } : { env: {}, headers, token: config.authMode==='oauth'?'':token, ...(keepOAuth?{oauth:old.oauth}:{}) };
       const entry = encode(config, secrets);
+      if (config.authMode === 'oauth') {
+        const unchanged = previous?.authMode === 'oauth' && !input.clearSecrets && oauthConfigKey(previous) === oauthConfigKey(config);
+        entry.oauthRevision = unchanged ? previous.oauthRevision ?? null : crypto.randomUUID();
+      }
       await write(previous ? entries.map((v) => v.id === entry.id ? entry : v) : [...entries, entry]);
       return publicEntry(entry);
     }); },
-    saveOAuth(id, oauth, expectedKey) { return mutate(async () => {
+    saveOAuth(id, oauth, expectedKey, options = {}) { return mutate(async () => {
       const entries=await read(),previous=entries.find(v=>v.id===id);
       if (!previous || previous.authMode!=='oauth' || expectedKey!==oauthConfigKey(previous)) throw new Error('OAuth连接配置已变化，未保存旧授权。');
+      if (Object.hasOwn(options, 'revision') && options.revision !== (previous.oauthRevision ?? null)) {
+        throw Object.assign(new Error('OAuth授权已变化，未保存旧授权。请重新连接。'), { code: 'SCODEX_OAUTH_STALE' });
+      }
       if (oauth!==undefined && (!oauth || typeof oauth!=='object' || Array.isArray(oauth) || Buffer.byteLength(JSON.stringify(oauth))>128*1024)) throw new Error('OAuth授权状态无效或超过128KB。');
       const secrets=decrypt(previous);delete secrets.oauth;if(oauth!==undefined)secrets.oauth=oauth;
       const {encrypted,hasOAuthTokens,oauthExpiresAt,...config}=previous,entry=encode(config,secrets);
-      await write(entries.map(v=>v.id===id?entry:v));return publicEntry(entry);
+      entry.oauthRevision = crypto.randomUUID();
+      await options.admit?.();
+      await write(entries.map(v=>v.id===id?entry:v));return entry.oauthRevision;
     }); },
     remove(id) { return mutate(async () => { const entries = await read(); await write(entries.filter((v) => v.id !== id)); }); },
     flush: () => queue,

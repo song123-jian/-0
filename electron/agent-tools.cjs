@@ -7,16 +7,27 @@ const { readInstructionFile, readDirectoryInstruction } = require('./instruction
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const IGNORED = new Set(['.git', 'node_modules', 'dist', 'release', 'target', '.next', '.cache', '__pycache__']);
-const TITLES = { list_directory: '查看目录', read_file: '读取文件', search_text: '搜索内容', write_file: '写入文件', edit_file: '精确修改', run_command: '运行命令', update_plan: '更新计划' };
+const TITLES = { list_directory: '查看目录', read_file: '读取文件', read_files: '批量读取文件', search_text: '搜索内容', write_file: '写入文件', edit_file: '精确修改', run_command: '运行命令', update_plan: '更新计划' };
 const field = (description, extra = {}) => ({ type: 'string', description, ...extra });
 const tool = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } } });
+const REVIEW_READ_LIMIT = 6;
+const REVIEW_READ_LINES = 60;
+const READ_FILES = tool('read_files', '只读评审：一次读取最多6个文件片段，合并同一路径的重叠行。逐项核验权限，返回行号、哈希、节选和失败原因。需要更长片段时使用 read_file。', {
+  files: { type: 'array', minItems: 1, maxItems: REVIEW_READ_LIMIT, items: { type: 'object', additionalProperties: false, required: ['path'], properties: {
+    path: field('项目文件路径'), start_line: { type: 'integer', minimum: 1 }, max_lines: { type: 'integer', minimum: 1, maximum: REVIEW_READ_LINES },
+  } } },
+}, ['files']);
 const AGENT_TOOLS = [
   tool('list_directory', '列出项目目录。默认排除依赖、缓存、构建和 Git 内部目录；完整访问可用绝对路径访问项目外；不跨越符号链接。', { path: field('相对项目根目录的路径，默认 .') }),
-  tool('read_file', '读取 UTF-8 文本并返回完整文件 SHA256。修改已有文件前必须读取；大文件可分页。自动附带沿途 AGENTS.md 项目规则。', { path: field('相对项目路径'), start_line: { type: 'integer', minimum: 1 }, max_lines: { type: 'integer', minimum: 1, maximum: 400 } }, ['path']),
+  tool('read_file', '读取 UTF-8 文本并返回完整文件 SHA256。修改已有文件前必须读取；大文件可分页。项目文件会附带沿途 AGENTS.md。完整访问也可通过绝对路径只读指定的专项流程.md。', { path: field('相对项目路径或完整访问允许的绝对路径'), start_line: { type: 'integer', minimum: 1 }, max_lines: { type: 'integer', minimum: 1, maximum: 400 } }, ['path']),
   tool('search_text', '在指定目录或文件内搜索字面文本，返回路径、行号和片段；有明确目标时先限定 path。', { query: field('区分大小写的字面文本，最多200字符'), path: field('相对项目目录或文件，默认 .') }, ['query']),
   tool('write_file', '创建或完整替换 UTF-8 无 BOM 文本。已有文件必须先 read_file 并提供原 SHA256；新文件 expected_hash 为 new。拒绝未保存编辑或并发变化。优先小范围 edit_file。', { path: field('相对项目文件路径'), content: field('完整文件内容'), expected_hash: field('read_file 返回的完整 hash；新建文件填 new') }, ['path', 'content', 'expected_hash']),
   tool('edit_file', '在文本中做一次唯一精确替换。old_text 必须非空且只出现一次，必须提供刚读取的完整文件 hash。保留原换行风格。', { path: field('相对项目文件路径'), old_text: field('要替换的唯一原文'), new_text: field('替换后的文本'), expected_hash: field('read_file 返回的 hash') }, ['path', 'old_text', 'new_text', 'expected_hash']),
-  tool('run_command', '在项目目录执行一次 PowerShell 命令（Windows）。返回真实退出码和限量输出；超时或停止会终止进程树。每次独立 shell，无持久目录状态。不得启动无人管理的后台服务。权限取决于本机设置；不要访问凭据、泄露密钥或执行未经要求的发布、删除。', { command: field('PowerShell 脚本，最多16000字符'), cwd: field('项目内相对目录，默认 .'), timeout_ms: { type: 'integer', minimum: 1000, maximum: 120000 } }, ['command']),
+  tool('run_command', '在项目目录执行 PowerShell。普通命令使用当前沙箱；确需其外权限时单独请求批准，拒绝后不可原样重试。不要重放已执行的步骤，不得启动无人管理的后台服务。', {
+    command: field('PowerShell 脚本，最多16000字符'), cwd: field('项目内相对目录，默认 .'), timeout_ms: { type: 'integer', minimum: 1000, maximum: 120000 },
+    sandbox_permissions: field('默认 use_default；只有确需沙箱外权限时使用 require_escalated', { enum: ['use_default', 'require_escalated'] }),
+    justification: field('require_escalated 时说明必要的具体操作与原因，最多 600 字'),
+  }, ['command']),
   tool('update_plan', '记录本次任务计划和完成状态；这只更新工作记录，不代表已经执行。最多12步，只允许一项进行中。', { steps: { type: 'array', maxItems: 12, items: { type: 'object', properties: { text: field('可验证的步骤'), status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] } }, required: ['text', 'status'], additionalProperties: false } } }, ['steps']),
 ];
 
@@ -42,30 +53,56 @@ function fileDiff(relative, before, after) {
   const value = lines.join('\n'); return value.length > 24_000 ? value.slice(0, 24_000) + '\n[差异显示已截断；请打开文件检查完整内容]' : value;
 }
 
-function createAgentTools({ workspaceRoot, readOnly = false, fullAccess = false, allowedPaths = [], allowedTools = null, guard = async () => {}, authorize = async () => {},
-  isDirty = () => false, protectedPaths = [], environment = async () => process.env, onFileChanged = () => {}, commandCapture = action => action(), instructionsPreloaded = [] }) {
+function createAgentTools({ workspaceRoot, readOnly = false, batchReads = false, allowReadOnlyCommands = false, fullAccess = false, allowedPaths = [], allowedTools = null, guard = async () => {}, authorize = async () => {},
+  isDirty = () => false, protectedPaths = [], environment = async () => process.env, onFileChanged = () => {}, commandCapture = action => action(), instructionsPreloaded = [], referenceHome = null }) {
   const observed = new Map();
   const ruleKey = p => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
   const deliveredRules = new Map(instructionsPreloaded.map(rule => [ruleKey(rule.path), rule.hash]));
   const rootPromise = fs.realpath(workspaceRoot);
-  const scopes = allowedPaths.map((value) => path.resolve(workspaceRoot, value));
-  const scoped = (target) => !scopes.length || scopes.some((scope) => inside(scope, target));
-  async function resolve(value = '.', allowMissing = false, inheritedRule = false) {
+  const configuredRoot = path.resolve(workspaceRoot);
+  const scopes = allowedPaths.map((value) => path.relative(configuredRoot, path.resolve(configuredRoot, value)));
+  const unrestricted = fullAccess && !scopes.length;
+  const referenceProcedure = unrestricted && referenceHome ? path.join(referenceHome, 'AGENTS-配套', '专项流程.md') : null;
+  const protectedRoots = protectedPaths.filter(Boolean).map(value => path.resolve(value));
+  const isProtected = (root, target) => sensitive(inside(root, target) ? path.relative(root, target) : target)
+    || protectedRoots.some(directory => inside(directory, target));
+  const deniedPath = '模型工具不读取或修改凭据、应用配置及受保护目录。';
+  const scoped = (root, target) => !scopes.length || scopes.some((scope) => inside(path.resolve(root, scope), target));
+  function explainPathFailure(value, error, kind = '目标路径') {
+    if (!['ENOENT', 'ENOTDIR'].includes(error?.code)) return error;
+    const message = error.code === 'ENOENT'
+      ? `${kind}不存在：${value}。请先用 list_directory 查看父目录，再使用实际存在的项目相对路径。`
+      : `${kind}路径中的某一级不是目录：${value}。请核对父级路径；查看目录时需指向文件夹。`;
+    const explained = new Error(message, { cause: error });
+    explained.code = error.code;
+    return explained;
+  }
+  async function resolve(value = '.', allowMissing = false, inheritedRule = false, kind = '目标路径') {
     const root = await rootPromise;
     if (typeof value !== 'string' || !value.trim() || value.length > 4096 || /[\x00-\x1f]/.test(value)) throw new Error('项目路径无效。');
     const absolute = path.resolve(root, value); const rel = path.relative(root, absolute);
     const inWorkspace = inside(root, absolute);
-    if (!inWorkspace && !fullAccess) throw new Error('模型工具只能访问当前项目内的路径。');
-    if (!fullAccess && !inheritedRule && !scoped(absolute)) throw new Error('目标路径不在主模型分配范围内。');
-    if (!fullAccess && (sensitive(inWorkspace ? rel : absolute) || protectedPaths.some((value) => value && inside(path.resolve(value), absolute)))) throw new Error('模型工具不读取或修改凭据、应用配置及受保护目录。');
-    if (!fullAccess && rel.split(path.sep).some((s) => s.toLowerCase() === '.git')) throw new Error('不直接读写 Git 内部数据；请使用经过权限检查的 Git 命令。');
+    if (!inWorkspace && !unrestricted) throw new Error('模型工具只能访问当前项目内的路径。');
+    if (!inheritedRule && !scoped(root, absolute)) throw new Error('目标路径不在主模型分配范围内。');
+    if (isProtected(root, absolute)) throw new Error(deniedPath);
+    if (!unrestricted && rel.split(path.sep).some((s) => s.toLowerCase() === '.git')) throw new Error('不直接读写 Git 内部数据；请使用经过权限检查的 Git 命令。');
     let ancestor = inWorkspace ? root : path.parse(absolute).root;
     const suffix = path.relative(ancestor, absolute);
     const parts = suffix ? suffix.split(path.sep) : [];
     for (let i = 0; i < parts.length; i += 1) {
       ancestor = path.join(ancestor, parts[i]);
-      try { const info = await fs.lstat(ancestor); if (!fullAccess && info.isSymbolicLink()) throw new Error('模型工具不跨越符号链接或目录联接。'); }
-      catch (error) { if (error.code === 'ENOENT' && allowMissing) break; throw error; }
+      try {
+        const info = await fs.lstat(ancestor);
+        if (info.isSymbolicLink()) {
+          if (!unrestricted) throw new Error('模型工具不跨越符号链接或目录联接。');
+          const realTarget = path.join(await fs.realpath(ancestor), ...parts.slice(i + 1));
+          if (isProtected(root, realTarget)) throw new Error(deniedPath);
+        }
+      }
+      catch (error) {
+        if (error.code === 'ENOENT' && allowMissing) break;
+        throw explainPathFailure(value, error, kind);
+      }
     }
     return { root, target: absolute, relative: (inWorkspace ? rel : absolute).replaceAll(path.sep, '/') || '.' };
   }
@@ -77,7 +114,7 @@ function createAgentTools({ workspaceRoot, readOnly = false, fullAccess = false,
   async function instructions(target) {
     const root = await rootPromise; const result = [];
     let directory = path.dirname(target); const dirs = [];
-    const boundary = inside(root, target) ? root : fullAccess ? path.parse(target).root : root;
+    const boundary = inside(root, target) || !unrestricted ? root : path.parse(target).root;
     while (inside(boundary, directory)) { dirs.unshift(directory); if (directory === boundary) break; directory = path.dirname(directory); }
     for (const dir of dirs) {
       try {
@@ -91,12 +128,14 @@ function createAgentTools({ workspaceRoot, readOnly = false, fullAccess = false,
     return result;
   }
   function rulesFirst(rules) { return { ok: false, requires_instruction_review: true, instructions: rules, error: '发现新的或已变化的目录 AGENTS.md，尚未执行此操作。先按这些指引核对当前方案，再提交操作。', activity: { title: '已加载目录规则 · 原操作未执行', detail: rules.map(rule => rule.path).join('、') } }; }
+  const progressTarget = (item) => item.relative === '.' ? '项目目录' : path.basename(item.target);
   async function save(args, edit, context) {
     if (readOnly) throw new Error('规划模式只读，不能写文件。');
     const item = await resolve(args.path, !edit);
     const rules = await instructions(item.target); if (rules.length) return rulesFirst(rules);
     await authorize('file-write', { path: item.target }, context);
     await guard(); if (context.signal?.aborted) throw new Error('任务已停止。');
+    context.onProgress?.({ progressTarget: progressTarget(item) });
     if (isDirty(item.target)) throw new Error('此文件在工作台中有未保存修改，请先保存或取消编辑。');
     let original;
     try { original = await read(item.target); } catch (error) { if (error.code !== 'ENOENT') throw error; }
@@ -132,10 +171,64 @@ function createAgentTools({ workspaceRoot, readOnly = false, fullAccess = false,
     } finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
     });
   }
+  function textReadResult(item, value, args, instructions) {
+    const lines = value.content.split(/\r?\n/);
+    const start = Math.max(1, Math.floor(Number(args.start_line) || 1));
+    const count = Math.min(400, Math.max(1, Math.floor(Number(args.max_lines) || 240)));
+    const preview = lines.slice(start - 1, start - 1 + count).map((line, i) => (start + i) + ': ' + line).join('\n');
+    const excerpt = preview.slice(0, 32_000);
+    return { ok: true, path: item.relative, hash: value.hash, total_lines: lines.length, start_line: start, content: excerpt,
+      truncated: preview.length > excerpt.length || start > 1 || start - 1 + count < lines.length, instructions,
+      activity: { title: TITLES.read_file, path: item.target, detail: item.relative + ' · 从第 ' + start + ' 行', output: excerpt } };
+  }
+  async function readFiles(files, context) {
+    if (!Array.isArray(files) || !files.length || files.length > REVIEW_READ_LIMIT) throw new Error('请提供 1–6 个文件片段。');
+    const byPath = new Map();
+    for (const file of files) {
+      const start = file?.start_line ?? 1, count = file?.max_lines ?? 30;
+      if (typeof file?.path !== 'string' || !file.path.trim() || !Number.isSafeInteger(start) || start < 1
+        || !Number.isSafeInteger(count) || count < 1 || count > REVIEW_READ_LINES || !Number.isSafeInteger(start + count)) throw new Error('文件路径或读取行范围无效。');
+      const ranges = byPath.get(file.path) || [];
+      ranges.push({ path: file.path, start, end: start + count });
+      byPath.set(file.path, ranges);
+    }
+    const merged = [];
+    for (const ranges of byPath.values()) for (const range of ranges.sort((a, b) => a.start - b.start)) {
+      const previous = merged.at(-1);
+      if (previous?.path === range.path && range.start <= previous.end) previous.end = Math.max(previous.end, range.end);
+      else merged.push(range);
+    }
+    const reads = [], readPaths = new Set();
+    for (const range of merged) {
+      await guard();
+      context.signal?.throwIfAborted();
+      try {
+        const { activity, ...result } = await execute('read_file', { path: range.path, start_line: range.start, max_lines: range.end - range.start }, { ...context, onProgress: undefined });
+        readPaths.add(activity.path);
+        reads.push({ ...result, content: result.content.slice(0, 1600), truncated: result.truncated || result.content.length > 1600 });
+      } catch (error) {
+        context.signal?.throwIfAborted();
+        if (error.code === 'SCODEX_TOOL_APPROVAL_DENIED') throw error;
+        reads.push({ ok: false, path: range.path, start_line: range.start, error: error.message });
+      }
+    }
+    const succeeded = reads.filter(item => item.ok).length;
+    return { ok: succeeded > 0, reads, activity: { title: TITLES.read_files, detail: `${succeeded}/${reads.length} 个片段已读取`,
+      readPaths: [...readPaths], ...(succeeded !== reads.length && { incompleteRead: true }),
+      output: reads.map(item => `${item.path}:${item.start_line}\n${item.ok ? item.content : item.error}`).join('\n\n') } };
+  }
   async function execute(name, args, context = {}) {
     if (Array.isArray(allowedTools) && !allowedTools.includes(name)) throw new Error('当前子任务未开放此工具。');
     await guard(); if (context.signal?.aborted) throw new Error('任务已停止。');
-    context.onProgress?.({ title: TITLES[name] || name, detail: typeof args.path === 'string' ? args.path : '' });
+    const searching = name === 'search_text';
+    if (searching && (typeof args.query !== 'string' || !args.query || args.query.length > 200)) throw new Error('搜索内容应为 1–200 个字符。');
+    const inputPath = typeof args.path === 'string' ? args.path : '';
+    context.onProgress?.({ title: TITLES[name] || name, detail: searching ? args.query : inputPath,
+      ...(searching && { path: inputPath || '.' }) });
+    if (name === 'read_files') {
+      if (!readOnly || !batchReads) throw new Error('当前任务未开放批量读取。');
+      return readFiles(args.files, context);
+    }
     if (name === 'write_file' || name === 'edit_file') return save(args, name === 'edit_file', context);
     if (name === 'update_plan') {
       if (!Array.isArray(args.steps) || !args.steps.length || args.steps.length > 12 || args.steps.filter((s) => s?.status === 'in_progress').length > 1
@@ -143,49 +236,71 @@ function createAgentTools({ workspaceRoot, readOnly = false, fullAccess = false,
       const plan = args.steps.map((s) => ({ text: s.text, status: s.status }));
       return { ok: true, plan, activity: { title: TITLES[name], plan } };
     }
-    const item = await resolve(name === 'run_command' ? args.cwd || '.' : args.path || '.');
+    // Only this explicit text read can reach the designated appendix. It does
+    // not resolve through projectFiles or add ancestor instructions.
+    if (name === 'read_file' && referenceProcedure && typeof args.path === 'string' && path.isAbsolute(args.path)
+      && ruleKey(args.path) === ruleKey(referenceProcedure)) {
+      await authorize('file-read', { path: referenceProcedure }, context);
+      await guard();
+      if (context.signal?.aborted) throw new Error('任务已停止。');
+      context.onProgress?.({ progressTarget: path.basename(referenceProcedure) });
+      const value = await readInstructionFile(referenceProcedure, { label: '专项流程.md', maxBytes: MAX_FILE_BYTES, singleLink: true });
+      return textReadResult({ target: referenceProcedure, relative: referenceProcedure.replaceAll(path.sep, '/') }, value, args, []);
+    }
+    const kind = name === 'list_directory' ? '目录' : name === 'run_command' ? '命令工作目录' : '目标路径';
+    const requestedPath = name === 'run_command' ? args.cwd || '.' : args.path || '.';
+    const item = await resolve(requestedPath, false, false, kind);
     if (name === 'run_command') {
-      if (readOnly) throw new Error('规划模式不能执行命令。');
+      if (readOnly && !allowReadOnlyCommands) throw new Error('规划模式不能执行命令。');
       if (!(await fs.stat(item.target)).isDirectory()) throw new Error('命令目录不是文件夹。');
+      if (typeof args.command !== 'string' || !args.command.trim() || args.command.length > 16_000 || args.command.includes('\0')) throw new Error('命令必须为 1–16000 个字符。');
       const rules = await instructions(path.join(item.target, '__scodex_command__')); if (rules.length) return rulesFirst(rules);
-      await authorize('agent-command', { path: item.target, command: args.command }, context);
+      const authorization = await authorize('agent-command', { path: item.target, command: args.command,
+        sandboxPermissions: args.sandbox_permissions, justification: args.justification }, context);
       await guard(); if (context.signal?.aborted) throw new Error('任务已停止。');
-      context.onProgress?.({ title: TITLES[name], detail: args.command, path: item.target });
+      context.onProgress?.({ title: TITLES[name], detail: args.command, path: item.target, progressTarget: progressTarget(item) });
       const commandEnvironment = await environment();
       const result = await commandCapture(async () => {
         await guard(); if (context.signal?.aborted) throw new Error('任务已停止。');
         context.onProgress?.({ title: TITLES[name], detail: args.command, path: item.target });
-        return runAgentCommand({ command: args.command, cwd: item.target, timeoutMs: args.timeout_ms, signal: context.signal, environment: commandEnvironment, onOutput: context.onProgress });
+        if (readOnly && !authorization?.sandbox && authorization?.escalated !== true) throw new Error('只读命令缺少沙箱授权。');
+        authorization?.beforeRun?.();
+        return runAgentCommand({ command: args.command, cwd: item.target, timeoutMs: args.timeout_ms, signal: context.signal,
+          environment: commandEnvironment, onOutput: context.onProgress, sandbox: authorization?.sandbox });
       }, context);
       return { ...result, activity: { title: TITLES[name], detail: args.command, path: item.target, output: result.output, exitCode: result.exitCode, truncated: result.truncated } };
     }
     await authorize('file-read', { path: item.target }, context);
+    context.onProgress?.({ progressTarget: progressTarget(item), ...(searching && { path: item.relative }) });
     if (name === 'list_directory') {
-      const entries = await fs.readdir(item.target, { withFileTypes: true });
-      const visible = entries.filter((entry) => !IGNORED.has(entry.name) && (fullAccess || !entry.isSymbolicLink() && !sensitive(entry.name)));
+      let entries;
+      try {
+        const info = await fs.stat(item.target);
+        if (!info.isDirectory()) throw new Error(`指定路径不是目录：${item.relative}。请提供文件夹路径；读取文件请使用 read_file。`);
+        entries = await fs.readdir(item.target, { withFileTypes: true });
+      } catch (error) {
+        if (error.code === 'ENOENT' || error.code === 'ENOTDIR') throw explainPathFailure(requestedPath, error, '目录');
+        throw error;
+      }
+      const visible = entries.filter((entry) => !IGNORED.has(entry.name) && !sensitive(entry.name) && (unrestricted || !entry.isSymbolicLink()));
       const items = visible.slice(0, 250).map((e) => ({ name: e.name, directory: e.isDirectory() }));
       return { ok: true, path: item.relative, items, truncated: visible.length > items.length, activity: { title: TITLES[name], detail: item.relative, output: items.map((i) => (i.directory ? '📁 ' : '') + i.name).join('\n') } };
     }
     if (name === 'read_file') {
       const value = await read(item.target); observed.set(item.target, value.hash);
-      const lines = value.content.split(/\r?\n/); const start = Math.max(1, Math.floor(Number(args.start_line) || 1)); const count = Math.min(400, Math.max(1, Math.floor(Number(args.max_lines) || 240)));
-      let excerpt = lines.slice(start - 1, start - 1 + count).map((line, i) => `${start + i}: ${line}`).join('\n'); const cut = excerpt.length > 32_000; excerpt = excerpt.slice(0, 32_000);
-      return { ok: true, path: item.relative, hash: value.hash, total_lines: lines.length, start_line: start, content: excerpt,
-        truncated: cut || start > 1 || start - 1 + count < lines.length, instructions: await instructions(item.target),
-        activity: { title: TITLES[name], path: item.target, detail: `${item.relative} · 从第 ${start} 行`, output: excerpt } };
+      return textReadResult(item, value, args, await instructions(item.target));
     }
-    if (name === 'search_text') {
-      if (typeof args.query !== 'string' || !args.query || args.query.length > 200) throw new Error('搜索内容应为 1–200 个字符。');
+    if (searching) {
       const queue = [{ target: item.target, depth: 0 }]; const matches = []; let visited = 0; let truncated = false;
       for (let i = 0; i < queue.length; i += 1) {
         await guard(); if (context.signal?.aborted) throw new Error('任务已停止。');
         if (++visited > 6000 || matches.length >= 60) { truncated = true; break; }
         const entry = queue[i]; let info; try { info = await fs.lstat(entry.target); } catch { continue; }
-        if (!fullAccess && (info.isSymbolicLink() || sensitive(path.relative(item.root, entry.target)))) continue;
+        if (sensitive(path.relative(item.root, entry.target)) || !unrestricted && info.isSymbolicLink()) continue;
         if (info.isDirectory()) {
           if (entry.depth >= 8) { truncated = true; continue; }
           let children; try { children = await fs.readdir(entry.target, { withFileTypes: true }); } catch { continue; }
-          for (const child of children) if (!IGNORED.has(child.name) && (fullAccess || !child.isSymbolicLink() && !sensitive(child.name))) queue.push({ target: path.join(entry.target, child.name), depth: entry.depth + 1 });
+          for (const child of children) if (!IGNORED.has(child.name) && !sensitive(child.name) && (fullAccess || !child.isSymbolicLink())) queue.push({ target: path.join(entry.target, child.name), depth: entry.depth + 1 });
         } else if (info.isFile() && info.size <= 512 * 1024) {
           try {
             const fresh = await resolve(entry.target); const value = await read(fresh.target); const lines = value.content.split(/\r?\n/);
@@ -193,11 +308,39 @@ function createAgentTools({ workspaceRoot, readOnly = false, fullAccess = false,
           } catch {}
         }
       }
-      return { ok: true, matches, truncated, activity: { title: TITLES[name], detail: `${args.query} · ${item.relative}`, output: matches.map((m) => `${m.path}:${m.line} ${m.text}`).join('\n') } };
+      const output = matches.map((match) => `${match.path}:${match.line} ${match.text}`).join('\n');
+      return { ok: true, matches, truncated, activity: { title: TITLES[name], detail: args.query, path: item.relative,
+        output: output || (truncated ? '未在已扫描范围内找到匹配内容。' : '未找到匹配内容。'), truncated } };
     }
     throw new Error('未知工具。');
   }
-  return { execute, projectFiles: { resolve, instructions }, definitions: AGENT_TOOLS.filter((t) => (!readOnly || !['write_file', 'edit_file', 'run_command'].includes(t.function.name)) && (!Array.isArray(allowedTools) || allowedTools.includes(t.function.name))).map((definition) => fullAccess ? { ...definition, function: { ...definition.function, description: definition.function.description + ' 完整访问已启用，可按当前 Windows 账号权限使用项目外绝对路径。' } } : definition),
+  const availableTools = readOnly && batchReads ? [...AGENT_TOOLS, READ_FILES] : AGENT_TOOLS;
+  // Bounded, name-only hint for a new read-only review. Not evidence of file contents.
+  async function reviewDirectory({ signal, authorizeRead = authorize } = {}) {
+    await guard(); signal?.throwIfAborted();
+    const item = await resolve('.', false, false, '目录');
+    if (ruleKey(item.root) !== ruleKey(configuredRoot)) return null;
+    await authorizeRead('file-read', { path: item.root });
+    const directory = await fs.opendir(item.root);
+    const items = [];
+    let scanned = 0, bytes = 0, truncated = false;
+    for await (const entry of directory) {
+      signal?.throwIfAborted();
+      if (++scanned > 120) { truncated = true; break; }
+      const name = entry.name;
+      if (name.startsWith('.') || /[\x00-\x1f\x7f]|密钥|口令|密码|凭据|凭证/.test(name) || IGNORED.has(name) || IGNORED.has(name.toLowerCase())
+        || entry.isSymbolicLink() || (!entry.isFile() && !entry.isDirectory()) || isProtected(item.root, path.join(item.root, name))) continue;
+      const value = { name, directory: entry.isDirectory() };
+      bytes += Buffer.byteLength(JSON.stringify(value)) + 1;
+      if (items.length >= 24 || bytes > 2048) { truncated = true; break; }
+      items.push(value);
+    }
+    await guard(); signal?.throwIfAborted();
+    if (ruleKey(await fs.realpath(item.root)) !== ruleKey(item.root)) return null;
+    items.sort((a, b) => a.name.localeCompare(b.name));
+    return { items, truncated };
+  }
+  return { execute, reviewDirectory, projectFiles: { resolve, instructions }, definitions: availableTools.filter((t) => (!readOnly || !(allowReadOnlyCommands ? ['write_file', 'edit_file'] : ['write_file', 'edit_file', 'run_command']).includes(t.function.name)) && (!Array.isArray(allowedTools) || allowedTools.includes(t.function.name))).map((definition) => unrestricted ? { ...definition, function: { ...definition.function, description: definition.function.description + ' 完整访问已启用，可按当前 Windows 账号权限使用项目外绝对路径。' } } : definition),
     async projectInstructions() { try { const item = await resolve('AGENTS.md'); return (await readInstructionFile(item.target)).content; } catch (error) { if (error.code === 'ENOENT') return ''; throw error; } } };
 }
 

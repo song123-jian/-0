@@ -5,13 +5,16 @@ const crypto = require('node:crypto');
 const net = require('node:net');
 const { spawn, execFile } = require('node:child_process');
 const { promisify } = require('node:util');
+const { startGitHubFixture } = require('./github-pulls-fixture.cjs');
 
 const root = path.resolve(__dirname, '..');
-const version = '1.3.34';
+const { version } = require('../package.json');
 const output = path.resolve(process.env.SCODEX_LEARNING_MEMORY_OUTPUT || path.join(root, 'release', 'delivery-1.3.34-learning-memory'));
 const executable = process.env.SCODEX_LEARNING_MEMORY_EXE || path.join(root, 'release', 'win-unpacked', 'Scodex工作台.exe');
 const fixture = path.join(output, 'fixture-' + crypto.randomUUID());
 const profile = path.join(fixture, 'profile');
+const importProfile = path.join(fixture, 'import-profile');
+let github;
 const isolatedHome = path.join(fixture, 'codex');
 const workspace = path.join(fixture, 'workspace');
 const referenceHome = path.join(fixture, 'reference');
@@ -24,7 +27,7 @@ const execFileAsync = promisify(execFile);
 let child;
 let cdp;
 let debugPort;
-const report = { status: 'running', version, executable, checks: [], launchDiagnostics: [], limitations: ['真实 GitHub 网络同步由回环 API fixture 覆盖；本验收使用隔离 profile 且不写入用户真实记忆或仓库。'] };
+const report = { status: 'running', version, executable, checks: [], launchDiagnostics: [], limitations: ['GitHub 使用回环 API fixture；本验收使用隔离 profile，不写入用户真实记忆或仓库。'] };
 
 const wait = async (fn, label, timeout = 30000) => {
   const deadline = Date.now() + timeout;
@@ -76,13 +79,13 @@ async function port() {
   return value;
 }
 
-async function launch() {
+async function launch(profileDir = profile) {
   debugPort = await port();
-  child = spawn(executable, ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + debugPort, '--remote-allow-origins=*', '--enable-logging=stderr', '--log-file=' + electronLogPath, '--user-data-dir=' + profile, '--disable-gpu'], {
+  child = spawn(executable, ['--remote-debugging-address=127.0.0.1', '--remote-debugging-port=' + debugPort, '--remote-allow-origins=*', '--enable-logging=stderr', '--log-file=' + electronLogPath, '--user-data-dir=' + profileDir, '--disable-gpu'], {
     cwd: output,
     windowsHide: true,
     stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, SCODEX_HOME: isolatedHome, SCODEX_REFERENCE_HOME: referenceHome, SCODEX_REFERENCE_AGENTS_HOME: agentsHome },
+    env: { ...process.env, SCODEX_HOME: isolatedHome, SCODEX_REFERENCE_HOME: referenceHome, SCODEX_REFERENCE_AGENTS_HOME: agentsHome, SCODEX_GITHUB_TEST_ENDPOINT: github.endpoint },
   });
   let stdout = '', stderr = '', endpointError = '';
   child.stdout.on('data', chunk => { stdout = (stdout + chunk).slice(-4000); });
@@ -108,7 +111,7 @@ async function launch() {
   await wait(() => cdp.evaluate('Boolean(window.scodex && document.querySelector("button[aria-label=设置]"))'), 'Packaged renderer ready');
   const state = await cdp.evaluate('window.scodex.getAppState()');
   assert.equal(state.version, version);
-  assert.equal(path.resolve(state.userDataPath).toLowerCase(), path.resolve(profile).toLowerCase());
+  assert.equal(path.resolve(state.userDataPath).toLowerCase(), path.resolve(profileDir).toLowerCase());
   return state;
 }
 
@@ -119,8 +122,8 @@ async function click(selector) {
 async function openLearningPanel() {
   await click('[aria-label="设置"]');
   await wait(() => cdp.evaluate('Boolean(document.querySelector(".settings-category"))'), 'Settings panel');
-  await cdp.evaluate('(()=>{const el=[...document.querySelectorAll(".settings-category")].find(item=>item.textContent.trim()==="学习成长");if(!el)throw Error("Learning category missing");el.click()})()');
-  await wait(() => cdp.evaluate('document.querySelector(".settings-detail-heading h1")?.textContent==="学习成长"'), 'Learning memory category');
+  await cdp.evaluate('(()=>{const el=[...document.querySelectorAll(".settings-category")].find(item=>item.textContent.trim()==="学习与成长");if(!el)throw Error("Learning category missing");el.click()})()');
+  await wait(() => cdp.evaluate('document.querySelector(".settings-detail-heading h1")?.textContent==="学习与成长"'), 'Learning memory category');
 }
 
 async function closeApp() {
@@ -134,13 +137,36 @@ async function closeApp() {
 
 async function main() {
   await fs.mkdir(output, { recursive: true });
-  for (const directory of [profile, isolatedHome, workspace, referenceHome, agentsHome]) await fs.mkdir(directory, { recursive: true });
-  await fs.writeFile(path.join(profile, 'settings.json'), JSON.stringify({ projects: [], activeProjectId: '', workspaceRoot: workspace, preferences: { fontFamily: 'Microsoft YaHei', fontSize: 16, closeConfirmation: 'never' } }));
+  github = await startGitHubFixture({ head: 'a'.repeat(40), repository: 'song123-jian/-0' });
+  for (const directory of [profile, importProfile, isolatedHome, workspace, referenceHome, agentsHome]) await fs.mkdir(directory, { recursive: true });
+  for (const directory of [profile, importProfile]) await fs.writeFile(path.join(directory, 'settings.json'), JSON.stringify({ projects: [], activeProjectId: '', workspaceRoot: workspace, preferences: { fontFamily: 'Microsoft YaHei', fontSize: 16, trayEnabled: false, closeConfirmation: 'never' } }));
   await fs.writeFile(path.join(isolatedHome, 'codex-settings.json'), JSON.stringify({ sandboxMode: 'danger-full-access', approvalPolicy: 'never', networkAccess: true, networkDomains: ['*'], allowLocalBinding: true, workspaceDependencies: false, availableReasoningEfforts: ['low'], defaultReasoningEffort: 'low' }));
   report.executableSha256 = crypto.createHash('sha256').update(await fs.readFile(executable)).digest('hex');
   const firstState = await launch();
   assert.equal(firstState.learningMemory.entries.length, 0);
   await openLearningPanel();
+  const cloudSwitch = '[role="switch"][aria-label="云端记忆"]';
+  const localSwitch = '[role="switch"][aria-label="本地记忆与技能"]';
+  const checked = selector => cdp.evaluate(`document.querySelector(${JSON.stringify(selector)})?.getAttribute('aria-checked')`);
+  await cdp.command('Emulation.setDeviceMetricsOverride', { width: 1064, height: 680, deviceScaleFactor: 1, mobile: false });
+  await cdp.command('Emulation.setFocusEmulationEnabled', { enabled: true });
+  const geometry = await cdp.evaluate(`(()=>{const cards=[...document.querySelectorAll('.learning-memory-card')];return cards.map(e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right,top:r.top,bottom:r.bottom,width:r.width}})})()`);
+  assert.equal(geometry.length, 2);
+  assert.ok(geometry.every(r => r.width > 300 && r.left >= 0 && r.right <= 1064 && r.bottom < 680));
+  assert.ok(geometry[0].bottom < geometry[1].top);
+  for (const label of ['云端记忆', '本地记忆与技能']) {
+    await cdp.evaluate(`document.querySelector('[aria-label="${label}说明"]').focus()`);
+    await wait(() => cdp.evaluate(`(()=>{const e=document.activeElement,tip=document.getElementById(e.getAttribute('aria-describedby'));return e.matches(':focus')&&tip&&getComputedStyle(tip).visibility==='visible'})()`), 'Visible focused tooltip: ' + label);
+  }
+  const image = await cdp.command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+  await fs.writeFile(path.join(output, 'learning-overview.png'), Buffer.from(image.data, 'base64'));
+  await click(localSwitch); await wait(async () => (await checked(localSwitch)) === 'false', 'Local switch off');
+  assert.equal(await checked(cloudSwitch), 'true');
+  await click('.memory-import-button');
+  await wait(() => cdp.evaluate(`document.querySelector('.learning-memory-settings [role="alert"]')?.textContent.includes('GitHub 尚未连接')`), 'Readable unavailable import');
+  assert.equal(github.state.memoryWrites.length, 0);
+  report.checks.push({ name: 'overview-cards-focus-tooltips-and-independent-toggle', status: 'passed', evidence: { geometry, keyboardDescriptions: 2, noCredentialNoWrites: true } });
+  await click('.learning-memory-details > summary');
   const area = '[aria-label="学习记忆内容"]';
   await cdp.evaluate('(()=>{const el=document.querySelector(' + JSON.stringify(area) + ');el.focus();})()');
   await cdp.command('Input.insertText', { text });
@@ -166,9 +192,49 @@ async function main() {
   assert.ok(secondState.learningMemory.entries.some(entry => entry.text === text));
   assert.equal(secondState.learningMemory.sync.status, 'failed', 'No credential in the isolated profile should fail sync without discarding local memory');
   await openLearningPanel();
+  assert.equal(await checked(localSwitch), 'false');
+  assert.equal(await checked(cloudSwitch), 'true');
+  await click('.learning-memory-details > summary');
   assert.equal(await cdp.evaluate('document.querySelector(".learning-memory-item p")?.textContent'), text);
   report.checks.push({ name: 'quit-sync-failure-retains-memory-across-restart', status: 'passed', evidence: { reopenedEntries: secondState.learningMemory.entries.length, syncStatus: secondState.learningMemory.sync.status, uiShowsSavedEntry: true, isolatedGitHubCredentialPresent: await fs.access(path.join(profile, 'github-connection.json')).then(() => true, () => false) } });
+  // Seed the controlled cloud from this test profile, then import into another real profile.
+  assert.equal((await cdp.evaluate(`window.scodex.githubConnect(${JSON.stringify(github.token)})`)).connected, true);
+  assert.equal((await cdp.evaluate('window.scodex.syncLearningMemory()')).status, 'synced');
+  assert.equal(github.state.memoryWrites.length, 1);
+  await click(cloudSwitch); await wait(async () => (await checked(cloudSwitch)) === 'false', 'Turn off existing profile exit sync');
   await closeApp();
+  await launch(importProfile);
+  await openLearningPanel();
+  await click(cloudSwitch); await wait(async () => (await checked(cloudSwitch)) === 'false', 'Turn off import profile exit sync');
+  assert.equal((await cdp.evaluate(`window.scodex.githubConnect(${JSON.stringify(github.token)})`)).connected, true);
+  await click('.memory-import-button');
+  await wait(() => cdp.evaluate(`document.querySelector('.learning-memory-settings [role="alert"]')?.textContent.includes('无法由当前 Windows 用户解密')`), 'Incompatible backup is rejected explicitly');
+  assert.deepEqual((await cdp.evaluate('window.scodex.getLearningMemory()')).entries, []);
+  assert.equal(github.state.memoryWrites.length, 1);
+  await closeApp();
+
+  // Use the original Windows encryption profile and simulate an explicitly restored local store.
+  assert.equal(path.dirname(await fs.realpath(diskPath)).toLowerCase(), (await fs.realpath(profile)).toLowerCase());
+  assert.equal(path.dirname(await fs.realpath(profile)).toLowerCase(), (await fs.realpath(fixture)).toLowerCase());
+  const fixtureBackup = path.join(fixture, 'seed-memory.encrypted.json');
+  assert.equal(await fs.access(fixtureBackup).then(() => true, () => false), false);
+  await fs.rename(diskPath, fixtureBackup);
+  await launch();
+  await openLearningPanel();
+  await click(cloudSwitch); await wait(async () => (await checked(cloudSwitch)) === 'false', 'Disable exit sync for restore');
+  const localNote = '已有本地记忆不覆盖。';
+  await cdp.evaluate(`window.scodex.addLearningMemory({kind:'lesson',text:${JSON.stringify(localNote)}})`);
+  const beforeImport = github.state.requests.length;
+  await click('.memory-import-button');
+  await wait(() => cdp.evaluate(`(()=>{const e=document.querySelector('.learning-memory-settings [role="alert"]');if(e?.textContent)throw Error(e.textContent);return document.querySelector('.learning-memory-status')?.textContent.includes('已导入并合并')})()`), 'Cloud import status');
+  const importRequests = github.state.requests.slice(beforeImport).map(({ method }) => method);
+  assert.deepEqual(importRequests, ['GET', 'GET']);
+  await click('.learning-memory-details > summary');
+  assert.deepEqual((await cdp.evaluate(`[...document.querySelectorAll('.learning-memory-item p')].map(e=>e.textContent)`)).sort(), [localNote, text].sort());
+  assert.ok(!(await fs.readFile(diskPath, 'utf8')).includes(text));
+  await closeApp();
+  assert.equal(github.state.memoryWrites.length, 1);
+  report.checks.push({ name: 'import-cloud-from-actual-settings-with-get-only-and-encrypted-merge', status: 'passed', evidence: { importRequests, entries: 2, incompatibleProfileRejected: true, unexpectedWrites: 0 } });
   report.status = 'passed';
 }
 
@@ -181,9 +247,13 @@ main().catch(error => { report.status = 'failed'; report.error = error.stack; co
     }
   } catch (error) { report.cleanupError = error.message; process.exitCode = 1; }
   for (const socket of sockets) socket.close();
+  if (github) await github.close();
   await fs.mkdir(output, { recursive: true });
   await fs.writeFile(reportPath, JSON.stringify(report, null, 2) + '\n');
-  if (report.status === 'passed' && !report.cleanupError) await fs.rm(fixture, { recursive: true, force: true });
+  if (report.status === 'passed' && !report.cleanupError) {
+    assert.equal(path.dirname(await fs.realpath(fixture)).toLowerCase(), (await fs.realpath(output)).toLowerCase());
+    await fs.rm(fixture, { recursive: true, force: true });
+  }
   report.exitCode = child?.exitCode;
   report.signalCode = child?.signalCode;
   console.log(JSON.stringify({ status: report.status, checks: report.checks.length, version, report: reportPath }));

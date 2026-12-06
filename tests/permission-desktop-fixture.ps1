@@ -52,7 +52,7 @@ function Rectangle($control) {
   return @{x=$point.X;y=$point.Y;width=$control.Width;height=$control.Height}
 }
 function Save-State {
-  $state = @{visible=[ScodexFixtureWindow]::IsWindowVisible($form.Handle);foreground=([ScodexFixtureWindow]::GetForegroundWindow() -eq $form.Handle);text=$inputBox.Text;selectionStart=$inputBox.SelectionStart;selectionLength=$inputBox.SelectionLength;keys=$script:keys;recorded=$script:recorded;clicks=$script:clicks;topIndex=$list.TopIndex;input=(Rectangle $inputBox);button=(Rectangle $button);list=(Rectangle $list)} | ConvertTo-Json -Depth 4 -Compress
+  $state = @{visible=[ScodexFixtureWindow]::IsWindowVisible($form.Handle);foreground=([ScodexFixtureWindow]::GetForegroundWindow() -eq $form.Handle);activated=$script:activated;text=$inputBox.Text;selectionStart=$inputBox.SelectionStart;selectionLength=$inputBox.SelectionLength;keys=$script:keys;recorded=$script:recorded;clicks=$script:clicks;topIndex=$list.TopIndex;input=(Rectangle $inputBox);button=(Rectangle $button);list=(Rectangle $list)} | ConvertTo-Json -Depth 4 -Compress
   if ($state -ne $script:previous) {
     [IO.File]::WriteAllText($StateFile,$state,(New-Object Text.UTF8Encoding($false)))
     $script:previous = $state

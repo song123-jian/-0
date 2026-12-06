@@ -1,0 +1,25 @@
+.composer-textarea { display: contents; }
+.composer-textarea-rich { display: block; position: relative; min-width: 0; }
+.composer-markdown-overlay {
+  position: absolute;
+  display: block;
+  overflow: hidden;
+  color: transparent;
+  pointer-events: none;
+  user-select: none;
+  unicode-bidi: plaintext;
+}
+.composer-markdown-markup {
+  background-color: color-mix(in srgb, var(--ink) 9%, transparent);
+}
+.composer-markdown-code {
+  background-color: color-mix(in srgb, var(--ink) 15%, transparent);
+}
+.composer-markdown-link {
+  text-decoration: underline;
+  text-decoration-color: color-mix(in srgb, var(--accent) 72%, var(--ink));
+  text-underline-offset: 2px;
+}
+@media (forced-colors: active) {
+  .composer-markdown-overlay { display: none; }
+}

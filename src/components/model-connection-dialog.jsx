@@ -10,7 +10,7 @@ export function ModelConnectionDialog({ connection, onSaved, busy, onClose }) {
     return () => { if (element.open) element.close(); };
   }, []);
   return <dialog ref={dialog} className="model-connection-dialog" aria-labelledby="workspace-model-title" onCancel={event => { event.preventDefault(); onClose(); }}>
-    <header><div><h2 id="workspace-model-title">模型与连接</h2><p>直接编辑模型一、模型二和模型三的完整配置。</p></div><button type="button" className="icon-button" aria-label="关闭模型与连接" onClick={onClose}><X size={20} /></button></header>
+    <header><div><h2 id="workspace-model-title">模型与连接</h2><p>管理六路模型连接、路由启停和请求参数。</p></div><button type="button" className="icon-button" aria-label="关闭模型与连接" onClick={onClose}><X size={20} /></button></header>
     <div className="model-dialog-body"><ModelConnectionPanel connection={connection} onSaved={onSaved} busy={busy} /></div>
   </dialog>;
 }

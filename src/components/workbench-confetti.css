@@ -1,0 +1,27 @@
+.workbench-confetti {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  pointer-events: none;
+  overflow: hidden;
+}
+.workbench-confetti span {
+  position: absolute;
+  left: var(--left);
+  top: var(--top);
+  width: 7px;
+  height: 11px;
+  border-radius: 2px;
+  background: var(--paper-color);
+  animation: workbench-confetti-fall 1.2s var(--delay) ease-in both;
+}
+@keyframes workbench-confetti-fall {
+  0% { opacity: 0; transform: translateY(-4vh) rotate(0); }
+  15% { opacity: .9; }
+  75% { opacity: .85; }
+  100% { opacity: 0; transform: translate(var(--travel), 83vh) rotate(var(--angle)); }
+}
+.app-shell[data-reduced-motion='true'] .workbench-confetti span { animation: none !important; opacity: .7; }
+@media (prefers-reduced-motion: reduce) {
+  .app-shell:not([data-reduced-motion='false']) .workbench-confetti span { animation: none !important; opacity: .7; }
+}

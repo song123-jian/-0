@@ -61,7 +61,8 @@ async function main() {
     await openSettings(); check('Exact packaged version/renderer, real settings entry, five-category overview');
     let task; let finished;
     if (!finishOnly) {
-    assert.equal(await cdp.evaluate("document.querySelectorAll('.storage-legend dd').length"), 5);
+    const categories = await cdp.evaluate("Array.from(document.querySelectorAll('.storage-legend [data-category]'), element => element.dataset.category)");
+    for (const expected of ['chats', 'agents', 'archived', 'worktrees', 'other']) assert.ok(categories.includes(expected), expected);
     await fs.writeFile(path.join(profile, 'usage-proof.bin'), Buffer.alloc(12288)); await cdp.evaluate('document.querySelector(\'[aria-label="刷新存储空间"]\').click()');
     await waitFor(() => cdp.evaluate('window.scodex.storageUsage().then(result=>result.sizes.other >= 12288)'), 'real usage refresh'); check('Usage refresh reads new on-disk bytes');
     await openManager('清理旧聊天'); assert.equal(await cdp.evaluate("document.querySelectorAll('.storage-record').length"), 1);

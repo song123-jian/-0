@@ -64,6 +64,27 @@ test('path traversal, secrets, reference configuration and directory junctions a
   await assert.rejects(fs.access(path.join(outside, 'out.txt')));
 });
 
+test('read-only review can batch related excerpts, merge overlaps and keeps each permission boundary', async t => {
+  const authorized = [];
+  const { root, tools } = await fixture(t, { readOnly: true, batchReads: true,
+    authorize: async (action, { path: file }) => authorized.push([action, path.basename(file)]) });
+  await fs.writeFile(path.join(root, 'one.txt'), 'one\ntwo\nthree\nfour\nfive');
+  await fs.writeFile(path.join(root, 'two.txt'), 'independent evidence');
+  assert.ok(tools.definitions.some(item => item.function.name === 'read_files'));
+  const result = await tools.execute('read_files', { files: [
+    { path: 'one.txt', start_line: 2, max_lines: 2 }, { path: 'one.txt', start_line: 3, max_lines: 2 },
+    { path: 'two.txt' }, { path: '.env' },
+  ] });
+  assert.equal(result.reads.length, 3);
+  assert.equal(result.reads[0].content, '2: two\n3: three\n4: four');
+  assert.match(result.reads[1].content, /independent evidence/);
+  assert.equal(result.reads[2].ok, false);
+  assert.deepEqual(authorized, [['file-read', 'one.txt'], ['file-read', 'two.txt']]);
+  const normal = createAgentTools({ workspaceRoot: root, batchReads: true });
+  assert.ok(!normal.definitions.some(item => item.function.name === 'read_files'));
+  await assert.rejects(normal.execute('read_files', { files: [{ path: 'one.txt' }] }), /未开放/);
+});
+
 test('assigned agents can only read and edit within their declared paths', async (t) => {
   const { root, tools } = await fixture(t, { allowedPaths: ['src/owned.js'], allowedTools: ['read_file', 'write_file', 'edit_file'] });
   await fs.mkdir(path.join(root, 'src'));
@@ -90,6 +111,40 @@ test('planning tools inspect project instructions and search while rejecting wri
   await assert.rejects(tools.execute('write_file', { path: 'no.txt', content: '', expected_hash: 'new' }), /只读/);
   await assert.rejects(tools.execute('run_command', { command: 'echo no' }), /规划/);
   await assert.rejects(fs.access(path.join(root, 'no.txt')));
+});
+
+test('directory listing reports missing and non-directory paths with actionable guidance', async (t) => {
+  const { root, tools } = await fixture(t);
+  await fs.writeFile(path.join(root, 'README.md'), '项目说明');
+
+  await assert.rejects(tools.execute('list_directory', { path: 'work/missing-package' }), error => {
+    assert.match(error.message, /目录不存在/);
+    assert.match(error.message, /项目相对路径|父目录/);
+    assert.doesNotMatch(error.message, /ENOENT/);
+    return true;
+  });
+  await assert.rejects(tools.execute('list_directory', { path: 'README.md' }), error => {
+    assert.match(error.message, /不是目录/);
+    assert.match(error.message, /文件夹路径/);
+    assert.doesNotMatch(error.message, /ENOTDIR/);
+    return true;
+  });
+});
+
+test('path guidance is consistent for missing files and invalid command directories', async (t) => {
+  const { root, tools } = await fixture(t);
+  await fs.writeFile(path.join(root, 'README.md'), '项目说明');
+
+  await assert.rejects(tools.execute('read_file', { path: 'work/missing.txt' }), error => {
+    assert.match(error.message, /目标路径不存在/);
+    assert.match(error.message, /list_directory/);
+    assert.doesNotMatch(error.message, /ENOENT/);
+    return true;
+  });
+  await assert.rejects(tools.execute('run_command', { cwd: 'README.md', command: 'echo no' }), error => {
+    assert.match(error.message, /命令目录不是文件夹/);
+    return true;
+  });
 });
 
 test('user changes occurring during permission approval remain intact', async (t) => {
@@ -124,6 +179,7 @@ test('full access reads and edits an outside file and runs a command in its dire
   assert.equal(result.exitCode, 0); assert.ok(result.output.toLowerCase().includes(outside.toLowerCase()));
   await tools.execute('write_file', { path: path.join(outside, 'nested/new.txt'), expected_hash: 'new', content: '新增' });
   assert.equal(await fs.readFile(path.join(outside, 'nested/new.txt'), 'utf8'), '新增');
+  await fs.writeFile(path.join(outside, '.env'), 'fixture-secret');
   await assert.rejects(tools.execute('read_file', { path: path.join(outside, '.env') }), /保护/);
   await fs.symlink(outside, path.join(outside, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
   await assert.rejects(tools.execute('read_file', { path: path.join(outside, 'link/中文.txt') }), /符号链接|联接/);
@@ -146,8 +202,75 @@ test('assigned edit agents expose run_command with real output and shared comman
     authorize: async operation => { authorized.push(operation); },
   });
   await fs.mkdir(path.join(root, 'assigned'));
+  await fs.writeFile(path.join(root, 'outside.txt'), '外部内容');
+  await fs.writeFile(path.join(root, 'assigned', 'inside.txt'), '分配内容');
+  assert.match((await tools.execute('read_file', { path: 'assigned/inside.txt' })).content, /分配内容/);
+  await assert.rejects(tools.execute('read_file', { path: 'outside.txt' }), /分配范围/);
+  await assert.rejects(tools.execute('write_file', { path: 'unassigned.txt', content: '不能写入', expected_hash: 'new' }), /分配范围/);
+  await assert.rejects(tools.execute('run_command', { cwd: '.', command: 'echo blocked' }), /分配范围/);
+  const link = path.join(root, 'assigned', 'link');
+  await fs.symlink(root, link, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(tools.execute('read_file', { path: 'assigned/link/outside.txt' }), /符号链接|目录联接/);
   const result = await tools.execute('run_command', { cwd: 'assigned', command: process.platform === 'win32' ? "Write-Output '子模型命令证据'" : "printf '子模型命令证据'" });
   assert.equal(result.exitCode, 0); assert.match(result.output, /子模型命令证据/);
-  assert.equal(captures, 1); assert.deepEqual(authorized, ['agent-command']);
+  assert.equal(captures, 1); assert.deepEqual(authorized, ['file-read', 'agent-command']);
   assert.ok(tools.definitions.some(item => item.function.name === 'run_command'));
+});
+
+
+test('full access reads only the designated procedure appendix in the reference home', async t => {
+  const { root } = await fixture(t);
+  const referenceHome = path.join(root, 'personal', '.codex');
+  const directory = path.join(referenceHome, 'AGENTS-配套');
+  const procedure = path.join(directory, '专项流程.md');
+  await fs.mkdir(directory, { recursive: true });
+  await fs.writeFile(procedure, '# 专项流程\n先核对实际结果。');
+  await fs.writeFile(path.join(directory, '其他文档.md'), '邻居文件');
+  await fs.writeFile(path.join(referenceHome, 'AGENTS.md'), '不可作为目录规则附带读取');
+  const checked = [];
+  const tools = createAgentTools({ workspaceRoot: root, fullAccess: true, referenceHome, protectedPaths: [referenceHome],
+    authorize: async (op, input) => checked.push([op, input.path]) });
+  const result = await tools.execute('read_file', { path: procedure.replaceAll(path.sep, '/'), start_line: 2, max_lines: 1 });
+  assert.equal(result.content, '2: 先核对实际结果。');
+  assert.deepEqual(result.instructions, []);
+  assert.equal(result.truncated, true);
+  for (const denied of [directory, path.join(directory, '其他文档.md'), path.join(referenceHome, 'AGENTS.md'),
+    path.join(referenceHome, 'config.toml'), path.join(referenceHome, 'auth.json')]) {
+    await assert.rejects(tools.execute('read_file', { path: denied }), /受保护目录/);
+  }
+  for (const [name, args] of [['list_directory', { path: directory }], ['search_text', { path: procedure, query: '核对' }],
+    ['write_file', { path: procedure, content: '禁止', expected_hash: result.hash }],
+    ['edit_file', { path: procedure, old_text: '核对', new_text: '修改', expected_hash: result.hash }]]) {
+    await assert.rejects(tools.execute(name, args), /受保护目录/);
+  }
+  assert.deepEqual(checked, [['file-read', procedure]]);
+  await assert.rejects(createAgentTools({ workspaceRoot: root, referenceHome }).execute('read_file', { path: procedure }), /受保护目录/);
+  await assert.rejects(createAgentTools({ workspaceRoot: root, fullAccess: true, allowedPaths: ['personal'], referenceHome })
+    .execute('read_file', { path: procedure }), /受保护目录/);
+
+  const linkedDirectory = path.join(root, 'linked-content');
+  await fs.rename(directory, linkedDirectory);
+  await fs.symlink(linkedDirectory, directory, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(tools.execute('read_file', { path: procedure }), /符号链接|目录联接/);
+});
+
+
+test('small review index lists only authorized project metadata without loading file contents', async (t) => {
+  const calls = [];
+  const { root, tools } = await fixture(t, { fullAccess: true, authorize: (op, input) => calls.push([op, input.path]) });
+  await fs.writeFile(path.join(root, 'delegate.js'), 'private fixture content');
+  await fs.mkdir(path.join(root, 'src'));
+  await fs.mkdir(path.join(root, 'node_modules'));
+  await fs.writeFile(path.join(root, '.env'), 'not part of the index');
+  await fs.writeFile(path.join(root, '密钥.txt'), 'not part of the index');
+  await fs.symlink(path.join(root, 'src'), path.join(root, 'alias'), 'junction');
+  const index = await tools.reviewDirectory();
+  assert.deepEqual(calls, [['file-read', await fs.realpath(root)]]);
+  assert.deepEqual(index, { items:[{ name:'delegate.js', directory:false }, { name:'src', directory:true }], truncated:false });
+  assert.ok(!JSON.stringify(index).includes('private fixture content'));
+  for (let i = 0; i < 50; i++) await fs.writeFile(path.join(root, 'entry-'+i+'.js'), '');
+  const bounded = await tools.reviewDirectory();
+  assert.ok(bounded.truncated && bounded.items.length <= 24);
+  const forbidden = createAgentTools({ workspaceRoot:root, authorize: () => { throw new Error('denied'); } });
+  await assert.rejects(forbidden.reviewDirectory(), /denied/);
 });

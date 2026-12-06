@@ -139,3 +139,19 @@ test('credential file concurrency and unavailable encryption preserve existing f
   const unavailable = createGitHubPulls({ ...f.options, file: path.join(f.root, 'unavailable.json'), encryption: { isEncryptionAvailable: () => false } });
   await assert.rejects(unavailable.connect(f.api.token), /加密不可用/); await assert.rejects(fs.access(path.join(f.root, 'unavailable.json')));
 });
+
+test('cloud memory import only reads the fixed GitHub file and never issues a PUT', async t => {
+  const f = await fixture(t);
+  const service = createGitHubPulls({ ...f.options, learningRepository: 'scodex-fixture/workbench' });
+  await service.connect(f.api.token);
+  assert.equal(await service.readLearningMemory(), null);
+  const encrypted = encryptMemory(emptyMemory(), f.options.encryption);
+  await service.syncLearningMemory({ content: encrypted, merge: () => encrypted });
+  const before = f.api.state.requests.length;
+  assert.equal(await service.readLearningMemory(), encrypted);
+  const requests = f.api.state.requests.slice(before);
+  assert.equal(requests.length, 2);
+  assert.ok(requests.every(request => request.method === 'GET'));
+  assert.match(requests.at(-1).route, /\/contents\/memory\/scodex-learning\.json\?ref=main$/);
+  assert.equal(f.api.state.memoryWrites.length, 1);
+});

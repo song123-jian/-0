@@ -27,8 +27,8 @@ function normalizeAgentSettings(value = {}) {
     : availableReasoningEfforts[availableReasoningEfforts.length - 1];
 
   const normalized = {
-    approvalPolicy: APPROVAL_POLICIES.includes(value.approvalPolicy) ? value.approvalPolicy : 'never',
-    sandboxMode: SANDBOX_MODES.includes(value.sandboxMode) ? value.sandboxMode : 'danger-full-access',
+    approvalPolicy: APPROVAL_POLICIES.includes(value.approvalPolicy) ? value.approvalPolicy : 'on-request',
+    sandboxMode: SANDBOX_MODES.includes(value.sandboxMode) ? value.sandboxMode : 'workspace-write',
     webSearch: WEB_SEARCH_MODES.includes(value.webSearch) ? value.webSearch : 'disabled',
     outputDetail: OUTPUT_DETAILS.includes(value.outputDetail) ? value.outputDetail : 'default',
     reasoningSummary: REASONING_SUMMARIES.includes(value.reasoningSummary) ? value.reasoningSummary : 'auto',
@@ -76,25 +76,25 @@ function responseStyleInstruction(value, requestedEffort) {
     : settings.defaultReasoningEffort;
   const detail = {
     default: '按任务复杂度决定详略，避免无必要展开。',
-    low: '回答简洁，优先给结论和必要步骤。',
+    low: '最终回复简洁，优先给结论、必要证据和未完成项。',
     medium: '兼顾简洁与细节，提供理解结论所需的依据。',
-    high: '提供较完整的解释、边界和示例。',
+    high: '提供较完整的解释、边界和必要示例，避免重复过程记录。',
   }[settings.outputDetail];
   const summary = {
     auto: '仅在有助于理解时给出简短的结论依据。',
     concise: '给出简洁的结论依据，不展开过程。',
     detailed: '给出结构化的关键依据和可核对步骤。',
-    none: '不附加推理摘要，只保留必要结论与操作。',
+    none: '不另写推理摘要，仍保留结论所必需的证据和未完成项。',
   }[settings.reasoningSummary];
   const effortInstruction = {
     low: '聚焦最关键的判断，保持回答精简。',
     medium: '检查必要的边界条件，再给出结论。',
     high: '核对重要边界和替代情形，再组织回答。',
     xhigh: '仔细核对多步关系、边界和不确定项。',
-    max: '充分核对关键假设、边界和可验证依据。',
-    ultra: '对复杂问题进行全面核对，并明确未能验证的部分。',
+    max: '核对与当前结论直接相关的关键假设、边界和依据。',
+    ultra: '核对复杂问题的关键依据和未能验证的部分，不重复已有效的检查。',
   }[effort];
-  return `回答详细程度：${detail}\n推理摘要：${summary}\n回答深度偏好：${effortInstruction}\n不要输出隐含的逐步思维链。`;
+  return `以下偏好只控制最终回复的呈现，不改变评分、工具权限或验收门槛。\n回答详细程度：${detail}\n推理摘要：${summary}\n回答深度偏好：${effortInstruction}\n不要输出隐含的逐步思维链。`;
 }
 
 module.exports = {

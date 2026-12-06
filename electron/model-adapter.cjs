@@ -1,29 +1,9 @@
-const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
+const { reasoningSupport, compatibleEffort, modelCapability } = require('./model-capabilities.cjs');
 
 function reasoningAdaptation(error, requested) {
-  if (![400, 422].includes(error?.httpStatus) || !EFFORT_ORDER.includes(requested)) return null;
-  let detail = String(error.providerDetail || '');
-  if (!/reasoning[_ -]?effort/i.test(detail)) {
-    // Some gateways omit the parameter name. Accept only their complete, known
-    // reasoning enum error; schema/tool/unknown enum errors must remain errors.
-    const generic = detail.match(/^(?:(?:invalid_value|invalid_request_error)\s*[·:|\-]\s*)*Invalid value:\s*['"]([^'"]+)['"]\.\s*Supported values are:\s*(.+)$/i);
-    if (!generic || generic[1] !== requested) return null;
-    const values = generic[2].toLowerCase().replace(/['".,]/g, ' ').split(/\s+/).filter(value => value && !['and', 'or'].includes(value));
-    if (!values.every(value => EFFORT_ORDER.includes(value)) || !['low', 'medium', 'high'].every(value => values.includes(value))) return null;
-    detail = 'reasoning_effort ' + detail;
-  }
-  const advertised = detail.match(/(?:;\s*use\b|\b(?:supported|allowed|valid)\s+(?:values?|efforts?|options?)\s*(?:are|include)?\s*[:=]?)([^\r\n]+)/i);
-  if (!advertised) return /unsupported\s+parameter\s*[:=]?\s*["']?reasoning_effort\b/i.test(detail) ? { omit: true } : null;
-  const rejected = detail.slice(0, advertised.index);
-  if (!/does not support|not supported|unsupported|invalid/i.test(rejected)) return null;
-  const values = /\b(?:none|minimal|low|medium|high|xhigh|max|ultra)\b/gi;
-  const rejectedEfforts = [...rejected.matchAll(values)].map(item => item[0].toLowerCase());
-  if (rejectedEfforts.at(-1) !== requested) return null;
-  const supported = [...new Set([...advertised[1].matchAll(values)].map(item => item[0].toLowerCase()))].filter(item => item !== requested);
-  if (!supported.length) return null;
-  const lower = supported.filter(item => EFFORT_ORDER.indexOf(item) < EFFORT_ORDER.indexOf(requested));
-  const ranked = (lower.length ? lower : supported).sort((a, b) => EFFORT_ORDER.indexOf(a) - EFFORT_ORDER.indexOf(b));
-  return { effort: lower.length ? ranked.at(-1) : ranked[0] };
+  const support = reasoningSupport(error, requested);
+  if (!support) return null;
+  return support.supported ? { effort: compatibleEffort(requested, support) } : { omit: true };
 }
 
 function rejectsNativeTools(error) {
@@ -35,16 +15,23 @@ function rejectsNativeTools(error) {
 
 // Request-local state: explicit saved choices and credentials are never mutated.
 function createModelAdapter(connection, { hasTools = false } = {}) {
-  const automatic = !connection.toolProtocol || connection.toolProtocol === 'auto';
+  const automatic = connection.toolProtocol !== 'json';
   let protocol = connection.toolProtocol === 'json' ? 'json' : 'native';
-  let effort = connection.reasoning_effort || '', reasoningAdapted = false, toolsAdapted = false;
+  const capability = connection.capabilities?.get(connection.endpoint, connection.model) || modelCapability(connection.endpoint, connection.model);
+  let effort = compatibleEffort(connection.reasoning_effort || '', capability), reasoningAdapted = false, toolsAdapted = false;
   return {
     get toolProtocol() { return hasTools ? protocol : 'none'; },
     get reasoningEffort() { return effort; },
     get reasoningAdapted() { return reasoningAdapted; },
+    accepted() {
+      if (!effort) return;
+      const current = connection.capabilities?.get(connection.endpoint, connection.model);
+      if (current && !current.complete) connection.capabilities.record(connection.endpoint, connection.model, { supported: true, efforts: [...current.efforts, effort], complete: false });
+    },
     adapt(error, { allowToolFallback = false } = {}) {
       const next = !reasoningAdapted && reasoningAdaptation(error, effort);
       if (next) {
+        connection.capabilities?.record(connection.endpoint, connection.model, reasoningSupport(error, effort));
         const from = effort; effort = next.omit ? '' : next.effort; reasoningAdapted = true;
         return { type: 'reasoning', from, to: effort };
       }
@@ -57,4 +44,4 @@ function createModelAdapter(connection, { hasTools = false } = {}) {
   };
 }
 
-module.exports = { createModelAdapter, reasoningAdaptation };
+module.exports = { createModelAdapter, reasoningAdaptation, rejectsNativeTools };

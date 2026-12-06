@@ -33,6 +33,7 @@ async function reload() {
   await wait(() => page.evaluate('performance.timeOrigin!==' + origin + '&&Boolean(window.scodex&&document.querySelector("[aria-label=设置]"))'), 'Reload');
 }
 async function settings() { await click('[aria-label="设置"]'); await click('.settings-category', '模型与连接'); await wait(() => page.evaluate('Boolean(document.querySelector("#model-advisor-enabled"))'), 'Model team settings'); }
+async function routingSettings() { await settings(); await click('[role="tab"]', '路由管控'); await wait(() => page.evaluate('Boolean(document.querySelector("[aria-label=\"启动单模式直达\"]"))'), 'Model routing settings'); }
 async function send(prompt) { const count = (await chat()).messages.length; await insert('[aria-label="输入工作内容"]', prompt); await click('[aria-label="发送消息"]'); return count; }
 async function finished(count, cancelled = false) {
   return wait(async () => {
@@ -127,6 +128,7 @@ async function model(req, res) {
   if (role === 'child') {
     if (body.max_tokens !== undefined) assert.ok(body.max_tokens <= 1600);
     assert.ok(!body.tools.some(item => ['write_file', 'edit_file', 'run_command', 'subagent_start'].includes(item.function.name)));
+    if (prompt === 'TEAM-DIRECT') return reply(res, { content: '仅由模式二直达完成。' });
     const file = prompt === 'EXPLORE-A' ? 'docs/a.txt' : 'docs/b.txt';
     const read = done.find(item => item.name === 'read_file' && item.ok && item.hash);
     if (!read) return tool(res, 'read_file', { path: file });
@@ -227,10 +229,10 @@ async function main() {
     assert.ok(adapters.every(op => /ultra.*max.*设置未变/.test(op.detail)));
     assert.equal(workAnswer.operations.filter(op => op.name === 'write_file' && op.status === 'succeeded').length, 1);
     const css = selector(workAnswer.id);
-    assert.equal(await page.evaluate('document.querySelector(' + json(css + ' .message-execution') + ')?.open'), false);
+    const proposalRow = css + ' .assistant-transcript > [data-operation-name="model_debate_proposal"]';
+    assert.ok(await page.evaluate('document.querySelector(' + json(proposalRow + ' > summary') + ')?.checkVisibility()'));
+    assert.equal(await page.evaluate('document.querySelector(' + json(proposalRow) + ').open'), false);
     assert.ok(await page.evaluate('Boolean(document.querySelector(' + json(css + ' .task-file-changes') + '))'));
-    await click(css + ' .message-execution-summary');
-    await click(css + ' .agent-operation-group > summary');
     assert.ok(await page.evaluate('document.querySelector(' + json(css) + ').innerText.includes("重复错误诊断")'));
     const modelThreeProposalCaption = await page.evaluate('(() => { const row = [...document.querySelectorAll(' + json(css + ' .agent-operation[data-operation-name="model_debate_proposal"]') + ')].find(item => item.textContent.includes("模型三 · 独立提案")); return row?.querySelector(".agent-operation-title")?.textContent.trim() || ""; })()');
     assert.equal(modelThreeProposalCaption, '正在模型三 · 独立提案已返回结构化结果');
@@ -295,17 +297,23 @@ async function main() {
   await check('role-usage-history-narrow-layout-and-final-settings-visual', async () => {
     const usage = await page.evaluate('window.scodex.getModelUsage()');
     const roles = [...new Set(usage.records.map(r => r.role))]; for (const role of ['main', 'explorer', 'advisor']) assert.ok(roles.includes(role));
-    await settings();
-    assert.equal(await page.evaluate('document.querySelector(".model-team-roles input[type=checkbox]")?.disabled'), true);
-    const roleLabels = await page.evaluate('[...document.querySelectorAll(".model-team-roles dt")].map(item => item.textContent.trim())');
-    assert.deepEqual(roleLabels, ['所选模式', '三个模型', '其余两个模型']);
+    await routingSettings();
+    assert.equal(await page.evaluate('document.querySelectorAll("[aria-label$=独立评判]").length'), 6);
+    assert.equal(await page.evaluate('document.querySelector("[aria-label=\"单模式直达模型\"]").disabled'), true);
     const serviceLabels = await page.evaluate('[...document.querySelectorAll(".model-subagent-heading h2")].map(item => item.textContent.trim())');
     assert.deepEqual(serviceLabels, ['模型二服务', '模型三服务']);
     assert.ok(usage.records.filter(r => r.role === 'advisor').every(r => ['debate-proposal', 'debate-review', 'execution-supervision', 'plan', 'repeated-error', 'completion'].includes(r.stage)));
     await reload(); const restored = (await chat()).messages.find(m => m.id === workAnswer.id); assert.equal(restored.operations.filter(op => op.name === 'advisor_consult').length, 2);
     assert.equal((await chat()).messages.filter(message => message.steering?.status === 'accepted').length, 2);
     assert.equal((await chat()).messages.filter(message => ['主窗口运行中补充正文', '独立窗口运行中补充正文'].includes(message.content)).length, 2);
-    await settings();
+    await routingSettings();
+    await click('[aria-label="启动单模式直达"]');
+    await insert('[aria-label="单模式直达模型"]', 'subagent');
+    await click('[aria-label="启动模式三路由"]');
+    await click('.model-save-button');
+    await wait(() => page.evaluate('window.scodex.getModelConnection().singleModeDirectEnabled && window.scodex.getModelConnection().singleModeDirectMode === "subagent"'), 'Save direct mode');
+    const configured = await page.evaluate('window.scodex.getModelConnection()');
+    assert.equal(configured.subagentRouteEnabled, true); assert.equal(configured.advisorRouteEnabled, false);
     await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 844, deviceScaleFactor: 1, mobile: false });
     await page.evaluate('document.querySelector(".model-team-roles").scrollIntoView({block:"start"})');
     const narrow = await page.evaluate('({width:innerWidth,scroll:document.documentElement.scrollWidth,controls:[...document.querySelectorAll(".model-team-roles input,.model-team-roles select,[aria-label=模型三服务配置] input,[aria-label=模型三服务配置] select")].map(e=>{const r=e.getBoundingClientRect();return {left:r.left,right:r.right}})})');
@@ -313,7 +321,23 @@ async function main() {
     await page.command('Emulation.setDeviceMetricsOverride', { width: 1440, height: 1000, deviceScaleFactor: 1, mobile: false });
     await page.evaluate('document.querySelector(".model-team-roles").scrollIntoView({block:"start"})');
     const shot = await page.command('Page.captureScreenshot', { format: 'png' }); await fs.writeFile(path.join(output, 'model-team-settings.png'), Buffer.from(shot.data, 'base64'));
-    return { roles, persistedAdvisorOperations: 2, narrow, screenshot: 'model-team-settings.png' };
+    await reload();
+    await wait(() => page.evaluate('Boolean(document.querySelector("[aria-label=\"输入工作内容\"]"))'), 'Composer after routing save');
+    const beforeDirect = report.requests.length, directCount = await send('TEAM-DIRECT'), directAnswer = await finished(directCount);
+    assert.match(directAnswer.content, /仅由模式二直达/);
+    const directRequests = report.requests.slice(beforeDirect).filter(item => item.task === 'TEAM-DIRECT');
+    assert.deepEqual(directRequests.map(item => item.role), ['child']);
+    assert.ok(directRequests.every(item => !item.stage));
+    const directState = await chat();
+    assert.equal(directState.messages.find(item => item.role === 'user' && item.content === 'TEAM-DIRECT').modelMode, 'subagent');
+    await routingSettings(); await click('[aria-label="启动单模式直达"]'); await click('.model-save-button');
+    await wait(() => page.evaluate('!window.scodex.getModelConnection().singleModeDirectEnabled'), 'Disable direct mode');
+    await reload();
+    const restoredRoutes = await page.evaluate('window.scodex.getModelConnection()');
+    assert.equal(restoredRoutes.subagentRouteEnabled, true); assert.equal(restoredRoutes.advisorRouteEnabled, false);
+    assert.equal(await page.evaluate('document.querySelector("[aria-label=\"选择执行模型\"] option[value=advisor]").disabled'), true);
+    assert.equal(await page.evaluate('document.querySelector("[aria-label=\"选择执行模型\"] option[value=main]").disabled'), false);
+    return { roles, persistedAdvisorOperations: 2, directMode: 'subagent', directRequests: directRequests.length, preservedRouteFlags: true, narrow, screenshot: 'model-team-settings.png' };
   });
   assert.ok(!report.serverError, report.serverError); report.status = 'passed';
 }

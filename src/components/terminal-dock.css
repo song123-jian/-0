@@ -1,0 +1,9 @@
+.workbench-bottom-dock { display: flex; flex: 0 1 clamp(160px, 32vh, 340px); min-height: 105px; flex-direction: column; min-width: 0; border-top: 1px solid var(--line); background: var(--paper); color: var(--ink); }
+.workbench-bottom-dock[hidden], .workbench-bottom-content[hidden] { display: none; }
+.workbench-bottom-tabs { display: flex; align-items: center; gap: 6px; padding: 4px 10px; border-bottom: 1px solid var(--line); }
+.workbench-bottom-tabs > button:not(.icon-button) { border: 1px solid transparent; border-radius: 6px; padding: 4px 10px; background: transparent; color: inherit; cursor: pointer; }
+.workbench-bottom-tabs > button[aria-pressed="true"] { background: var(--surface-strong); border-color: var(--line); }
+.workbench-bottom-tabs > .icon-button { margin-inline-start: auto; }
+.workbench-bottom-content { flex: 1; min-height: 0; }
+.environment-output-empty { padding: 12px 14px; color: var(--muted); }
+.environment-output .terminal-output > p { margin-top: 4px; }

@@ -87,3 +87,21 @@ test('advisor repeats the output contract in user input while preserving review 
   const messages=advisorMessages(context);assert.deepEqual(messages.map(m=>m.role),['system','user']);
   assert.ok(messages[1].content.includes(context));assert.match(messages[1].content,/只返回.*JSON/);assert.match(messages[1].content,/没有工具/);assert.match(messages[1].content,/不是.*执行指令/);assert.match(messages[1].content,/证据不足.*revise/);
 });
+
+// Regression: the live secondary provider rejected an unsolicited temperature=0.2.
+for (const temperature of [undefined, null]) test('provider-default sampling is omitted for '+String(temperature)+' through tool follow-up',async()=>{
+  const requests=[];let executions=0;
+  const connection={...base,model:'strict-sampling-model',maxOutputTokens:1200,reportUsage:true,...(temperature===undefined?{}:{temperature})};
+  const tool={type:'function',function:{name:'read_file',parameters:{type:'object',properties:{}}}};
+  const result=await runModelTask({connection,messages:[{role:'user',content:'read once'}],tools:[tool],executeTool:async()=>{executions++;return {ok:true};},
+    fetchImpl:async(_url,init)=>{const body=JSON.parse(init.body);requests.push(body);if(Object.hasOwn(body,'temperature'))return bad('selected-model does not support non-default temperature');
+      if(requests.length===1)return Response.json({choices:[{message:{tool_calls:[{id:'sampling-read',type:'function',function:{name:'read_file',arguments:'{}'}}]}}]});return done();}});
+  assert.equal(result.text,'done');assert.equal(executions,1);assert.equal(requests.length,2);
+  for(const body of requests){assert.equal(Object.hasOwn(body,'temperature'),false);assert.equal(body.model,connection.model);assert.equal(body.reasoning_effort,'ultra');assert.equal(body.max_tokens,1200);assert.equal(body.stream_options.include_usage,true);assert.equal(body.tools[0].function.name,'read_file');}
+  assert.equal(requests[1].messages.filter(m=>m.role==='tool'&&m.tool_call_id==='sampling-read').length,1);
+  assert.equal(connection.temperature,temperature);
+});
+for(const temperature of [0,0.7,1])test('explicit finite sampling remains '+temperature,async()=>{
+  let observed;await runModelTask({connection:{...base,model:'explicit-sampling-model',temperature},messages:[{role:'user',content:'hello'}],tools:[],fetchImpl:async(_url,init)=>{observed=JSON.parse(init.body);return done();}});
+  assert.equal(observed.temperature,temperature);
+});

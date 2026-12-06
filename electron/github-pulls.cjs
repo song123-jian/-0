@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { CLOUD_FILE } = require('./learning-memory.cjs');
 
 const API = 'https://api.github.com';
 const PAGE_SIZE = 20;
@@ -160,47 +161,53 @@ function createGitHubPulls({ file, encryption, withRepository, authorize = async
       throw Error('GitHub 已接受操作，但尚未核对最终记录。请刷新 PR 确认状态，勿直接重复提交。');
     }
   }
+  async function withLearningMemory(operation) {
+    const repo = githubRepository('https://github.com/' + learningRepository + '.git');
+    if (repo.fullName !== learningRepository) throw Error('学习记忆仓库配置无效。');
+    if (!await credentials()) throw Error('GitHub 尚未连接。');
+    const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 25_000);
+    const route = prefix(repo);
+    const name = CLOUD_FILE;
+    const fileRoute = route + '/contents/' + name.split('/').map(encodeURIComponent).join('/');
+    const decodeFile = value => {
+      if (!value || value.path !== name || value.encoding !== 'base64' || typeof value.content !== 'string' || typeof value.sha !== 'string' || !/^[a-f0-9]{40}$/i.test(value.sha)) throw Error('远端学习记忆文件格式无效。');
+      const encoded = value.content.replace(/\s/g, '');
+      const bytes = Buffer.from(encoded, 'base64');
+      if (bytes.length > 512 * 1024 || bytes.toString('base64') !== encoded) throw Error('远端学习记忆文件超过限制或编码无效。');
+      try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { throw Error('远端学习记忆文件不是有效 UTF-8。'); }
+    };
+    try {
+      const repository = (await request(route, { signal: controller.signal, timeoutMs: 10_000 })).value;
+      const branch = repository?.default_branch;
+      if (!/^[a-zA-Z0-9_.-]{1,250}$/.test(branch || '')) throw Error('GitHub 仓库默认分支无效。');
+      const read = async () => {
+        const result = await request(fileRoute + '?ref=' + encodeURIComponent(branch), { signal: controller.signal, timeoutMs: 10_000, acceptedStatuses: [404] });
+        return result.status === 404 ? { content: null } : { content: decodeFile(result.value), sha: result.value.sha };
+      };
+      return await operation({ read, branch, fileRoute, signal: controller.signal });
+    } finally { clearTimeout(timer); }
+  }
   return {
     status: authState,
     isBusy: () => busy,
+    readLearningMemory() { return exclusive(() => withLearningMemory(async ({ read }) => (await read()).content)); },
     syncLearningMemory(input) { return exclusive(async () => {
-      if (githubRepository('https://github.com/' + learningRepository + '.git').fullName !== learningRepository) throw Error('学习记忆仓库配置无效。');
       if (typeof input?.content !== 'string' || Buffer.byteLength(input.content, 'utf8') > 512 * 1024 || typeof input?.merge !== 'function') throw Error('学习记忆同步数据无效或超过 512 KB。');
-      if (!await credentials()) throw Error('GitHub 尚未连接。');
-      const controller = new AbortController(), timer = setTimeout(() => controller.abort(), 25_000);
-      const repo = githubRepository('https://github.com/' + learningRepository + '.git');
-      const route = prefix(repo);
-      const name = 'memory/scodex-learning.json';
-      const encodedPath = name.split('/').map(encodeURIComponent).join('/');
-      const decodeFile = value => {
-        if (value === null) return null;
-        if (!value || value.path !== name || value.encoding !== 'base64' || typeof value.content !== 'string' || typeof value.sha !== 'string' || !/^[a-f0-9]{40}$/i.test(value.sha)) throw Error('远端学习记忆文件格式无效。');
-        const encoded = value.content.replace(/\s/g, '');
-        const bytes = Buffer.from(encoded, 'base64');
-        if (bytes.length > 512 * 1024 || bytes.toString('base64') !== encoded) throw Error('远端学习记忆文件超过限制或编码无效。');
-        try { return new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { throw Error('远端学习记忆文件不是有效 UTF-8。'); }
-      };
-      try {
-        const repository = (await request(route, { signal: controller.signal, timeoutMs: 10_000 })).value;
-        if (!/^[a-zA-Z0-9_.-]{1,250}$/.test(repository?.default_branch || '')) throw Error('GitHub 仓库默认分支无效。');
-        const read = async () => request(route + '/contents/' + encodedPath + '?ref=' + encodeURIComponent(repository.default_branch), { signal: controller.signal, timeoutMs: 10_000, acceptedStatuses: [404] });
+      return withLearningMemory(async ({ read, branch, fileRoute, signal }) => {
         const current = await read();
-        const remoteText = current.status === 404 ? null : decodeFile(current.value);
-        const nextText = await input.merge(remoteText, input.content);
+        const nextText = await input.merge(current.content, input.content);
         if (typeof nextText !== 'string' || Buffer.byteLength(nextText, 'utf8') > 512 * 1024) throw Error('合并后的学习记忆文件无效或超过 512 KB。');
-        if (remoteText === nextText) return { content: nextText, changed: false };
+        if (current.content === nextText) return { content: nextText, changed: false };
         const body = {
           message: 'Update encrypted Scodex learning memory',
           content: Buffer.from(nextText, 'utf8').toString('base64'),
-          branch: repository.default_branch,
-          ...(current.value?.sha ? { sha: current.value.sha } : {}),
+          branch,
+          ...(current.sha ? { sha: current.sha } : {}),
         };
-        await request(route + '/contents/' + encodedPath, { method: 'PUT', body, write: true, signal: controller.signal, timeoutMs: 10_000 });
-        const verified = await read();
-        const verifiedText = verified.status === 404 ? null : decodeFile(verified.value);
-        if (verifiedText !== nextText) throw Error('GitHub 已接受学习记忆更新，但回读内容不一致。');
+        await request(fileRoute, { method: 'PUT', body, write: true, signal, timeoutMs: 10_000 });
+        if ((await read()).content !== nextText) throw Error('GitHub 已接受学习记忆更新，但回读内容不一致。');
         return { content: nextText, changed: true };
-      } finally { clearTimeout(timer); }
+      });
     }); },
     connect(token) { return exclusive(async () => {
       await ensure(); if (readError) throw Error(readError);

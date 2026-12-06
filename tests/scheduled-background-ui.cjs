@@ -9,10 +9,14 @@ const { spawn, execFile } = require('node:child_process');
 const { promisify } = require('node:util');
 const { taskNameForProfile, backgroundAction, windowsTaskOperation } = require('../electron/scheduled-background.cjs');
 const { createSessionBackground } = require('../electron/session-background.cjs');
+const { hasAppServer } = require('./app-server-ui-process.cjs');
+const { png } = require('./image-fixtures.cjs');
 
 const execFileAsync = promisify(execFile);
 const root = path.resolve(__dirname, '..');
-const version = '1.3.21';
+const version = process.env.SCODEX_BACKGROUND_VERSION || '1.3.21';
+const preview = true; // Advanced App Server fixture, exercised without the retired engine switch.
+const checkAttachments = process.env.SCODEX_BACKGROUND_ATTACHMENTS === '1';
 const scope = process.env.SCODEX_BACKGROUND_SCOPE || 'full';
 assert.ok(['full', 'registration-denied', 'session'].includes(scope), 'Unknown scheduled background verification scope');
 const output = path.resolve(process.env.SCODEX_BACKGROUND_OUTPUT || path.join(root, 'release/background-scheduler-20261031/candidate-ui'));
@@ -20,6 +24,7 @@ const executable = path.resolve(process.env.SCODEX_BACKGROUND_EXE || path.join(r
 const fixture = path.join(os.tmpdir(), 'scodex-background-ui-' + crypto.randomUUID());
 const profile = path.join(fixture, 'profile');
 const workspace = path.join(fixture, 'project');
+const blockedWorkspace = path.join(fixture, 'blocked-project');
 const fakeHome = path.join(fixture, 'scodex');
 const taskName = taskNameForProfile(profile);
 const sessionOperation = createSessionBackground({ profile });
@@ -30,7 +35,7 @@ const requests = [];
 const held = new Map();
 const launches = [];
 const report = {
-  status: 'running', scope, version, executable, fixtureDirectory: fixture, taskName, checks: [], requests,
+  status: 'running', scope, version, executable, preview, fixtureDirectory: fixture, taskName, checks: [], requests,
   environment: { platform: os.platform(), release: os.release(), node: process.version },
   limitations: ['Actual portable EXE, React, IPC, Windows Task Scheduler and persisted files. Model replies use a loopback HTTP fixture. CDP drives the renderer; screenshots exclude native Windows layers. Windows tasks run only for the logged-in current user.'],
 };
@@ -38,6 +43,9 @@ let child;
 let cdp;
 let server;
 let port;
+let received = 0;
+const scheduledText = 'SCHEDULED_ATTACHMENT_BODY 中文 🙂';
+const scheduledImage = png(2, 2, () => [42, 80, 128, 255]);
 
 async function wait(fn, label, timeout = 30000) {
   const end = Date.now() + timeout;
@@ -115,8 +123,12 @@ $profilePath = [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String('${en
 $mainPid = ${mainPid}
 $helperPid = 0
 $helperState = $null
-if (${includeHelper ? '$true' : '$false'} -and (Test-Path -LiteralPath (Join-Path $profilePath 'scheduled-session-status.json'))) {
-  $helperState = Get-Content -LiteralPath (Join-Path $profilePath 'scheduled-session-status.json') -Raw | ConvertFrom-Json
+$statusPath = Join-Path $profilePath 'scheduled-session-status.json'
+if (${includeHelper ? '$true' : '$false'} -and (Test-Path -LiteralPath $statusPath)) {
+  # The session helper atomically replaces this file while publishing its heartbeat.
+  $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+  $reader = New-Object IO.StreamReader([IO.File]::Open($statusPath, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share))
+  try { $helperState = $reader.ReadToEnd() | ConvertFrom-Json } finally { $reader.Dispose() }
   if (!$helperState.stopped) { $helperPid = $helperState.pid }
 }
 Add-Type -TypeDefinition @'
@@ -212,14 +224,14 @@ async function setField(label, value) {
   await cdp.evaluate(`(()=>{const field=[...document.querySelectorAll('.task-editor label.task-field')].find(e=>e.querySelector('span')?.textContent===${json(label)});const e=field?.querySelector('input,textarea,select');if(!e)throw Error('Missing field '+${json(label)});const p=e.tagName==='SELECT'?HTMLSelectElement.prototype:e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(p,'value').set.call(e,${json(value)});e.dispatchEvent(new Event(e.tagName==='SELECT'?'change':'input',{bubbles:true}));return true})()`);
 }
 
-async function createTask(name, marker, offsetMinutes = 0) {
+async function createTask(name, marker, offsetMinutes = 0, projectId = 'background-project') {
   // Product UI exposes minute precision; keep sufficient time for registration and portable startup.
   const due = new Date(Math.ceil((Date.now() + (scope === 'session' ? 35000 : 70000)) / 60000) * 60000 + offsetMinutes * 60000);
   await click('.scheduled-new-button');
   await wait(() => cdp.evaluate('Boolean(document.querySelector(".task-editor"))'), 'Task editor');
   await setField('任务说明', marker + ' 整理隔离项目状态。');
   await setField('任务名称', name);
-  await setField('所属项目', 'background-project');
+  await setField('所属项目', projectId);
   await setField('重复', 'once');
   await setField('日期', due.toISOString().slice(0, 10));
   await setField('时间', due.toISOString().slice(11, 16));
@@ -227,6 +239,7 @@ async function createTask(name, marker, offsetMinutes = 0) {
   await click('.task-editor-actions .primary-button');
   await wait(() => cdp.evaluate('!document.querySelector(".task-editor")'), 'Task creation');
   const task = await wait(async () => (await state()).tasks.find(item => item.name === name), 'Created task');
+  assert.equal(task.projectId, projectId);
   assert.equal(task.nextRunAt, due.toISOString());
   await wait(() => cdp.evaluate(`(()=>{const e=[...document.querySelectorAll('.scheduled-task-item')].find(item=>item.querySelector('strong')?.textContent===${json(name)});if(!e)return false;e.click();return true})()`), 'Select created task');
   await wait(() => cdp.evaluate(`document.querySelector('.scheduled-detail-heading h2')?.textContent===${json(name)}`), 'Selected created task');
@@ -242,6 +255,22 @@ async function quit({ onMainExit } = {}) {
   for (const socket of sockets) socket.close();
   sockets.clear(); cdp = null;
   await wait(async () => !(await processes()).items.length, 'Isolated profile has fully exited', 15000);
+}
+
+async function bindAttachments(task) {
+  const attachments = [];
+  for (const [name, mimeType, bytes] of [['资料.txt', 'application/octet-stream', Buffer.from(scheduledText)], ['图像.png', 'image/png', scheduledImage]]) {
+    const file = path.join(workspace, task.id + '-' + name);
+    await fs.writeFile(file, bytes, { flag: 'wx' });
+    attachments.push({ name, path: await fs.realpath(file), mimeType, size: bytes.length, sha256: crypto.createHash('sha256').update(bytes).digest('hex') });
+  }
+  // Reuse the real save handler with synthetic references; the native picker is unchanged.
+  const updated = await cdp.evaluate(`window.scodex.updateScheduledTask(${json(task.id)},${json({ ...task, attachments })})`);
+  const stored = updated.tasks.find(item => item.id === task.id);
+  assert.deepEqual(stored.attachments, attachments);
+  assert.equal(stored.nextRunAt, task.nextRunAt);
+  assert.deepEqual((await library()).tasks.find(item => item.id === task.id).attachments, attachments);
+  return stored;
 }
 
 async function check(name, fn) {
@@ -292,8 +321,14 @@ async function backgroundRun(task, marker, expected = 'succeeded') {
   if (expected === 'succeeded') {
     await wait(() => held.get(marker), 'OS trigger reaches model ' + marker, 180000);
     const running = await processes(true);
-    assert.ok(running.items.some(item => item.commandLine.includes('--scodex-background')), 'Windows must launch the background EXE');
+    const background = running.items.find(item => item.commandLine.includes('--scodex-background'));
+    assert.ok(background, 'Windows must launch the background EXE');
     assert.ok(running.items.every(item => !item.visible), 'Background execution must have no visible window');
+    if (preview) {
+      assert.doesNotMatch(background.commandLine, /--scodex-app-server-preview/);
+      assert.equal(await hasAppServer(background.pid), true, 'The windowless scheduled run must actually use the App Server');
+      report.windowlessAppServer = true;
+    }
     report.lastBackgroundProcesses = running;
     reply(held.get(marker), marker); held.delete(marker);
   }
@@ -307,18 +342,34 @@ async function backgroundRun(task, marker, expected = 'succeeded') {
 async function setup() {
   await fs.mkdir(output, { recursive: true });
   for (const directory of [profile, workspace, fakeHome]) await fs.mkdir(directory, { recursive: true });
+  if (preview) {
+    await fs.mkdir(path.join(blockedWorkspace, '.scodex'), { recursive: true });
+    await fs.writeFile(path.join(blockedWorkspace, '.scodex', 'codex-settings.json'), json({ sandboxMode: 'workspace-write', approvalPolicy: 'on-request', networkAccess: false, allowLocalBinding: false }), { flag: 'wx' });
+  }
   const now = new Date().toISOString();
   await fs.writeFile(path.join(profile, 'settings.json'), json({
     workspaceRoot: workspace, activeProjectId: 'background-project',
-    projects: [{ id: 'background-project', name: '后台调度隔离项目', path: workspace, createdAt: now, updatedAt: now }],
+    projects: [{ id: 'background-project', name: '后台调度隔离项目', path: workspace, createdAt: now, updatedAt: now },
+      ...(preview ? [{ id: 'blocked-project', name: '禁止网络的项目', path: blockedWorkspace, createdAt: now, updatedAt: now }] : [])],
     preferences: { trayEnabled: false, browserPanelOpen: false, closeConfirmation: 'never', fontFamily: 'Microsoft YaHei', fontSize: 16 },
   }));
   await fs.writeFile(path.join(fakeHome, 'codex-settings.json'), json({ sandboxMode: 'danger-full-access', approvalPolicy: 'on-request', workspaceDependencies: false, availableReasoningEfforts: ['low'], defaultReasoningEffort: 'low' }));
   server = http.createServer(async (request, response) => {
     try {
-      let body = ''; for await (const chunk of request) body += chunk;
-      const payload = JSON.parse(body), text = json(payload.messages), marker = ['OS-CLOSED', 'OS-EXISTING', 'OS-DENIED'].find(value => text.includes(value)) || 'UNKNOWN';
-      requests.push({ marker, at: new Date().toISOString(), path: request.url });
+      received++;
+      const chunks = []; for await (const chunk of request) chunks.push(chunk);
+      const payload = JSON.parse(Buffer.concat(chunks)), text = json(payload.messages), marker = ['OS-CLOSED', 'OS-EXISTING', 'OS-DENIED', 'MANUAL-TASK', 'ATTACHMENT-CHANGED'].find(value => text.includes(value)) || 'UNKNOWN';
+      if (preview) {
+        assert.equal(request.url, '/v1/chat/completions'); assert.equal(request.headers.authorization, 'Bearer isolated-only');
+        assert.equal(payload.model, 'fixture-background'); assert.equal(payload.tools, undefined);
+      }
+      const appServer = preview && ['OS-EXISTING', 'MANUAL-TASK'].includes(marker) ? await hasAppServer(child.pid) : undefined;
+      const sealed = checkAttachments && marker === 'OS-CLOSED' ? {
+        parsedBody: text.includes(scheduledText),
+        exactImage: payload.messages.some(message => Array.isArray(message.content) && message.content.some(part =>
+          part.type === 'image_url' && part.image_url.url === `data:image/png;base64,${scheduledImage.toString('base64')}`)),
+      } : undefined;
+      requests.push({ marker, at: new Date().toISOString(), path: request.url, ...(preview ? { model: payload.model, tools: 0, appServer } : {}), sealed });
       if (marker === 'OS-CLOSED') held.set(marker, response);
       else reply(response, marker);
     } catch (error) { response.writeHead(500); response.end(error.message); }
@@ -326,6 +377,7 @@ async function setup() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   report.endpoint = 'http://127.0.0.1:' + server.address().port + '/v1';
   report.executableSha256 = crypto.createHash('sha256').update(await fs.readFile(executable)).digest('hex');
+  if (preview) report.asarSha256 = crypto.createHash('sha256').update(await fs.readFile(path.join(path.dirname(executable), 'resources', 'app.asar'))).digest('hex');
 }
 
 async function verifyRegistrationDenied() {
@@ -399,6 +451,7 @@ async function verifyRegistrationDenied() {
 
 (async () => {
   try {
+    assert.ok(!checkAttachments || preview && scope !== 'registration-denied', 'Attachment fixtures require a running App Server schedule.');
     await setup();
     await launch();
     await cdp.evaluate(`window.scodex.saveModelConnection(${json({ name: '后台调度隔离模型', baseUrl: report.endpoint, model: 'fixture-background', models: ['fixture-background'], apiKey: 'isolated-only' })})`);
@@ -412,10 +465,11 @@ async function verifyRegistrationDenied() {
       assert.equal(initial.background.available, true); assert.equal(initial.background.enabled, false);
       assert.equal((await readTask()).registered, false);
       closedTask = await createTask('退出后真实执行', 'OS-CLOSED');
+      if (checkAttachments) closedTask = await bindAttachments(closedTask);
       assert.equal((await readTask()).registered, false);
       await click('[aria-label="退出后继续执行"]');
       const enabled = await wait(async () => { const value = await state(); return value.background.enabled && value.background.registered && value; }, 'Windows task registered');
-      const action = backgroundAction(executable, profile, fakeHome), actual = await readTask();
+      const action = backgroundAction(executable, profile, fakeHome, false), actual = await readTask();
       assert.equal(actual.executable, action.executable); assert.equal(actual.arguments, action.arguments);
       assert.equal(Date.parse(actual.nextRunAt), Date.parse(closedTask.nextRunAt));
       assert.equal(enabled.background.error, '');
@@ -432,6 +486,7 @@ async function verifyRegistrationDenied() {
       const evidence = await backgroundRun(closedTask, 'OS-CLOSED');
       assert.match(evidence.run.output, /OS-CLOSED/);
       assert.equal(requests.filter(item => item.marker === 'OS-CLOSED').length, 1);
+      if (checkAttachments) assert.deepEqual(requests.find(item => item.marker === 'OS-CLOSED').sealed, { parsedBody: true, exactImage: true });
       return { ...evidence, processes: report.lastBackgroundProcesses, requests: 1 };
     });
     await launch(); await tasksPage();
@@ -462,14 +517,16 @@ async function verifyRegistrationDenied() {
       const browserAfter = (await browser.command('SystemInfo.getProcessInfo')).processInfo.find(item => item.type === 'browser').id;
       assert.equal(browserAfter, browserBefore); assert.equal(child.pid, beforePid); assert.equal(child.exitCode, null);
       assert.equal(requests.filter(item => item.marker === 'OS-EXISTING').length, 1);
+      if (preview) assert.equal(requests.find(item => item.marker === 'OS-EXISTING')?.appServer, true);
       const pages = await fetch('http://127.0.0.1:' + port + '/json/list').then(response => response.json());
       assert.equal(pages.filter(item => item.type === 'page' && item.url.startsWith('file:')).length, 1);
       await refresh();
       return { task, run, browserBefore, browserAfter, primaryPortablePid: beforePid, requests: 1, windows: 1, osBefore, helperEvidence };
     });
     await check('background-approval-required-is-traceable-failure', async () => {
-      await cdp.evaluate('window.scodex.saveAgentSettings({sandboxMode:"danger-full-access",approvalPolicy:"on-request",networkAccess:false,allowLocalBinding:false,workspaceDependencies:false})');
-      const task = await createTask('后台权限拒绝', 'OS-DENIED');
+      if (!preview) await cdp.evaluate('window.scodex.saveAgentSettings({sandboxMode:"danger-full-access",approvalPolicy:"on-request",networkAccess:false,allowLocalBinding:false,workspaceDependencies:false})');
+      else assert.equal(await cdp.evaluate('window.scodex.getAppState().then(s=>s.activeProjectId)'), 'background-project');
+      const task = await createTask('后台权限拒绝', 'OS-DENIED', 0, preview ? 'blocked-project' : 'background-project');
       const evidence = await backgroundRun(task, 'OS-DENIED', 'failed');
       assert.match(evidence.run.output, /后台|审批|权限|网络/);
       assert.equal(requests.filter(item => item.marker === 'OS-DENIED').length, 0);
@@ -479,6 +536,34 @@ async function verifyRegistrationDenied() {
       await click('.task-run-row.failed summary');
       assert.match(await cdp.evaluate('document.querySelector(".task-run-row.failed .task-run-output").textContent'), /后台|审批|权限|网络/);
       return { ...evidence, modelRequests: 0, failureVisibleInUI: true };
+    });
+    if (preview) await check('manual-run-uses-app-server-and-persists-project-bound-result', async () => {
+      const task = await createTask('手动立即运行', 'MANUAL-TASK', 10);
+      await textClick('.scheduled-detail-actions button', '立即运行');
+      const run = await waitForRun(task, 'succeeded', 30000);
+      assert.match(run.output, /MANUAL-TASK/);
+      assert.equal(requests.filter(item => item.marker === 'MANUAL-TASK').length, 1);
+      assert.equal(requests.find(item => item.marker === 'MANUAL-TASK').appServer, true);
+      await textClick('.scheduled-detail-actions button', '暂停');
+      await wait(async () => !(await readTask()).registered, 'Manual task paused before due');
+      return { projectId: task.projectId, run, modelRequests: 1, appServer: true };
+    });
+    if (checkAttachments) await check('same-size-changed-attachment-fails-before-any-model-request', async () => {
+      const task = await bindAttachments(await createTask('已变更附件拦截', 'ATTACHMENT-CHANGED', 10));
+      const original = task.attachments[0];
+      const changed = Buffer.from(scheduledText.replace('BODY', 'EDIT'));
+      assert.equal(changed.length, original.size);
+      assert.notEqual(crypto.createHash('sha256').update(changed).digest('hex'), original.sha256);
+      await fs.writeFile(original.path, changed);
+      const before = received;
+      await textClick('.scheduled-detail-actions button', '立即运行');
+      const run = await waitForRun(task, 'failed', 30000);
+      assert.match(run.output, /自添加后已变化/);
+      assert.equal(received, before, 'The scheduler must not contact the model for a changed attachment');
+      await wait(() => cdp.evaluate('document.querySelector(".task-run-row.failed")?.textContent.includes("自添加后已变化")'), 'Attachment failure rendered');
+      await textClick('.scheduled-detail-actions button', '暂停');
+      await wait(async () => !(await readTask()).registered, 'Invalid attachment task paused before due');
+      return { run, checkedSha256WithUnchangedFileSize: true, modelRequests: 0 };
     });
     await check('pause-disable-delete-remove-only-profile-os-task', async () => {
       const task = await createTask('停用清理检查', 'CLEANUP', 10);
@@ -498,7 +583,8 @@ async function verifyRegistrationDenied() {
       await wait(async () => { try { await cdp.command('Page.handleJavaScriptDialog', { accept: true }); return true; } catch { return false; } }, 'Delete task confirmation');
       await deletion;
       await wait(async () => !(await state()).tasks.some(item => item.id === task.id), 'Task deleted');
-      assert.equal((await readTask()).registered, false);
+      await wait(async () => !(await readTask()).registered, 'Delete removed OS task');
+      assert.equal((await library()).tasks.some(item => item.id === task.id), false);
       return { taskId: task.id, pause: true, resume: true, backgroundDisable: true, backgroundEnable: true, delete: true, osTaskRemoved: true };
     });
     await check('supported-layouts-and-final-renderer', async () => {

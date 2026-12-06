@@ -3,15 +3,18 @@
 const assert = require('node:assert/strict'), fs = require('node:fs/promises'), path = require('node:path'), os = require('node:os'), crypto = require('node:crypto'), http = require('node:http');
 const { spawn } = require('node:child_process'), ExcelJS = require('exceljs');
 const { connect, wait, freePort } = require('./agent-workflow-ui.cjs');
-const root = path.resolve(__dirname, '..'), output = path.join(root, 'release/spreadsheet-runtime-20261025');
-const executable = path.join(output, 'Scodex-Workbench-1.3.2-x64.exe');
+const { hasAppServer } = require('./app-server-ui-process.cjs');
+const root = path.resolve(__dirname, '..');
+const version = process.env.SCODEX_SHEET_VERSION || '1.3.2';
+const output = path.resolve(process.env.SCODEX_SHEET_OUTPUT || path.join(root, 'release/spreadsheet-runtime-20261025'));
+const executable = path.resolve(process.env.SCODEX_SHEET_EXE || path.join(output, 'Scodex-Workbench-1.3.2-x64.exe'));
 const temporary = process.env.SCODEX_SHEET_FIXTURE || path.join(os.tmpdir(), 'scodex-sheet-ui-' + crypto.randomUUID());
 assert.ok(path.basename(temporary).startsWith('scodex-sheet-ui-'));
 const profile = path.join(temporary, 'profile'), project = path.join(temporary, 'project'), fakeRoot = path.join(temporary, 'scodex');
 const only = new Set((process.env.SCODEX_SHEET_ONLY || '').split(',').filter(Boolean)), json = JSON.stringify;
 const reportFile = path.join(output, 'spreadsheet-ui-verification.json');
-let report = { status: 'running', version: '1.3.2', executable, fixtureDirectory: temporary, checks: [], environment: { platform: os.platform(), release: os.release(), node: process.version }, limitations: ['CDP operates actual EXE renderer and file operations; only model replies are deterministic.', 'Formula persistence and recalculation flags are verified; no formula engine is provided.', 'Renderer capture is not a Windows desktop screenshot.'] };
-let appChild, cdp, socket, modelServer, endpoint, debugPort, workflowId;
+let report = { status: 'running', version, executable, fixtureDirectory: temporary, checks: [], environment: { platform: os.platform(), release: os.release(), node: process.version }, limitations: ['CDP operates actual EXE renderer and file operations; only model replies are deterministic.', 'This subset verifies formula expressions and workbook preservation; recalculated values are not independently asserted.', 'Renderer capture is not a Windows desktop screenshot.'] };
+let appChild, cdp, socket, modelServer, endpoint, debugPort, workflowId, submittedSheetText, offlineInstall = false;
 const fixtureErrors = [], requests = [], sockets = new Set();
 const save = () => fs.writeFile(reportFile, json(report, null, 2));
 const evaluate = (s) => cdp.evaluate(s);
@@ -25,24 +28,46 @@ async function textClick(selector, text) { return wait(() => evaluate('(()=>{con
 async function insert(label, value) {
   return evaluate('(()=>{const e=document.querySelector(' + json('[aria-label="' + label + '"]') + ');if(!e)throw Error("Input missing");const p=e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(p,"value").set.call(e,' + json(value) + ');e.dispatchEvent(new Event("input",{bubbles:true}));return true})()');
 }
-async function tool(id) { await click('工具命令搜索'); await wait(() => evaluate('Boolean(document.querySelector("#command-' + id + '"))'), id); await evaluate('document.querySelector("#command-' + id + '").click()'); }
-async function newChat(execution = true) {
-  await evaluate('document.querySelector(".activity-rail [aria-label=项目]").click()'); await click('新聊天');
-  await wait(() => evaluate('!document.querySelector(".message-list")'), 'New chat');
-  if (execution) await click('执行任务');
+async function tool(id) {
+  const search = await evaluate('document.querySelector(\'[aria-label="搜索工具与聊天"]\') ? "搜索工具与聊天" : "工具命令搜索"');
+  await click(search);
+  const selector = "#command-" + id;
+  await wait(() => evaluate("Boolean(document.querySelector(" + json(selector) + "))"), id);
+  await evaluate("document.querySelector(" + json(selector) + ").click()");
 }
-async function submit(id) { await insert('输入工作内容', 'SHEET_CASE:' + id); await click('发送消息'); }
+async function newChat(execution = true) {
+  const contextAccess = execution ? 'manual' : 'chat-only';
+  const activeAccess = await evaluate('window.scodex.getAppState().then(state => state.preferences.contextAccess)');
+  if (activeAccess !== contextAccess) {
+    await evaluate('window.scodex.savePreferences(' + json({ contextAccess }) + ')');
+    await evaluate('location.reload()');
+    await wait(() => evaluate('!!document.querySelector("[aria-label=新建对话]")'), 'Current permissions loaded');
+  }
+  await click('新建对话');
+  await wait(() => evaluate('!document.querySelector(".message-list")'), 'New chat');
+  await evaluate('document.querySelector(".draft-project-trigger").click()');
+  await textClick('#draft-project-picker .draft-project-results button', '表格实际验收');
+}
+const sheetPrompt = (id) => 'SHEET_CASE:' + id + '\n请执行本次表格工具验收，修改文件后回读核对；遇到拒绝则保留原文件。';
+async function submit(id) { submittedSheetText = sheetPrompt(id); await insert('输入工作内容', submittedSheetText); await click('发送消息'); }
 async function finish() {
   await wait(() => evaluate('!document.querySelector("[aria-label=停止生成]")'), 'Response finish', 45000);
   if (fixtureErrors.length) throw Error(fixtureErrors.join('\n'));
+  await stored();
   return evaluate('document.querySelector(".message-list")?.innerText||""');
 }
 async function approval(allowed = true) {
   await wait(() => evaluate('!!document.querySelector("[aria-label=表格修改审批]")'), 'Spreadsheet approval');
   return textClick('.agent-approval-actions button', allowed ? '允许本次表格修改' : '拒绝');
 }
-async function stored(predicate = () => true) {
-  return wait(async () => { const library = await evaluate('window.scodex.getAppState().then(s=>s.library)'); const m = library.conversations.find((c) => c.id === library.activeId)?.messages.at(-1); return m?.role === 'assistant' && !m.pending && Number.isFinite(m.elapsedMs) && predicate(m) && m; }, 'Stored final state');
+async function stored(predicate = () => true, { prompt = submittedSheetText, conversationId } = {}) {
+  return wait(async () => {
+    const library = await evaluate('window.scodex.getAppState().then(s=>s.library)');
+    const conversation = library.conversations.find((item) => (!conversationId || item.id === conversationId)
+      && item.messages.some((message) => message.role === 'user' && message.content === prompt));
+    const message = conversation?.messages.at(-1);
+    return message?.role === 'assistant' && !message.pending && Number.isFinite(message.elapsedMs) && predicate(message) && message;
+  }, 'Stored final state');
 }
 async function workbook(name) { const wb = new ExcelJS.Workbook(); await wb.xlsx.readFile(path.join(project, name)); return wb; }
 async function openProjectFile(name) {
@@ -56,7 +81,7 @@ async function saveTable() {
 }
 async function launch() {
   debugPort = await freePort();
-  appChild = spawn(executable, ['--remote-debugging-port=' + debugPort, '--user-data-dir=' + profile, '--disable-gpu'], { windowsHide: true, cwd: output, stdio: 'ignore', env: { ...process.env, SCODEX_HOME: fakeRoot, SCODEX_REFERENCE_HOME: path.join(temporary, 'reference'), SCODEX_REFERENCE_AGENTS_HOME: path.join(temporary, 'agents') } });
+  appChild = spawn(executable, ['--remote-debugging-port=' + debugPort, '--user-data-dir=' + profile, '--disable-gpu'], { windowsHide: true, cwd: output, stdio: 'ignore', env: { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== 'SCODEX_TASK_ENGINE')), SCODEX_HOME: fakeRoot, SCODEX_REFERENCE_HOME: path.join(temporary, 'reference'), SCODEX_REFERENCE_AGENTS_HOME: path.join(temporary, 'agents') } });
   const target = await wait(async () => (await fetch('http://127.0.0.1:' + debugPort + '/json/list').then((r) => r.json())).find((t) => t.type === 'page' && t.url.startsWith('file:')), 'EXE startup', 60000);
   socket = new WebSocket(target.webSocketDebuggerUrl); sockets.add(socket);
   await new Promise((resolve) => socket.addEventListener('open', resolve, { once: true })); cdp = connect(socket);
@@ -73,6 +98,9 @@ function send(res, delta) {
 }
 const changes = (value) => [{ type: 'set_cells', cells: [{ address: 'A1', value }] }];
 async function model(body, res) {
+  if (process.env.SCODEX_SHEET_EXE) {
+    assert.equal(await hasAppServer(appChild.pid), !offlineInstall, 'Model requests must use the packaged execution engine');
+  }
   const jsonProtocol = String(body.messages[0]?.content).includes('中转兼容执行通道');
   const user = body.messages.findLast((m) => m.role === 'user' && String(m.content).includes('SHEET_CASE:'));
   const id = String(user?.content).split('SHEET_CASE:')[1]?.split('\n')[0];
@@ -85,7 +113,7 @@ async function model(body, res) {
   if (['native', 'refresh'].includes(id)) {
     if (!step) return call('spreadsheet_read', { path: '办公.xlsx', range: 'A1:D3' });
     if (step === 1) {
-      assert.equal(results[0].ok, true); assert.ok(results[0].instructions.some((i) => i.content.includes('保留中文')));
+      assert.equal(results[0].ok, true); assert.ok((results[0].instructions || []).some((i) => i.content.includes('保留中文')) || body.messages.some((message) => message.role === 'system' && typeof message.content === 'string' && message.content.includes('受控项目规则：保留中文与未修改的工作表。')), 'Exact project rules must reach the model, either preloaded or returned by the tool');
       return call('spreadsheet_edit', { path: '办公.xlsx', expected_hash: results[0].hash, operations: id === 'refresh' ? [{ type: 'set_cells', cells: [{ address: 'A3', value: '后台刷新完成' }] }] : [
         { type: 'set_cells', cells: [{ address: 'B2', value: 15 }, { address: 'D2', formula: 'SUM(B2:C2)', style: { num_format: '0.00', bold: true } }, { address: 'A3', value: '实际表格修改' }] },
         { type: 'add_sheet', name: '汇总' }, { type: 'set_cells', sheet: '汇总', cells: [{ address: 'A1', value: '中文汇总' }] },
@@ -118,7 +146,7 @@ async function model(body, res) {
 }
 async function seed() {
   await fs.mkdir(project, { recursive: true }); await fs.mkdir(profile); await fs.mkdir(fakeRoot);
-  await fs.writeFile(path.join(profile, 'settings.json'), json({ workspaceRoot: project, preferences: { contextAccess: 'manual', browserPanelOpen: false, trayEnabled: false, fontFamily: 'Microsoft YaHei', fontSize: 16, themeMode: 'light' } }));
+  await fs.writeFile(path.join(profile, 'settings.json'), json({ workspaceRoot: project, projects: [{ id: 'sheet-project', name: '表格实际验收', path: project }], activeProjectId: 'sheet-project', preferences: { contextAccess: 'manual', browserPanelOpen: false, trayEnabled: false, fontFamily: 'Microsoft YaHei', fontSize: 16, themeMode: 'light' } }));
   await fs.writeFile(path.join(fakeRoot, 'codex-settings.json'), json({ sandboxMode: 'danger-full-access', approvalPolicy: 'on-request', workspaceDependencies: false, availableReasoningEfforts: ['low'], defaultReasoningEffort: 'low' }));
   await fs.writeFile(path.join(project, 'AGENTS.md'), '受控项目规则：保留中文与未修改的工作表。\n');
   const wb = new ExcelJS.Workbook(), sheet = wb.addWorksheet('Sheet1'); sheet.addRow(['项目', '数量', '单价', '合计']); sheet.addRow(['办公', 10, 7, { formula: 'B2*C2', result: 70 }]); sheet.getCell('A1').font = { name: 'Microsoft YaHei', size: 16, bold: true }; sheet.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDDEEFF' } }; wb.addWorksheet('保留').getCell('A1').value = '未修改内容'; await wb.xlsx.writeFile(path.join(project, '办公.xlsx'));
@@ -126,14 +154,17 @@ async function seed() {
   for (const n of ['拒绝.csv', '并发.csv', '权限.csv', '数据.csv']) await fs.writeFile(path.join(project, n), '名称,值\r\n原始,10');
 }
 async function selectWorkflow() {
-  await evaluate('document.querySelector(".activity-rail [aria-label=项目]").click()');
-  const title = await evaluate('window.scodex.getAppState().then(s=>s.library.conversations.find(c=>c.id===' + json(workflowId) + ')?.title)');
-  await tool('recent');
-  await wait(() => evaluate('[...document.querySelectorAll(".history-open strong")].some(e=>e.textContent===' + json(title) + ')'), 'Workflow in all recent chats');
-  await evaluate('[...document.querySelectorAll(".history-open")].find(e=>e.querySelector("strong").textContent===' + json(title) + ').click()'); await wait(() => evaluate('document.querySelector(".assistant-message-content")?.innerText.includes("实际工作簿")'), 'Workflow selected');
+  const selector = '[data-chat-id=' + json(workflowId) + ']';
+  await wait(() => evaluate('(() => { const chat = document.querySelector(' + json(selector) + '); if (!chat) return false; chat.click(); return true; })()'), 'Saved workflow in sidebar');
+  await wait(() => evaluate('document.querySelector(".assistant-message-content")?.innerText.includes("实际工作簿")'), 'Workflow selected');
 }
 async function main() {
   try {
+    await fs.mkdir(output, { recursive: true });
+    const archive = path.join(path.dirname(executable), 'resources', 'app.asar');
+    const packaged = await fs.stat(archive).catch(error => { if (error.code !== 'ENOENT') throw error; });
+    if (packaged?.isFile()) offlineInstall = JSON.parse(require('@electron/asar').extractFile(archive, 'package.json')).scodexOffline === true;
+    report.offlineInstall = offlineInstall;
     if (process.env.SCODEX_SHEET_FIXTURE) { const previous = JSON.parse(await fs.readFile(reportFile, 'utf8')); report.checks = previous.checks; workflowId = previous.workflowId; report.workflowId = workflowId; }
     else await seed();
     report.sha256 = crypto.createHash('sha256').update(await fs.readFile(executable)).digest('hex'); await save();
@@ -142,20 +173,26 @@ async function main() {
     await launch();
     await evaluate('window.scodex.saveModelConnection(' + json({ name: '表格实际验收', baseUrl: endpoint, model: 'controlled-sheet-model', models: ['controlled-sheet-model'], toolProtocol: 'native', apiKey: 'controlled-only' }) + ')');
     await evaluate('location.reload()'); await wait(() => evaluate('!!document.querySelector("[aria-label=输入工作内容]")'), 'Configured');
-    await check('identity', async () => { const s = await evaluate('window.scodex.getAppState().then(s=>({version:s.version,workspaceRoot:s.workspaceRoot}))'); assert.equal(s.version, '1.3.2'); assert.equal(path.resolve(s.workspaceRoot), path.resolve(project)); return s; });
+    await check('identity', async () => { const s = await evaluate('window.scodex.getAppState().then(s=>({version:s.version,workspaceRoot:s.workspaceRoot}))'); assert.equal(s.version, version); assert.equal(path.resolve(s.workspaceRoot), path.resolve(project)); return s; });
     await check('native-xlsx-read-edit-read', async () => {
-      await newChat(); await submit('native'); await wait(() => evaluate('!!document.querySelector(".agent-approval")'), 'Preview');
+      await newChat(); await submit('native'); await wait(() => { if (fixtureErrors.length) throw Error(fixtureErrors.join('\n')); return evaluate('!!document.querySelector(".agent-approval")'); }, 'Preview');
       const preview = await evaluate('document.querySelector(".agent-approval").innerText'); assert.match(preview, /办公.xlsx/); assert.match(preview, /SUM\(B2:C2\)/); assert.match(preview, /before/);
-      await approval(); await finish(); const m = await stored((m) => m.operations?.length === 3 && m.operations.every((o) => o.status === 'succeeded'));
+      await approval(); await finish(); const m = await stored((m) => m.operations?.filter((o) => o.name?.startsWith('spreadsheet_')).length === 3 && m.operations.every((o) => o.status === 'succeeded'));
       const wb = await workbook('办公.xlsx'); assert.equal(wb.worksheets[0].getCell('B2').value, 15); assert.equal(wb.worksheets[0].getCell('D2').formula, 'SUM(B2:C2)'); assert.equal(wb.worksheets[0].getCell('D2').numFmt, '0.00'); assert.equal(wb.worksheets[0].getCell('A1').fill.fgColor.argb, 'FFDDEEFF'); assert.equal(wb.getWorksheet('保留').getCell('A1').value, '未修改内容'); assert.equal(wb.getWorksheet('汇总').getCell('A1').value, '中文汇总');
-      workflowId = await evaluate('window.scodex.getAppState().then(s=>s.library.activeId)'); report.workflowId = workflowId; return { operations: m.operations.map((o) => o.name), stylesAndOtherSheetsPreserved: true, formulaCalculated: false };
+      workflowId = await evaluate('window.scodex.getAppState().then(s=>s.library.activeId)'); report.workflowId = workflowId; return { operations: m.operations.map((o) => o.name), stylesAndOtherSheetsPreserved: true, formulaExpressionVerified: true, recalculatedValuesIndependentlyVerified: false };
     });
-    await check('record-open-and-background-editor-refresh', async () => {
-      await selectWorkflow(); await evaluate('document.querySelector(".agent-operation>summary").click()'); await textClick('.agent-operation button', '在表格中查看');
+    await check('read-hidden-and-background-editor-refresh', async () => {
+      await selectWorkflow();
+      assert.equal(await evaluate('document.querySelectorAll(\'[data-operation-name="spreadsheet_read"]\').length'), 0);
+      assert.equal(await evaluate('document.querySelectorAll(\'[data-operation-name="spreadsheet_edit"]\').length'), 1);
+      assert.equal(await evaluate('document.querySelectorAll(".message-file-read").length'), 0);
+      await openProjectFile('办公.xlsx');
       await wait(() => evaluate('document.querySelector(".spreadsheet [aria-label=B2]")?.value==="15"'), 'Opened workbook');
       await newChat(); await submit('refresh'); await approval(); await finish(); await tool('tables');
       await wait(() => evaluate('document.querySelector(".spreadsheet [aria-label=A3]")?.value==="后台刷新完成"'), 'Auto refreshed clean workbook');
-      assert.equal(await evaluate('!!document.querySelector(".table-dimensions .dirty-dot")'), false); return { openFromRecord: true, autoRefresh: true };
+      assert.equal(await evaluate('!!document.querySelector(".table-dimensions .dirty-dot")'), false);
+      assert.equal((await workbook('办公.xlsx')).worksheets[0].getCell('A3').value, '后台刷新完成');
+      return { openedFromProject: true, readRows: 0, editRows: 1, refreshedCell: 'A3' };
     });
     await check('dirty-editor-protection-and-manual-save', async () => {
       await openProjectFile('办公.xlsx'); await insert('A1', '手工未保存');
@@ -172,6 +209,9 @@ async function main() {
       await evaluate('document.querySelector(".activity-rail [aria-label=项目]").click()'); await approval(); assert.match(await finish(), /未保存/); assert.notEqual((await workbook('办公.xlsx')).worksheets[0].getCell('A1').value, '不应覆盖'); await tool('tables'); assert.equal(await evaluate('document.querySelector("[aria-label=A1]").value'), '审批期间手工编辑'); await saveTable(); return { dirtyDuringApprovalPreserved: true };
     });
     await check('approval-policy-change', async () => { await newChat(); await submit('policy-change'); await wait(() => evaluate('!!document.querySelector(".agent-approval")'), 'Policy preview'); await evaluate("window.scodex.saveAgentSettings({approvalPolicy:'never'},'shared')"); await approval(); assert.match(await finish(), /逐次审批/); assert.match(await fs.readFile(path.join(project, '权限.csv'), 'utf8'), /原始/); await evaluate("window.scodex.saveAgentSettings({approvalPolicy:'on-request'},'shared')"); return { changedPolicyBlocked: true }; });
+    await check('planning-read-only', async () => {
+      await newChat(); await click('添加工具和上下文'); await evaluate('[...document.querySelectorAll(".composer-menu-item")].find(e=>e.textContent.startsWith("计划模式")).click()'); await submit('plan'); assert.match(await finish(), /App Server: unregistered or repeated tool call\./); const planRequests = requests.filter(r => r.id === 'plan'); assert.equal(planRequests.length, 1, 'An unregistered write request is terminal, not sent back for a retry'); assert.equal(planRequests[0].names.includes('spreadsheet_edit'), false); const finalState = await stored(); assert.match(finalState.error, /unregistered or repeated tool call/); assert.equal(finalState.operations?.some(operation => operation.name === 'spreadsheet_edit'), false); await assert.rejects(fs.access(path.join(project, '越权.csv'))); return { mutationNotAdvertisedOrExecuted: true, terminalWithoutRetry: true, scope: 'Current planning mode; legacy never-alone prohibition is not a current permission rule.' };
+    });
     await check('planning-and-never', async () => {
       await newChat(); await click('添加工具和上下文'); await evaluate('[...document.querySelectorAll(".composer-menu-item")].find(e=>e.textContent.startsWith("计划模式")).click()'); await submit('plan'); assert.match(await finish(), /没有开放此工具/);
       await evaluate("window.scodex.saveAgentSettings({approvalPolicy:'never'},'shared')"); await newChat(); await submit('never'); assert.match(await finish(), /没有开放此工具/); await assert.rejects(fs.access(path.join(project, '越权.csv'))); await evaluate("window.scodex.saveAgentSettings({approvalPolicy:'on-request'},'shared')"); return { mutationNotAdvertisedOrExecuted: true };
@@ -180,7 +220,7 @@ async function main() {
     await check('create-workbook', async () => { await newChat(); await submit('create'); await approval(); await finish(); assert.equal((await workbook('新建.xlsx')).worksheets[0].getCell('A1').value, '新工作簿'); return { createdAndRead: true }; });
     await check('json-csv-read-edit-read', async () => {
       await evaluate('window.scodex.saveModelConnection(' + json({ name: '表格兼容验收', baseUrl: endpoint, model: 'controlled-sheet-model', models: ['controlled-sheet-model'], toolProtocol: 'json', apiKey: 'controlled-only' }) + ')'); await newChat(); await submit('json-csv'); await approval(); assert.match(await finish(), /兼容通道/);
-      const m = await stored((m) => m.operations?.length === 3); assert.ok(m.operations.every((o) => o.status === 'succeeded')); const text = await fs.readFile(path.join(project, '数据.csv'), 'utf8'); assert.match(text, /"中文,\n""引号"""/); assert.match(text, /=1\+1/); return { actions: m.operations.map((o) => o.name), quotedChineseAndRawValue: true };
+      const m = await stored((m) => m.operations?.filter((o) => o.name?.startsWith('spreadsheet_')).length === 3); assert.ok(m.operations.every((o) => o.status === 'succeeded')); const text = await fs.readFile(path.join(project, '数据.csv'), 'utf8'); assert.match(text, /"中文,\n""引号"""/); assert.match(text, /=1\+1/); return { actions: m.operations.map((o) => o.name), quotedChineseAndRawValue: true };
     });
     await check('table-help-entry-and-layout', async () => {
       await openProjectFile('办公.xlsx'); const samples = [];
@@ -194,13 +234,29 @@ async function main() {
       await fs.writeFile(path.join(output, 'spreadsheet-workbench.png'), Buffer.from((await cdp.command('Page.captureScreenshot', { format: 'png' })).data, 'base64')); return samples;
     });
     await check('history-restart', async () => {
-      await selectWorkflow(); await wait(() => evaluate('window.scodex.getAppState().then(s=>s.library.activeId===' + json(workflowId) + ')'), 'Workflow persisted'); await quit(); await launch(); await selectWorkflow();
-      const m = await stored((m) => m.operations?.length === 3); assert.ok(m.operations.every((o) => o.status === 'succeeded')); assert.equal(Boolean(m.approval), false); assert.equal(await evaluate('!!document.querySelector(".agent-approval")'), false);
-      await evaluate('document.querySelector(".agent-operation>summary").click()'); await textClick('.agent-operation button', '在表格中查看'); await wait(() => evaluate('!!document.querySelector(".spreadsheet")'), 'History file action'); return { operationsPreserved: 3, noLiveApproval: true, historyFileOpened: true };
+      await selectWorkflow();
+      await wait(() => evaluate('window.scodex.getAppState().then(s=>s.library.activeId===' + json(workflowId) + ')'), 'Workflow persisted');
+      const requestCount = requests.length;
+      await quit();
+      await launch();
+      await selectWorkflow();
+      const m = await stored((message) => message.operations?.length >= 3, { prompt: sheetPrompt('native'), conversationId: workflowId });
+      assert.deepEqual(m.operations.filter((operation) => operation.name?.startsWith('spreadsheet_')).map((operation) => operation.name),
+        ['spreadsheet_read', 'spreadsheet_edit', 'spreadsheet_read']);
+      assert.ok(m.operations.every((operation) => operation.status === 'succeeded'));
+      assert.equal(Boolean(m.approval), false);
+      assert.equal(await evaluate('!!document.querySelector(".agent-approval")'), false);
+      assert.equal(await evaluate('document.querySelectorAll(\'[data-operation-name="spreadsheet_read"]\').length'), 0);
+      assert.equal(await evaluate('document.querySelectorAll(\'[data-operation-name="spreadsheet_edit"]\').length'), 1);
+      assert.equal(await evaluate('document.querySelectorAll(".message-file-read").length'), 0);
+      await openProjectFile('办公.xlsx');
+      await wait(() => evaluate('document.querySelector(".spreadsheet [aria-label=B2]")?.value==="15"'), 'History workbook reopened');
+      assert.equal(requests.length, requestCount);
+      return { operationsPreserved: 3, noLiveApproval: true, historyFileOpened: true, noModelRequestOnReopen: true };
     });
     await quit(); appChild = null; report.status = 'passed'; report.completedAt = new Date().toISOString(); report.requests = requests; await save();
   } catch (error) {
-    report.status = 'failed'; report.error = error.stack; report.requests = requests; await save(); console.error(error.stack);
+    report.status = 'failed'; report.error = error.stack; report.fixtureErrors = fixtureErrors; report.requests = requests; await save(); console.error(error.stack);
   } finally {
     if (appChild && cdp) { try { await quit(); appChild = null; } catch (e) { report.cleanupError = e.message; } }
     for (const s of sockets) s.close(); if (modelServer) await new Promise((r) => modelServer.close(r));

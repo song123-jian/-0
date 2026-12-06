@@ -12,6 +12,17 @@ function validOAuthUrl(value,serverUrl){
   return url;
 }
 function sameUrl(a,b){try{return new URL(a).href===new URL(b).href;}catch{return false;}}
+async function waitForRefresh(task, signal) {
+  if (!signal) return task;
+  if (signal.aborted) { task.catch(() => {}); signal.throwIfAborted(); }
+  let abort;
+  try {
+    return await Promise.race([task, new Promise((_, reject) => {
+      abort = () => reject(signal.reason);
+      signal.addEventListener('abort', abort, { once: true });
+    })]);
+  } finally { signal.removeEventListener('abort', abort); }
+}
 async function callbackListener({id,port=0,state,signal}){
   const pathname='/scodex/oauth/'+id;let settle,fail,finished=false,closed=false;
   const promise=new Promise((resolve,reject)=>{settle=resolve;fail=reject;});promise.catch(()=>{});
@@ -35,12 +46,28 @@ async function callbackListener({id,port=0,state,signal}){
 function createMcpOAuth({store,getWorkspaceRoot=()=>'',openAuthorization,onChanged=()=>{},authorizeUrl=async()=>{},timeoutMs=300000}){
   const flows=new Map(),errors=new Map();
   const changed=()=>{Promise.resolve().then(onChanged).catch(()=>{});};
-  function build(config,secrets,{controller=new AbortController(),guard=async()=>{},interactive=false,flow,secretValues=[],onSseEnd=()=>{}}={}){
+  function build(config,secrets,{oauthRevision=null,controller=new AbortController(),guard=async()=>{},interactive=false,flow,secretValues=[],onSseEnd=()=>{}}={}){
     const key=oauthConfigKey(config),root=getWorkspaceRoot(),remembered=secretValues;let value=structuredClone(secrets.oauth||{}),verifier='',refreshing=null;
     function remember(text){if(typeof text==='string'&&text&&!remembered.includes(text))remembered.push(text);}
     for(const token of [value.tokens?.access_token,value.tokens?.refresh_token])remember(token);
-    async function current(){if(controller.signal.aborted)throw ownError('OAuth授权或连接已停止。');if(getWorkspaceRoot()!==root)throw ownError('项目已变化，旧OAuth授权已停止。');await guard();}
-    async function persist(){await current();await store.saveOAuth(config.id,value,key);await current();changed();}
+    async function current(){
+      if(controller.signal.aborted)throw ownError('OAuth授权或连接已停止。');
+      if(getWorkspaceRoot()!==root)throw ownError('项目已变化，旧OAuth授权已停止。');
+      await guard();
+      if(controller.signal.aborted||getWorkspaceRoot()!==root)throw ownError('OAuth授权或连接已停止。');
+    }
+    let pendingWrite = Promise.resolve();
+    function persist(final = false) {
+      if (interactive && !final) return current();
+      const snapshot = structuredClone(value);
+      const operation = pendingWrite.then(async () => {
+        await current();
+        oauthRevision = await store.saveOAuth(config.id, snapshot, key, { revision: oauthRevision, admit: current });
+        changed();
+      });
+      pendingWrite = operation.catch(() => {});
+      return operation;
+    }
     function issuer(){return value.discovery?.authorizationServerUrl;}
     async function network(input,init={},sseMessage=false){
       await current();const target=validOAuthUrl(typeof input==='string'||input instanceof URL?input:input.url,config.url),isMcp=sameUrl(target,config.url)||(sseMessage&&config.transport==='sse'&&isSseMessageRequest(input,init,config.url));
@@ -51,6 +78,53 @@ function createMcpOAuth({store,getWorkspaceRoot=()=>'',openAuthorization,onChang
       const signal=AbortSignal.any([controller.signal,...(init.signal?[init.signal]:[]),...(!isMcp?[AbortSignal.timeout(15000)]:[])]);
       const response=await fetch(target,{...init,headers,redirect:'error',signal});
       return boundedMcpResponse(response,isMcp?2_000_000:256*1024,{eventStream:isMcp&&config.transport==='sse',onStreamEnd:onSseEnd});
+    }
+    async function refresh(rejectedAccess) {
+      await current();
+      if (!value.tokens?.refresh_token) throw ownError('OAuth登录已过期，请重新授权。');
+      if (refreshing) return refreshing;
+      if (rejectedAccess && value.tokens.access_token !== rejectedAccess && (!value.expiresAt || value.expiresAt > Date.now())) return value.tokens;
+      if (!sameUrl(value.tokens.issuer, issuer())) throw ownError('OAuth令牌所属服务器已变化。');
+      const previous = value;
+      refreshing = (async () => {
+        try {
+          const tokens = await refreshAuthorization(issuer(), {
+            metadata: value.discovery.authorizationServerMetadata, clientInformation: provider.clientInformation(),
+            refreshToken: value.tokens.refresh_token, resource: new URL(config.url), fetchFn: network,
+          });
+          await acceptTokens({ ...tokens, issuer: issuer() });
+          return value.tokens;
+        } catch (error) {
+          value = previous;
+          if (error instanceof InvalidGrantError || error instanceof InvalidClientError || error instanceof UnauthorizedClientError) {
+            value = { ...value, tokens: undefined, expiresAt: 0 };
+            try { await persist(); } catch (failure) { value = previous; throw failure; }
+            throw ownError('OAuth登录已过期，请重新授权。');
+          }
+          if (error.scodexOAuth || error.code === 'SCODEX_OAUTH_STALE') throw error;
+          throw ownError('OAuth续期暂时失败，请检查网络后重新连接。');
+        }
+      })().finally(() => { refreshing = null; });
+      return refreshing;
+    }
+    async function transportFetch(input, init = {}) {
+      const response = await network(input, init, true);
+      const target = typeof input === 'string' || input instanceof URL ? input : input.url;
+      const headers = new Headers(init.headers);
+      const rejectedAccess = headers.get('authorization')?.match(/^Bearer (\S+)$/i)?.[1];
+      const replayable = typeof init.body === 'string' || init.body == null;
+      if (config.transport !== 'http' || response.status !== 401 || !sameUrl(target, config.url) ||
+          !rejectedAccess || !value.tokens?.refresh_token || !replayable || String(init.method).toUpperCase() === 'DELETE') return response;
+      await response.body?.cancel().catch(() => {});
+      init.signal?.throwIfAborted();
+      // The exchange owns its lifetime; canceling one request only cancels its wait.
+      const tokens = await waitForRefresh(refresh(rejectedAccess), init.signal);
+      init.signal?.throwIfAborted();
+      headers.set('Authorization', `Bearer ${tokens.access_token}`);
+      const retry = await network(input, { ...init, headers }, true);
+      if (retry.status !== 401) return retry;
+      await retry.body?.cancel().catch(() => {});
+      throw ownError('OAuth服务拒绝了更新后的令牌，请重新授权。');
     }
     async function acceptTokens(tokens){
       const parsed=OAuthTokensSchema.parse(tokens);if(!tokens.issuer||!sameUrl(tokens.issuer,issuer()))throw ownError('OAuth令牌与授权服务器不匹配。');
@@ -66,9 +140,9 @@ function createMcpOAuth({store,getWorkspaceRoot=()=>'',openAuthorization,onChang
       async saveClientInformation(info){if(!info||typeof info.client_id!=='string'||info.client_id.length>1024||info.client_secret||info.token_endpoint_auth_method&&info.token_endpoint_auth_method!=='none'||!sameUrl(info.issuer,issuer()))throw ownError('OAuth服务必须支持无客户端密钥的桌面公共客户端。');value={...value,clientInformation:info};await persist();},
       async tokens(){
         if(value.tokens&&value.expiresAt&&value.expiresAt<=Date.now()&&value.tokens.refresh_token&&!interactive){
-          if(!refreshing)refreshing=(async()=>{await current();if(!sameUrl(value.tokens.issuer,issuer()))throw ownError('OAuth令牌所属服务器已变化。');try{const tokens=await refreshAuthorization(issuer(),{metadata:value.discovery.authorizationServerMetadata,clientInformation:provider.clientInformation(),refreshToken:value.tokens.refresh_token,resource:new URL(config.url),fetchFn:network});await acceptTokens({...tokens,issuer:issuer()});}catch(error){if(error instanceof InvalidGrantError||error instanceof InvalidClientError||error instanceof UnauthorizedClientError){value={...value,tokens:undefined,expiresAt:0};await persist();throw ownError('OAuth登录已过期，请重新授权。');}if(error.scodexOAuth)throw error;throw ownError('OAuth续期暂时失败，请检查网络后重新连接。');}})().finally(()=>{refreshing=null;});
-          await refreshing;
+          return refresh();
         }
+        if (refreshing) return refreshing;
         await current();return value.tokens;
       },
       saveTokens:acceptTokens,
@@ -91,26 +165,26 @@ function createMcpOAuth({store,getWorkspaceRoot=()=>'',openAuthorization,onChang
       },
       async invalidateCredentials(scope){if(scope==='all'||scope==='client')delete value.clientInformation;if(scope==='all'||scope==='tokens'){delete value.tokens;value.expiresAt=0;}if(scope==='all'||scope==='discovery')delete value.discovery;if(scope==='all'||scope==='verifier')verifier='';await persist();},
     };
-    return{provider,fetch:network,transportFetch:(input,init)=>network(input,init,true),remembered,controller,current,getState:()=>value,setState:next=>{value=next;},persist,remember,dispose:()=>controller.abort()};
+    return{provider,fetch:network,transportFetch,remembered,controller,current,getState:()=>value,setState:next=>{value=next;},persist,remember,dispose:()=>controller.abort()};
   }
   async function authorize(id,{signal}={}){
     if(signal?.aborted)throw ownError('OAuth授权已取消。');
     if(flows.size)throw ownError('另一项OAuth授权正在进行，请先完成或取消。');
-    const {config,secrets}=await store.load(id);if(!['http','sse'].includes(config.transport)||config.authMode!=='oauth')throw ownError('此连接未配置OAuth。');
+    const {config,secrets,oauthRevision}=await store.load(id);if(!['http','sse'].includes(config.transport)||config.authMode!=='oauth')throw ownError('此连接未配置OAuth。');
     if(flows.size)throw ownError('另一项OAuth授权正在进行。');
     const controller=new AbortController(),flow={controller,state:crypto.randomBytes(32).toString('hex'),origin:'',promise:null};flows.set(id,flow);const externalAbort=()=>controller.abort();signal?.addEventListener('abort',externalAbort,{once:true});if(signal?.aborted)externalAbort();errors.delete(id);changed();
-    const task=(async()=>{let callback,client,success=false;const timer=setTimeout(()=>controller.abort(),timeoutMs);
+    const task=(async()=>{let callback,client;const timer=setTimeout(()=>controller.abort(),timeoutMs);
       try{
         const previous=secrets.oauth||{};let port=config.oauthCallbackPort||0;
         if(previous.redirectUri){const saved=new URL(previous.redirectUri);if(saved.hostname!=='127.0.0.1'||saved.protocol!=='http:'||saved.pathname!=='/scodex/oauth/'+id||saved.search||saved.hash)throw ownError('已保存的OAuth回调无效。');port=Number(saved.port);}
         callback=await callbackListener({id,port,state:flow.state,signal:controller.signal});
-        client=build(config,secrets,{controller,interactive:true,flow});client.setState({...previous,tokens:undefined,expiresAt:0,redirectUri:callback.uri});await client.persist();
+        client=build(config,secrets,{oauthRevision,controller,interactive:true,flow});client.setState({...previous,tokens:undefined,expiresAt:0,redirectUri:callback.uri});await client.current();
         const first=await auth(client.provider,{serverUrl:config.url,scope:config.oauthScope||undefined,fetchFn:client.fetch});
         if(first==='REDIRECT'){const code=await callback.promise;client.remember(code);await client.current();const final=await auth(client.provider,{serverUrl:config.url,authorizationCode:code,scope:config.oauthScope||undefined,fetchFn:client.fetch});if(final!=='AUTHORIZED')throw ownError('OAuth授权尚未完成。');}
-        await client.current();if(!client.getState().tokens?.access_token)throw ownError('OAuth服务未返回访问令牌。');await client.persist();success=true;
-      }catch(error){const message=controller.signal.aborted?'OAuth授权已取消或超时。':error.scodexOAuth?error.message:'OAuth授权失败，请核对服务、公共客户端和回调配置。';errors.set(id,message);throw ownError(message);}
+        await client.current();if(!client.getState().tokens?.access_token)throw ownError('OAuth服务未返回访问令牌。');await client.persist(true);
+      }catch(error){const message=controller.signal.aborted?'OAuth授权已取消或超时。':error.scodexOAuth||error.code==='SCODEX_OAUTH_STALE'?error.message:'OAuth授权失败，请核对服务、公共客户端和回调配置。';errors.set(id,message);throw ownError(message);}
       finally{
-        clearTimeout(timer);if(!success&&client){const clean={...client.getState(),tokens:undefined,expiresAt:0};await store.saveOAuth(id,clean,oauthConfigKey(config)).catch(()=>{});}
+        clearTimeout(timer);
         await flow.window?.dispose?.();await callback?.close();signal?.removeEventListener('abort',externalAbort);flows.delete(id);changed();
       }
     })();flow.promise=task;return task;

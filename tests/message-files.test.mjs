@@ -5,7 +5,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
 import { localMessagePath, parseLocalPaths } from '../src/lib/message-paths.js';
-import { parseInline } from '../src/lib/message-presentation.js';
+import { parseInline, reviewMessageContent, messageHasSourceReference } from '../src/lib/message-presentation.js';
 const require = createRequire(import.meta.url);
 const { createMessageFiles } = require('../electron/message-files.cjs');
 const { readReferenceSettings } = require('../electron/reference-settings.cjs');
@@ -43,6 +43,72 @@ test('message directory grants enforce scope, expiry, permissions and UTF-8 prev
   time += 31 * 60 * 1000; await assert.rejects(service.preview(grant.id, file), /过期/);
   await assert.rejects(service.locate(path.join(folder, 'missing')), /不存在/);
   await assert.rejects(service.locate('relative.txt'), /绝对/);
+});
+
+test('source references retain lines, ranges and columns across Codex and Markdown forms', () => {
+  for (const [text, expected] of [
+    ['[导出入口](/E:/project/source/ui.py:70:4)', { path: 'E:/project/source/ui.py', line: 70, column: 4 }],
+    ['[制单](source/ui.py#L76-L80)', { path: 'source/ui.py', line: 76, endLine: 80, relative: true }],
+    ['[详情](file:///E:/%E4%B8%AD%E6%96%87%20space.py#L2)', { path: 'E:/中文 space.py', line: 2 }],
+    ['[源码](./src/main.ts)', { path: 'src/main.ts', relative: true }],
+    ['`E:\\项目 文档\\说明.md:12`', { path: 'E:\\项目 文档\\说明.md', line: 12 }],
+  ]) {
+    const { type, ...token } = parseInline(text)[0];
+    assert.equal(type, 'path', text);
+    for (const [key, value] of Object.entries(expected)) assert.equal(token[key], value, text);
+  }
+  for (const target of ['../outside.js#L4', 'src/%2e%2e/outside.js#L2', '//host/remote.js#L2', 'file://host/a.js#L2', 'C:temp.js#L2', '/E:/test.js#L0', 'src/code.js#L4-L2', 'src/code.js#L8:bad', 'src/secret.txt:stream:4']) assert.notEqual(parseInline(`[文件](${target})`)[0].type, 'path', target);
+  assert.equal(parseInline('[外部](https://example.com/code.js#L4)')[0].type, 'link');
+});
+
+test('code comments convert only complete standalone directives outside code and ordinary Markdown', () => {
+  const directive = String.raw`::code-comment{title="[P1] 导出错位" body="条件与\"显示\"不一致。" file="E:\项目 文档\报价.py" start=70 end=74 priority=1}`;
+  const example = '```text\n' + directive + '\n```';
+  const quote = '> ' + directive;
+  const invalid = '::code-comment{title="坏输入" body="示例" file="../secret.py" start=1}';
+  const accepted = reviewMessageContent(`正文\n\n${example}\n\n${quote}\n\n${directive}\n${directive}\n${invalid}`, { final: true });
+  assert.deepEqual(accepted.comments, [{ title: '导出错位', body: '条件与"显示"不一致。', file: 'E:\\项目 文档\\报价.py', line: 70, endLine: 74, priority: 1 }]);
+  assert.equal(accepted.text, `正文\n\n${example}\n\n${quote}\n\n${invalid}`);
+  assert.deepEqual(reviewMessageContent('从模型接收\n' + directive.slice(0, 52), { pending: true }), { text: '从模型接收', comments: [] });
+  assert.deepEqual(reviewMessageContent(directive, { final: false }), { text: directive, comments: [] });
+  assert.deepEqual(reviewMessageContent('`' + directive + '`', { final: true }).comments, []);
+  assert.deepEqual(reviewMessageContent('    ' + directive, { final: true }).comments, []);
+  const message = { role: 'assistant', content: `| 证据 |\n| --- |\n| [链接](src/view.py#L20-L29) |\n\n${directive}` };
+  assert.ok(messageHasSourceReference(message, { path: 'src/view.py', line: 20, endLine: 29 }));
+  const comment = { path: 'E:\\项目 文档\\报价.py', line: 70, endLine: 74 };
+  assert.ok(messageHasSourceReference(message, comment));
+  assert.ok(!messageHasSourceReference({ ...message, pending: true }, comment));
+  assert.ok(!messageHasSourceReference({ ...message, content: '   ' + directive }, comment));
+  assert.ok(!messageHasSourceReference({ ...message, content: example }, comment));
+  assert.ok(!messageHasSourceReference(message, { ...comment, endLine: 75 }));
+});
+
+test('source reference preview reads exact in-project lines without external opening or writing', async t => {
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-source-ref-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const root = path.join(dir, 'project'), other = path.join(dir, 'project-other');
+  await fs.mkdir(root); await fs.mkdir(other);
+  const file = path.join(root, '源 文件.py'), outside = path.join(other, 'outside.js');
+  const content = '#!/usr/bin/env python\r\n' + Array.from({ length: 230 }, (_, i) => `测试 ${i + 2}`).join('\r\n');
+  await fs.writeFile(file, content); await fs.writeFile(outside, 'one\ntwo');
+  await fs.symlink(other, path.join(root, 'alias'), 'junction');
+  const operations = []; let denied = false;
+  const service = createMessageFiles({ authorize: async (operation, input) => { operations.push([operation, input.path]); if (denied) throw Error('denied'); }, revealFile: assert.fail, openDirectory: assert.fail, openFile: assert.fail });
+  const preview = await service.reference({ path: '源 文件.py', line: 220, endLine: 222, column: 4 }, root);
+  assert.deepEqual(preview.lines.filter(row => row.number >= 220 && row.number <= 222).map(row => row.text), ['测试 220', '测试 221', '测试 222']);
+  assert.equal(preview.path, file);
+  assert.equal(preview.line, 220);
+  assert.equal(preview.endLine, 222);
+  assert.equal(preview.column, 4);
+  assert.equal(await fs.readFile(file, 'utf8'), content);
+  for (const target of [outside, '../project-other/outside.js', 'alias/outside.js', '\\\\host\\share\\file.js']) await assert.rejects(service.reference({ path: target, line: 1 }, root), /项目|路径/);
+  assert.deepEqual(operations, [['file-read', file]]);
+  await assert.rejects(service.reference({ path: file, line: 999 }, root), /超出/);
+  await assert.rejects(service.reference({ path: file, line: 0 }, root), /行号/);
+  await assert.rejects(service.reference({ path: file, line: 2, column: 999 }, root), /列号/);
+  await assert.rejects(service.reference({ path: 'missing.js', line: 1 }, root), /不存在/);
+  denied = true;
+  await assert.rejects(service.reference({ path: file, line: 1 }, root), /denied/);
 });
 
 test('reference import only exposes compatible public settings, never credentials', async t => {

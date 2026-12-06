@@ -287,7 +287,7 @@ async function main() {
     await wait(()=>cdp.evaluate('document.querySelectorAll(".composer-attachment-list .chat-file-card").length===1'),'Remove workbench context');
     await click('添加工具和上下文');await wait(()=>cdp.evaluate('Boolean(document.querySelector(".composer-popover"))'),'Skill menu');
     await textClick('.composer-menu-item','并行验收技能只属于此聊天的技能');
-    await click('添加工具和上下文');await textClick('.composer-menu-item','计划模式开启计划模式');
+    await click('添加工具和上下文');await textClick('.composer-menu-item','计划模式只读规划');
     const other=await createChat();assert.equal(await cdp.evaluate('document.querySelectorAll(".chat-image-preview,.composer-attachment-list .chat-file-card").length'),0);
     await insert('[aria-label="输入工作内容"]','其他聊天草稿');
     await goChat(d);assert.equal(await cdp.evaluate('document.querySelector("[aria-label=输入工作内容]").value'),'DRAFT-'+token);

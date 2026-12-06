@@ -1,34 +1,60 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
-import { Archive, ArchiveRestore, ArrowUpRight, BookOpen, Check, ChevronRight, Copy, Eye, FileText, FolderOpen, GitFork, Image, LoaderCircle, MessageSquare, MessageSquarePlus, Paperclip, Pencil, Pin, PinOff, Trash2, X, PanelsTopLeft } from 'lucide-react';
+import { Archive, ArchiveRestore, ArrowUpRight, BookOpen, Check, ChevronRight, Copy, Eye, FileText, FolderInput, FolderOpen, FolderOutput, GitFork, Image, LoaderCircle, MessageSquare, MessageSquarePlus, PanelBottom, Paperclip, Pencil, Pin, PinOff, SlidersHorizontal, Terminal, Trash2, X, PanelsTopLeft } from 'lucide-react';
 
 const ICONS = { rename: Pencil, pin: Pin, unpin: PinOff, unread: Eye, project: FolderOpen, fork: GitFork, copy: Copy, window: PanelsTopLeft, open: ArrowUpRight, archive: Archive, restore: ArchiveRestore, delete: Trash2, new: MessageSquarePlus, attach: Paperclip, chat: MessageSquare, folder: FolderOpen, snapshot: PanelsTopLeft, file: FileText, image: Image, skill: BookOpen };
+Object.assign(ICONS, { move: FolderInput, removeProject: FolderOutput, tools: SlidersHorizontal, terminal: Terminal, bottom: PanelBottom });
+function placeMenu(node, x, y) {
+  const { width, height } = node.getBoundingClientRect();
+  node.style.left = `${Math.max(8, Math.min(x, innerWidth - width - 8))}px`;
+  node.style.top = `${Math.max(8, Math.min(y, innerHeight - height - 8))}px`;
+  node.dataset.positioned = '';
+}
+function focusFirst(node) {
+  node.querySelector('[role=menuitem]:not(:disabled)')?.focus({ preventScroll: true });
+}
+
 export function WorkspaceContextMenu({ target, entries, onAction, onClose, theme }) {
   const rootRef = useRef(null), childRef = useRef(null), parentRef = useRef(null);
-  const [position, setPosition] = useState({ x: target.x, y: target.y }), [submenu, setSubmenu] = useState(null);
-  const focusFirst = node => node?.querySelector('[role=menuitem]:not(:disabled)')?.focus();
+  const [submenu, setSubmenu] = useState(null);
+  const header = target.variant === 'header';
+  const childEntries = submenu && entries.find(entry => entry.id === submenu.id && !entry.disabled)?.children;
   useLayoutEffect(() => {
-    const rect = rootRef.current.getBoundingClientRect();
-    setPosition({ x: Math.max(8, Math.min(target.x, innerWidth - rect.width - 8)), y: Math.max(8, Math.min(target.y, innerHeight - rect.height - 8)) });
-    focusFirst(rootRef.current);
-  }, [target]);
+    const node = rootRef.current;
+    placeMenu(node, target.x - (header ? node.getBoundingClientRect().width : 0), target.y);
+    if (!childRef.current?.contains(document.activeElement)) focusFirst(node);
+  }, [target, header]);
   useEffect(() => {
-    const dismiss = e => { if (!rootRef.current?.contains(e.target) && !childRef.current?.contains(e.target)) onClose(); };
-    const blur = () => onClose();
+    const dismiss = e => { if (!rootRef.current?.contains(e.target) && !childRef.current?.contains(e.target) && !target.anchor?.contains(e.target)) onClose(false); };
+    const blur = () => onClose(false);
+    const escape = event => {
+      if (event.key !== 'Escape' || event.defaultPrevented || event.isComposing) return;
+      event.preventDefault(); onClose();
+    };
     document.addEventListener('pointerdown', dismiss); window.addEventListener('resize', blur); window.addEventListener('blur', blur);
-    return () => { document.removeEventListener('pointerdown', dismiss); window.removeEventListener('resize', blur); window.removeEventListener('blur', blur); };
-  }, [onClose]);
-  useLayoutEffect(() => { if (submenu?.keyboard) focusFirst(childRef.current); }, [submenu]);
+    document.addEventListener('keydown', escape);
+    return () => {
+      document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', escape);
+      window.removeEventListener('resize', blur); window.removeEventListener('blur', blur);
+    };
+  }, [onClose, target.anchor]);
+  useLayoutEffect(() => {
+    if (!childRef.current || !parentRef.current) return;
+    const node = childRef.current, { width } = node.getBoundingClientRect(), anchor = parentRef.current.getBoundingClientRect();
+    const spaceOnLeft = anchor.right + 3 + width > innerWidth - 8;
+    placeMenu(node, spaceOnLeft ? anchor.left - width - 3 : anchor.right + 3, anchor.top - 5);
+    if (submenu?.keyboard && !node.contains(document.activeElement)) focusFirst(node);
+  }, [submenu, childEntries]);
   function open(entry, element, keyboard = false) {
-    const r = element.getBoundingClientRect(); parentRef.current = element;
-    setSubmenu({ entry, keyboard, x: r.right + 3 + 270 > innerWidth ? Math.max(8, r.left - 273) : r.right + 3, y: Math.max(8, Math.min(r.top - 5, innerHeight - Math.min(420, entry.children.length * 42 + 12) - 8)) });
+    if (entry.disabled) return;
+    parentRef.current = element;
+    setSubmenu({ id: entry.id, keyboard });
   }
   function keys(event) {
     if (['ArrowDown','ArrowUp','Home','End'].includes(event.key)) {
       event.preventDefault(); const menu = event.target.closest('[role=menu]'), items = [...menu.querySelectorAll(':scope > [role=menuitem]:not(:disabled)')], index = items.indexOf(event.target);
       const next = event.key === 'Home' ? 0 : event.key === 'End' ? items.length - 1 : (index + (event.key === 'ArrowDown' ? 1 : -1) + items.length) % items.length; items[next]?.focus();
-    } else if (event.key === 'Escape') { event.preventDefault(); onClose(); }
-    else if (event.key === 'ArrowLeft' && childRef.current?.contains(event.target)) { event.preventDefault(); setSubmenu(null); parentRef.current?.focus(); }
+    } else if (event.key === 'ArrowLeft' && childRef.current?.contains(event.target)) { event.preventDefault(); setSubmenu(null); parentRef.current?.focus(); }
     else if (event.key === 'ArrowRight') {
       const entry = entries.find(e => e.id === event.target.dataset.action);
       if (entry?.children) { event.preventDefault(); open(entry, event.target, true); }
@@ -36,16 +62,19 @@ export function WorkspaceContextMenu({ target, entries, onAction, onClose, theme
   }
   const rows = (items, child = false) => items.map(entry => {
     if (entry.separator) return <div className="workspace-menu-separator" role="separator" key={entry.id} />;
+    if (entry.heading) return <div className="workspace-menu-heading" key={entry.id}>{entry.heading}</div>;
     const Icon = ICONS[entry.icon] || Copy;
     return <button key={entry.id} type="button" role="menuitem" className={'workspace-menu-item' + (entry.danger ? ' danger' : '')} disabled={entry.disabled}
-      title={entry.reason || entry.label} data-action={entry.id} aria-haspopup={entry.children ? 'menu' : undefined} aria-expanded={entry.children ? submenu?.entry.id === entry.id : undefined}
-      onPointerEnter={event => { if (!child) entry.children ? open(entry, event.currentTarget) : setSubmenu(null); }}
+      title={entry.reason || entry.label} data-action={entry.id} aria-haspopup={entry.children ? 'menu' : undefined} aria-expanded={entry.children ? submenu?.id === entry.id : undefined}
+      onPointerEnter={event => { if (!child) entry.children && !entry.disabled ? open(entry, event.currentTarget) : setSubmenu(null); }}
       onClick={event => { if (entry.children) open(entry, event.currentTarget, true); else onAction(entry.id); }}>
       {entry.checked ? <Check size={16} /> : <Icon size={16} />}<span>{entry.label}</span>{entry.shortcut && <kbd>{entry.shortcut}</kbd>}{entry.children && <ChevronRight size={15} />}
     </button>;
   });
-  return createPortal(<><div ref={rootRef} data-theme={theme} className="workspace-context-menu" role="menu" aria-label={target.kind === 'chat' ? '聊天右键菜单' : '项目右键菜单'} style={{ left: position.x, top: position.y }} onKeyDown={keys} onContextMenu={e => e.preventDefault()}>{rows(entries)}</div>
-    {submenu && <div ref={childRef} data-theme={theme} className="workspace-context-menu workspace-submenu" role="menu" aria-label={submenu.entry.label} style={{ left: submenu.x, top: submenu.y }} onKeyDown={keys}>{rows(submenu.entry.children, true)}</div>}</>, document.body);
+  const sidebarChat = !header && target.kind === 'chat' ? ' workspace-sidebar-chat-menu' : '';
+  const compact = header ? ' workspace-chat-header-menu' : sidebarChat;
+  return createPortal(<><div ref={rootRef} data-theme={theme} className={'workspace-context-menu' + compact} role="menu" aria-label={header ? '聊天选项' : target.kind === 'chat' ? '聊天右键菜单' : '项目右键菜单'} onKeyDown={keys} onContextMenu={e => e.preventDefault()}>{rows(entries)}</div>
+    {childEntries && <div ref={childRef} data-theme={theme} className={'workspace-context-menu workspace-submenu' + (header ? ' workspace-chat-header-submenu' : sidebarChat)} role="menu" aria-label={entries.find(entry => entry.id === submenu.id).label} onKeyDown={keys}>{rows(childEntries, true)}</div>}</>, document.body);
 }
 
 export function WorkspaceActionDialog({ state, onClose, onConfirm, onChooseDirectory, theme }) {

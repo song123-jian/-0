@@ -1,4 +1,4 @@
-const { createSkillContext, DEFINITIONS } = require('./skill-context.cjs');
+const { createSkillContext, canUseSkill, DEFINITIONS } = require('./skill-context.cjs');
 const crypto = require('node:crypto');
 const tool = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } } });
 const idField = { type: 'string', maxLength: 1024, description: 'skill_search 返回的真实技能 ID' };
@@ -18,16 +18,17 @@ function bodyHash(content) {
   const body = String(content || '').replace(/\r\n?/g, '\n').replace(/^\uFEFF?---\n[\s\S]*?\n---(?:\n|$)/, '').trim();
   return body ? crypto.createHash('sha256').update(body).digest('hex') : '';
 }
-async function createSkillCatalog({ selected = null, getSkills, getPreferences, guard, authorize, signal }) {
+async function createSkillCatalog({ preferProvidedMetadata = false, selected = null, getSkills, getPreferences, guard, authorize, signal }) {
   if (!getPreferences().skillsEnabled) return null;
   const loaded = new Map(), pages = new Map(); let recent = selected?.id || '';
   if (selected) loaded.set(selected.id, selected);
   async function available() {
     await guard(); if (signal?.aborted) throw new Error('任务已停止。');
-    const prefs = getPreferences(); if (!prefs.skillsEnabled) throw new Error('技能已停用。');
-    const list = (await getSkills()).filter(s => s.absolutePath && !prefs.disabledSkillIds?.includes(s.id));
     if (!getPreferences().skillsEnabled) throw new Error('技能已停用。');
-    return list;
+    const list = await getSkills();
+    const prefs = getPreferences();
+    if (!prefs.skillsEnabled) throw new Error('技能已停用。');
+    return list.filter(s => s.absolutePath && canUseSkill(prefs, s));
   }
   const initial = await available();
   const loadedMetadata = new Map(initial.map(item => [item.id, item]));
@@ -42,11 +43,18 @@ async function createSkillCatalog({ selected = null, getSkills, getPreferences, 
   }
   recent ||= defaultSkill?.id || '';
   // Initial packages are already included in the system context, not pending pages.
-  for (const item of loaded.values()) pages.set(item.id + '\0SKILL.md', { hash: item.hash, complete: true });
-  const loadedSkills = () => [...loaded.values()].map(item => ({ id: item.id, name: item.name }));
+  const initialLoaded = [...loaded.values()];
+  for (const item of initialLoaded) pages.set(item.id + '\0SKILL.md', { hash: item.hash, complete: true });
+  const activeLoaded = (prefs) => [...loaded.values()].filter(item => canUseSkill(prefs, item));
+  const loadedSkills = () => activeLoaded(getPreferences()).map(item => ({ id: item.id, name: item.name }));
   return { definitions: CATALOG_TOOLS,
     initialActivities: loadedSkills().map(item => ({ name: 'skill_use', title: '使用 Skill', detail: item.name, output: '已核验并加载到本轮上下文；后续复用，不重复加载。' })),
-    instruction: '技能自动发现已启用，可用技能 ' + initial.length + ' 个。用户无需手选。本程序不设 Skill 数量上限；仅选择任务需要且职责互补的 Skill，不调用功能重复的 Skill。先 skill_search 查看名称、用途和 loaded_skills，比较已加载职责；功能已覆盖则复用，不能因名称不同再次加载。不同职责按需 skill_open 读取完整指引；正文发送前按实际上下文容量和内容重要性动态压缩；引用资料只用该包内 skill_read/skill_list。already_loaded 表示正文已在本轮上下文，不要重复打开或重读。遵守生效 AGENTS、停用设置、授权和权限。首次使用应说明名称与用途，结束时如实列出使用的 Skill，不声称未调用的能力。\n\n可用 Skill 元信息（仅名称、用途与ID；正文按需读取）：\n' + initial.map(item => JSON.stringify({ id: item.id, name: item.name, description: item.description || '', source: item.sourceLabel || '', requiredMcp: item.requiredMcp || '' })).join('\n') + '\n\n' + [...loaded.values()].map(s => '已从本机核验加载的 SKILL.md（' + s.name + '，ID ' + s.id + '，SHA256 ' + s.hash + '）：\n' + s.content).join('\n\n'),
+    get instruction() {
+      const prefs = getPreferences();
+      if (!prefs.skillsEnabled) return '';
+      const metadata = initial.filter(item => canUseSkill(prefs, item));
+      return '技能自动发现已启用，可用技能 ' + metadata.length + ' 个。用户无需手选。本程序不设 Skill 数量上限；仅选择任务需要且职责互补的 Skill，不调用功能重复的 Skill。'+ (preferProvidedMetadata ? '下面的元信息和已加载指引可直接用于选择：已加载且职责匹配就直接复用；有合适的现成 ID 时直接 skill_open，不先重复搜索，仅在找不到匹配项时再用 skill_search。' : '先 skill_search 查看名称、用途和 loaded_skills，比较已加载职责。') + '功能已覆盖则复用，不能因名称不同再次加载。不同职责按需 skill_open 读取完整指引；正文发送前按实际上下文容量和内容重要性动态压缩；引用资料只用该包内 skill_read/skill_list。already_loaded 表示正文已在本轮上下文，不要重复打开或重读。遵守生效 AGENTS、停用设置、授权和权限。首次使用应说明名称与用途，结束时如实列出使用的 Skill，不声称未调用的能力。\n\n可用 Skill 元信息（仅名称、用途与ID；正文按需读取）：\n' + metadata.map(item => JSON.stringify({ id: item.id, name: item.name, description: item.description || '', source: item.sourceLabel || '', requiredMcp: item.requiredMcp || '' })).join('\n') + '\n\n' + initialLoaded.filter(item => canUseSkill(prefs, item)).map(s => '已从本机核验加载的 SKILL.md（' + s.name + '，ID ' + s.id + '，SHA256 ' + s.hash + '）：\n' + s.content).join('\n\n');
+    },
     async execute(name, args, context = {}) {
       validate(name, args); const list = await available();
       if (name === 'skill_search') {

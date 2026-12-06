@@ -1,6 +1,12 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <defs><linearGradient id="brand" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#6D28D9"/><stop offset="1" stop-color="#0284C7"/></linearGradient></defs>
-  <path d="M128 8 232 68 232 188 128 248 24 188 24 68Z" fill="url(#brand)"/>
-  <path d="m77 87 40 40-40 40" fill="none" stroke="white" stroke-width="17" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M137 167h44" fill="none" stroke="#A5F3FC" stroke-width="15" stroke-linecap="round"/>
+  <circle cx="128" cy="128" r="120" fill="#2D303B"/>
+  <g fill="none" stroke="#D2E1E2" stroke-width="7" stroke-linecap="round">
+    <ellipse cx="128" cy="128" rx="92" ry="48" transform="rotate(-24 128 128)"/>
+    <ellipse cx="128" cy="128" rx="92" ry="48" transform="rotate(54 128 128)"/>
+    <ellipse cx="128" cy="128" rx="92" ry="48" transform="rotate(122 128 128)"/>
+    <circle cx="119" cy="31" r="9" fill="#2D303B"/>
+    <circle cx="63" cy="166" r="9" fill="#2D303B"/>
+    <circle cx="185" cy="161" r="9" fill="#2D303B"/>
+  </g>
+  <circle cx="128" cy="124" r="6" fill="#D2E1E2"/>
 </svg>

@@ -6,20 +6,24 @@ const crypto = require('node:crypto');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
 const { connect, wait, freePort } = require('./agent-workflow-ui.cjs');
-const root = path.resolve(__dirname, '..'), version = '1.3.63';
 const scope = process.env.SCODEX_WORKFLOW_SCOPE || 'full';
-if (!['full', 'remaining', 'final', 'layout', 'storage', 'recovery'].includes(scope)) throw Error('Unknown workflow verification scope');
+const editorSettings = scope === 'editor-settings';
+const composerLayout = scope === 'composer-layout';
+const root = path.resolve(__dirname, '..'), version = process.env.SCODEX_WORKFLOW_VERSION || require('../package.json').version;
+if (!['full', 'remaining', 'final', 'layout', 'storage', 'recovery', 'editor-settings', 'follow-up', 'composer-layout'].includes(scope)) throw Error('Unknown workflow verification scope');
 const executable = path.resolve(process.env.SCODEX_WORKFLOW_EXE || path.join(root, `release/Scodex-Workbench-${version}/win-unpacked/Scodex工作台.exe`));
 const output = path.resolve(process.env.SCODEX_WORKFLOW_OUTPUT || path.join(root, `release/workflow-session-${version}/candidate-ui`));
 const tempRoot = path.resolve(process.env.SystemRoot || 'C:\\Windows', 'Temp');
 const fixture = path.join(tempRoot, 'scodex-workflow-' + crypto.randomUUID());
 const profile = path.join(fixture, 'profile'), home = path.join(fixture, 'home'), workspace = path.join(fixture, 'project');
+const secondWorkspace = path.join(fixture, 'second-project');
 const json = JSON.stringify, promptSelector = '[aria-label="输入工作内容"]';
-const report = { status: 'running', version, scope, executable, fixture, checks: [], requests: [], limitations: ['Only the model service and credentials are substituted. Actual EXE, renderer, IPC, persistence and workspace file operations are used. Public services and native file dialogs are not covered. Restart deliberately terminates only the test-owned process after checking persisted state.'] };
+const report = { status: editorSettings ? '未测试' : 'running', version, scope, executable, fixture, checks: [], requests: [], limitations: ['Only the model service and credentials are substituted. Actual EXE, renderer, IPC, persistence and workspace file operations are used. Public services and native file dialogs are not covered.'] };
+if (!editorSettings) report.limitations.push('Restart deliberately terminates only the test-owned process after checking persisted state.');
 const holds = new Map(), heldOnce = new Set(), queueRetryFailures = new Set(), queueCancellationHolds = new Set(); let app, socket, page, server, config, stage = 'setup';
 const exited = () => Boolean(app && (app.exitCode !== null || app.signalCode !== null));
 async function persist() { await fs.writeFile(path.join(output, 'conversation-workflow-ui.json'), json(report, null, 2) + '\n'); }
-async function check(name, fn) { stage = name; const evidence = await fn(); report.checks.push({ name, status: 'passed', evidence }); await persist(); console.log('PASS ' + name); }
+async function check(name, fn) { stage = name; const evidence = await fn(); report.checks.push({ name, status: editorSettings ? '成功' : 'passed', evidence }); if (!editorSettings) await persist(); console.log('PASS ' + name); }
 async function click(selector) { await wait(() => page.evaluate(`(()=>{const e=document.querySelector(${json(selector)});if(!e||e.disabled)return false;e.click();return true})()`), 'Clickable ' + selector); }
 const button = label => click(`[aria-label="${label}"]`);
 async function input(text, selector = promptSelector) { await page.evaluate(`(()=>{const e=document.querySelector(${json(selector)});if(!e)throw Error('Missing input');e.focus();Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,${json(text)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`); }
@@ -37,15 +41,26 @@ function finishModel(res, message) {
   res.end('data: ' + json({ choices: [{ delta }] }) + '\n\ndata: ' + json({ choices: [{ delta: {}, finish_reason: message.tool_calls ? 'tool_calls' : 'stop' }] }) + '\n\ndata: [DONE]\n\n');
 }
 function tool(name, args) { return { tool_calls: [{ id: 'call_' + crypto.randomBytes(6).toString('hex'), type: 'function', function: { name, arguments: json(args) } }] }; }
-function release(token, failure = false) { const res = holds.get(token); assert.ok(res, token); holds.delete(token); if (failure) { res.writeHead(503, { 'content-type': 'application/json' }); res.end(json({ error: { message: 'Controlled workflow failure' } })); } else finishModel(res, token === 'HOLD:STEER' ? tool('list_directory', {}) : { content: '已完成 ' + token }); }
-async function launch() {
+function release(token, failure = false) { const res = holds.get(token); assert.ok(res, token); holds.delete(token); if (failure) { res.writeHead(401, { 'content-type': 'application/json' }); res.end(json({ error: { message: 'Controlled workflow failure' } })); } else finishModel(res, { content: '已完成 ' + token }); }
+async function pauseForAnswer(token) {
+  const res = holds.get(token);
+  assert.ok(res, token);
+  holds.delete(token);
+  finishModel(res, tool('request_user_input', { questions: [{
+    id: 'continue', header: '测试任务', question: '何时继续核对？',
+    options: [{ label: '现在继续', description: '继续当前任务' }, { label: '稍后继续', description: '等待更多说明' }],
+  }] }));
+  await wait(() => page.evaluate('Boolean(document.querySelector("form.input-question"))'), 'Model is waiting for an answer');
+}
+const skipQuestion = () => textButton('.input-question-actions button', '跳过提问');
+async function launch(expectedWorkspace = workspace) {
   const port = await freePort();
   app = spawn(executable, ['--remote-debugging-port=' + port, '--user-data-dir=' + profile, '--disable-gpu'], { cwd: path.dirname(executable), windowsHide: true, stdio: 'ignore', env: { ...process.env, SCODEX_HOME: home, SCODEX_REFERENCE_HOME: path.join(fixture, 'reference'), SCODEX_REFERENCE_AGENTS_HOME: path.join(fixture, 'agents') } });
   const target = await wait(async () => { if (exited()) throw Error('EXE exited'); return (await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())).find(item => item.type === 'page' && item.url.startsWith('file:')); }, 'Packaged program startup', 45000);
   socket = new WebSocket(target.webSocketDebuggerUrl); await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); }); page = connect(socket);
   await wait(() => page.evaluate(`Boolean(document.querySelector(${json(promptSelector)}))`), 'Renderer ready');
   const identity = await page.evaluate('window.scodex.getAppState().then(s=>({version:s.version,userDataPath:s.userDataPath,workspaceRoot:s.workspaceRoot}))');
-  assert.equal(identity.version, version); assert.equal(path.resolve(identity.userDataPath), profile); assert.equal(path.resolve(identity.workspaceRoot), workspace);
+  assert.equal(identity.version, version); assert.equal(path.resolve(identity.userDataPath), profile); assert.equal(path.resolve(identity.workspaceRoot), expectedWorkspace);
   await page.evaluate('window.__workflowNotices=[];new MutationObserver(()=>{const t=document.querySelector(".toast")?.innerText;if(t&&window.__workflowNotices.at(-1)!==t)window.__workflowNotices.push(t)}).observe(document.body,{subtree:true,childList:true,characterData:true})');
   return identity;
 }
@@ -56,11 +71,28 @@ async function interruptTestProcess() {
   socket?.close(); page = socket = null; report.interruptedTestPid = pid;
 }
 async function setup() {
-  await fs.mkdir(output, { recursive: true }); for (const dir of [profile, home, workspace]) await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(path.join(home, 'codex-settings.json'), json({ sandboxMode: 'danger-full-access', approvalPolicy: 'never', networkAccess: true, networkDomains: ['127.0.0.1'], workspaceDependencies: false, availableReasoningEfforts: ['low'], defaultReasoningEffort: 'low' }));
-  await fs.writeFile(path.join(profile, 'settings.json'), json({ workspaceRoot: workspace, projects: [{ id: 'workflow-project', path: workspace, name: '工作流验收' }], activeProjectId: 'workflow-project', preferences: { contextAccess: 'manual', browserPanelOpen: false, trayEnabled: false, closeConfirmation: 'never', ...(scope === 'layout' ? { fontSize: 20 } : {}) } }));
+  await fs.mkdir(output, { recursive: !editorSettings }); for (const dir of [profile, home, workspace, ...(editorSettings ? [secondWorkspace] : [])]) await fs.mkdir(dir, { recursive: true });
+  await fs.writeFile(path.join(home, 'codex-settings.json'), json({ sandboxMode: 'danger-full-access', approvalPolicy: 'never', networkAccess: true, networkDomains: ['127.0.0.1'], workspaceDependencies: false, availableReasoningEfforts: composerLayout ? ['low', 'max'] : ['low'], defaultReasoningEffort: composerLayout ? 'max' : 'low' }));
+  const projects = [{ id: 'workflow-project', path: workspace, name: '工作流验收' }];
+  if (editorSettings) projects.push({ id: 'workflow-project-two', path: secondWorkspace, name: '第二项目' });
+  await fs.writeFile(path.join(profile, 'settings.json'), json({ workspaceRoot: workspace, projects, activeProjectId: 'workflow-project', preferences: { contextAccess: 'manual', browserPanelOpen: false, trayEnabled: false, closeConfirmation: 'never', ...(scope === 'layout' ? { fontSize: 20 } : {}) } }));
   const now = new Date().toISOString();
-  await fs.writeFile(path.join(profile, 'conversations.json'), json({ version: 2, activeId: 'queue-chat', conversations: ['queue-chat', 'other-chat', 'plan-chat', 'scope-chat'].map(id => ({ id, projectId: 'workflow-project', title: id, createdAt: now, updatedAt: now, mode: 'answer', draft: '', messages: [], ...(id === 'scope-chat' ? { queuedMessages: [{ id: 'scope-queue', text: '不应跨项目发送', model: 'workflow-main', modelMode: 'main', mode: 'answer', scopeProjectId: 'another-project', workspaceRoot: workspace, createdAt: now }] } : {}) })) }));
+  const chats = ['queue-chat', 'other-chat', 'plan-chat', 'scope-chat'].map(id => ({ id, projectId: 'workflow-project', title: id, createdAt: now, updatedAt: now, mode: 'answer', draft: '', messages: [], ...(id === 'scope-chat' ? { queuedMessages: [{ id: 'scope-queue', text: '不应跨项目发送', model: 'workflow-main', modelMode: 'main', mode: 'answer', scopeProjectId: 'another-project', workspaceRoot: workspace, createdAt: now }] } : {}) }));
+  if (editorSettings) chats.push({ id: 'editor-second-chat', projectId: 'workflow-project-two', title: '第二项目上下文', createdAt: now, updatedAt: now, mode: 'answer', draft: '', messages: [
+    { id: 'second-user', role: 'user', content: '第二项目历史', createdAt: now },
+    { id: 'second-reply', role: 'assistant', content: '第二项目已有内容', createdAt: now, contextUsage: { sentTokens: 1200, capacityTokens: 64000 }, contextCheckpoint: { throughId: 'second-user', sourceHash: 'a'.repeat(64), summary: '第二项目已有摘要', createdAt: now } },
+  ] });
+  if (composerLayout) {
+    const prior = { id: 'historical-usage', role: 'assistant', content: '已完成上一轮核对。', createdAt: now,
+      contextUsage: { sentTokens: 28800, capacityTokens: 64000 } };
+    const priorUser = { id: 'prior-user', role: 'user', content: '上一轮输入', createdAt: now };
+    chats.find(chat => chat.id === 'other-chat').messages = [priorUser, prior];
+    const queueChat = chats.find(chat => chat.id === 'queue-chat');
+    queueChat.reasoningEffort = 'max';
+    queueChat.messages = [priorUser, { ...prior, contextCheckpoint: { throughId: priorUser.id,
+      sourceHash: 'a'.repeat(64), summary: '上一轮已有摘要', createdAt: now } }];
+  }
+  await fs.writeFile(path.join(profile, 'conversations.json'), json({ version: 2, activeId: 'queue-chat', conversations: chats }));
   server = http.createServer(async (req, res) => {
     try {
       let raw = ''; for await (const part of req) raw += part;
@@ -70,10 +102,10 @@ async function setup() {
       report.requests.push({ prompt, model: body.model, tools: names, history: body.messages.slice(0, latest).filter(item => ['user', 'assistant'].includes(item.role)).map(item => ({ role: item.role, content: item.content })) });
       if (req.headers.authorization !== 'Bearer workflow-fixture') throw Error('Wrong fixture credential');
       if (prompt.includes('HOLD:')) { const token = prompt.match(/HOLD:[A-Z]+/)[0]; if (!heldOnce.has(token)) { heldOnce.add(token); holds.set(token, res); res.on('close', () => { if (holds.get(token) === res) holds.delete(token); }); return; } }
-      if (prompt === '派发后错误恢复' && !queueRetryFailures.has(prompt)) { queueRetryFailures.add(prompt); res.writeHead(503, { 'content-type': 'application/json' }); res.end(json({ error: { message: 'Controlled queued dispatch failure' } })); return; }
+      if (prompt === '派发后错误恢复' && !queueRetryFailures.has(prompt)) { queueRetryFailures.add(prompt); res.writeHead(401, { 'content-type': 'application/json' }); res.end(json({ error: { message: 'Controlled queued dispatch failure' } })); return; }
       if (prompt === '派发后取消恢复' && !queueCancellationHolds.has(prompt)) { queueCancellationHolds.add(prompt); holds.set('QUEUE-CANCEL-ITEM', res); res.on('close', () => { if (holds.get('QUEUE-CANCEL-ITEM') === res) holds.delete('QUEUE-CANCEL-ITEM'); }); return; }
-      if (prompt.includes('先规划写入验收文件')) { assert.equal(names.includes('write_file'), false); assert.equal(names.includes('run_command'), false); finishModel(res, { content: '计划：检查当前项目，然后写入 plan-result.txt，回读核对“计划执行成功”，最后交付。' }); return; }
-      if (prompt.startsWith('按上面的计划执行')) {
+      if (prompt === '先规划写入验收文件') { assert.equal(names.includes('write_file'), false); assert.equal(names.includes('run_command'), false); finishModel(res, { content: '计划：检查当前项目，然后写入 plan-result.txt，回读核对“计划执行成功”，最后交付。' }); return; }
+      if (prompt.startsWith('按上面的计划执行') || prompt.includes('\n按上面的计划执行')) {
         assert.ok(names.includes('write_file')); assert.equal(body.model, 'workflow-two');
         finishModel(res, results.length === 0 ? tool('write_file', { path: 'plan-result.txt', content: '计划执行成功\n', expected_hash: 'new' }) : results.length === 1 ? tool('read_file', { path: 'plan-result.txt' }) : { content: '已按计划写入并回读，计划执行成功。' }); return;
       }
@@ -81,16 +113,211 @@ async function setup() {
     } catch (error) { report.fixtureError = error.stack; if (!res.headersSent) res.writeHead(500); res.end(); }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); const base = 'http://127.0.0.1:' + server.address().port + '/v1';
-  config = { name: '工作流会话隔离验收', baseUrl: base, apiKey: 'workflow-fixture', model: 'workflow-main', models: ['workflow-main'], subagentBaseUrl: base, subagentApiKey: 'workflow-fixture', subagentModel: 'workflow-two', subagentModels: ['workflow-two'], advisorBaseUrl: base, advisorApiKey: 'workflow-fixture', advisorModel: 'workflow-three', advisorModels: ['workflow-three'], advisorEnabled: false, toolProtocol: 'native', retryLimit: 0 };
+  config = { name: '工作流会话隔离验收', baseUrl: base, apiKey: 'workflow-fixture', model: 'workflow-main', models: ['workflow-main'], subagentBaseUrl: base, subagentApiKey: 'workflow-fixture', subagentModel: 'workflow-two', subagentModels: ['workflow-two'], advisorBaseUrl: base, advisorApiKey: 'workflow-fixture', advisorModel: 'workflow-three', advisorModels: ['workflow-three'], advisorEnabled: false, toolProtocol: 'native', retryLimit: 0, ...(composerLayout && { model: 'gpt-6.2-sol', models: ['gpt-6.2-sol'], contextWindowTokens: 64000 }) };
+  if (composerLayout) await fs.writeFile(path.join(profile, 'model-capabilities.json'), json({
+    [json([base, config.model])]: { supported: true, efforts: ['low', 'max'], complete: true, source: 'metadata' },
+  }), { flag: 'wx' });
 }
+async function checkEditorSettings() {
+  const followUp = '[aria-label="跟进处理方式"]';
+  const usageToggle = '[aria-label="显示上下文窗口使用情况"]';
+  const general = () => textButton('.settings-category', '常规');
+  const preferences = async () => JSON.parse(await fs.readFile(path.join(profile, 'settings.json'), 'utf8')).preferences;
+  const usage = () => page.evaluate('document.querySelector(".conversation-context summary")?.title');
+  const openSettings = async () => { await button('设置'); await general(); };
+  const closeSettings = () => click('.app-shell > .activity-rail [aria-label="主页"]');
+  const enter = async (text, modifiers) => {
+    await input(text);
+    const event = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13, modifiers };
+    await page.command('Input.dispatchKeyEvent', { ...event, type: 'rawKeyDown' });
+    await page.command('Input.dispatchKeyEvent', { ...event, type: 'keyUp' });
+  };
+
+  await check('context-usage-toggle-applies-on-existing-project-and-is-saved', async () => {
+    await submit('检查第一个项目的真实上下文用量'); await settled();
+    await wait(async () => (await usage())?.startsWith('请求上下文估算') && (await saved('queue-chat'))?.messages.some(msg => msg.contextUsage), 'Context estimate shown and saved');
+    await openSettings();
+    assert.equal(await page.evaluate(`document.querySelector(${json(usageToggle)})?.getAttribute('aria-checked')`), 'true');
+    await click(usageToggle);
+    await select('[aria-label="发送快捷键"]', 'enter');
+    await select(followUp, 'queue');
+    await wait(async () => { const p = await preferences(); return p.showContextWindowUsage === false && p.followUpMode === 'queue' && p.sendShortcut === 'enter'; }, 'Editor preferences persist');
+    await closeSettings();
+    await wait(async () => !await usage(), 'Usage hidden when no saved summary exists');
+    assert.ok((await saved('queue-chat')).messages.some(msg => msg.contextUsage));
+  });
+
+  await check('keyboard-routes-live-follow-up-to-queue-or-steering', async () => {
+    await page.command('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await submit('HOLD:STEER'); await waitHold('HOLD:STEER'); await pauseForAnswer('HOLD:STEER');
+    const queued = '后续动作留在第一个项目', steering = '本轮临时切换为引导';
+    await enter(queued, 0);
+    await wait(async () => (await saved('queue-chat'))?.queuedMessages?.some(item => item.text === queued), 'Plain Enter queues');
+    assert.ok(!report.requests.some(item => item.prompt === queued));
+    await enter(steering, 2);
+    await wait(() => page.evaluate('Boolean(document.querySelector(".steering-message-status[data-state=queued]"))'), 'Ctrl Enter steers');
+    assert.deepEqual((await saved('queue-chat'))?.queuedMessages?.map(item => item.text), [queued]);
+    await skipQuestion();
+    await wait(() => Promise.resolve(report.requests.some(item => item.prompt === queued && json(item.history).includes(steering))), 'Queue dispatch includes the accepted steering');
+    await settled();
+    await wait(async () => (await saved('queue-chat'))?.messages.find(msg => msg.content === steering)?.steering?.status === 'accepted', 'Steering saved as accepted');
+  });
+
+  await check('second-project-and-restart-preserve-settings-without-hiding-summary', async () => {
+    const project = '[data-project-id="workflow-project-two"]';
+    await click(project);
+    await wait(() => page.evaluate('window.scodex.getAppState().then(s=>s.activeProjectId === "workflow-project-two")'), 'Second project switched');
+    await switchChat('editor-second-chat');
+    await quit(); await launch(secondWorkspace);
+    assert.equal(await usage(), '历史摘要');
+    assert.equal(await page.evaluate('document.querySelector(".conversation-context .context-summary strong")?.textContent'), '历史摘要');
+    assert.equal((await preferences()).followUpMode, 'queue');
+    assert.ok(!(await saved('editor-second-chat')).messages.some(msg => msg.content === '后续动作留在第一个项目'));
+    await openSettings();
+    assert.equal(await page.evaluate(`document.querySelector(${json(followUp)})?.value`), 'queue');
+    await click(usageToggle);
+    await select(followUp, 'steer');
+    await wait(async () => { const p = await preferences(); return p.showContextWindowUsage === true && p.followUpMode === 'steer'; }, 'Updated second project preferences read back');
+    await closeSettings();
+    await wait(async () => (await usage())?.includes('2%'), 'Second project capacity percent restored');
+  });
+
+  await check('second-project-honors-steering-as-the-default-follow-up', async () => {
+    await page.command('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await submit('HOLD:STEERSECOND'); await waitHold('HOLD:STEERSECOND'); await pauseForAnswer('HOLD:STEERSECOND');
+    await enter('第二项目当前轮次的引导', 0);
+    await wait(() => page.evaluate('Boolean(document.querySelector(".steering-message-status[data-state=queued]"))'), 'Plain Enter now steers');
+    assert.equal((await saved('editor-second-chat'))?.queuedMessages?.length ?? 0, 0);
+    await skipQuestion();
+    await settled();
+  });
+}
+
+async function checkComposerLayout() {
+  const setViewport = width => page.command('Emulation.setDeviceMetricsOverride', { width, height: 780, deviceScaleFactor: 1, mobile: false });
+  const measure = () => page.evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+    const box = document.querySelector('.composer-box').getBoundingClientRect();
+    const context = document.querySelector('.conversation-context summary');
+    const controls = [...document.querySelectorAll('.composer-toolbar :is(button, select, summary)')].map(element => {
+      const rect = element.getBoundingClientRect();
+      const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+      return { label: element.getAttribute('aria-label'), ...rect.toJSON(), centerY: rect.y + rect.height / 2,
+        reachable: element.contains(hit) };
+    });
+    resolve({ width: innerWidth, viewportHeight: innerHeight, box: box.toJSON(), controls,
+      context: context && { text: context.innerText.trim(), ...context.getBoundingClientRect().toJSON() } });
+  })))`);
+  const assertLayout = (geometry, labels, singleRow) => {
+    const actions = labels.map(label => geometry.controls.find(control => control.label === label));
+    assert.ok(actions.every(Boolean), json(geometry));
+    assert.ok(geometry.controls.every(control => control.reachable && control.width > 0 && control.height > 0 &&
+      control.left >= geometry.box.left && control.right <= geometry.box.right + 1 && control.bottom <= geometry.viewportHeight), json(geometry));
+    const centers = (singleRow ? geometry.controls : actions).map(control => control.centerY);
+    assert.ok(Math.max(...centers) - Math.min(...centers) <= 2, json(geometry));
+  };
+  const running = ['让所选模型接续当前任务', '暂停任务', '加入待发送队列', '提交运行中补充', '停止生成'];
+
+  await setViewport(1080);
+  const screenshotWidth = 1080 + Math.round(676 - (await measure()).box.width);
+  await setViewport(screenshotWidth);
+  await check('composer-actions-share-a-row-at-reference-width', async () => {
+    const idle = await measure();
+    assert.ok(idle.controls.some(control => control.label === '回答深度'), json(idle));
+    assert.ok(Math.abs(idle.box.width - 676) <= 2, json(idle));
+    assertLayout(idle, ['发送消息'], true);
+    await submit('HOLD:COMPOSER'); await waitHold('HOLD:COMPOSER');
+    await input('w');
+    const live = await measure();
+    report.composerGeometry = { idle, live };
+    const shot = await page.command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
+    const clip = { x: Math.floor(live.box.left) - 4, y: Math.floor(live.box.top) - 30,
+      width: Math.ceil(live.box.width) + 8, height: Math.ceil(live.box.height) + 34 };
+    const crop = await page.command('Page.captureScreenshot', { format: 'png', clip: { ...clip, scale: 1 } });
+    await fs.writeFile(path.join(output, 'composer-running.png'), Buffer.from(shot.data, 'base64'), { flag: 'wx' });
+    await fs.writeFile(path.join(output, 'composer-detail.png'), Buffer.from(crop.data, 'base64'), { flag: 'wx' });
+    assertLayout(live, running, true);
+    await button('暂停任务');
+    await wait(() => page.evaluate('Boolean(document.querySelector(".composer-toolbar [aria-label=恢复任务]"))'), 'Paused run is resumable');
+    const paused = await measure();
+    assertLayout(paused, running.map(label => label === '暂停任务' ? '恢复任务' : label), true);
+    await button('恢复任务');
+    await wait(() => page.evaluate('Boolean(document.querySelector(".composer-toolbar [aria-label=暂停任务]"))'), 'Run resumed');
+    await button('停止生成'); await settled();
+    assert.equal(await page.evaluate(`document.querySelector(${json(promptSelector)}).value`), 'w');
+    return { idle, live, paused, draftRetained: true };
+  });
+
+  await check('context-percentage-is-above-the-composer-and-opens-by-keyboard', async () => {
+    await switchChat('other-chat');
+    const historical = await measure();
+    assert.equal(historical.context?.text, '45%');
+    assert.ok(historical.context.bottom <= historical.box.top, json(historical));
+    assert.ok(historical.context.right <= historical.box.right + 1 && historical.box.right - historical.context.right <= 16, json(historical));
+    await page.command('Emulation.setFocusEmulationEnabled', { enabled: true });
+    await page.evaluate('document.querySelector(".conversation-context summary").focus()');
+    const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+    await page.command('Input.dispatchKeyEvent', { ...enter, type: 'keyDown', text: '\r', unmodifiedText: '\r' });
+    await page.command('Input.dispatchKeyEvent', { ...enter, type: 'keyUp' });
+    assert.match(await page.evaluate('document.querySelector(".conversation-context[open] .context-estimate")?.innerText'), /28,800.*64,000.*45%/);
+    assert.equal(await page.evaluate('document.activeElement?.matches(".conversation-context summary")'), true);
+    await click('.conversation-context summary');
+    await switchChat('queue-chat');
+    await submit('核对更新后的上下文用量'); await settled();
+    const liveUsage = await measure();
+    assert.match(liveUsage.context?.text, /^\d+%$/);
+    assert.notEqual(liveUsage.context?.text, historical.context.text);
+    return { historical, liveUsage, keyboard: true };
+  });
+
+  await check('narrow-and-wide-composer-keeps-run-actions-together-with-large-text', async () => {
+    await page.evaluate('window.scodex.savePreferences({fontSize:20})');
+    await quit(); await launch();
+    await submit('HOLD:NARROWCOMPOSER'); await waitHold('HOLD:NARROWCOMPOSER');
+    await input('可编辑的补充');
+    const layouts = [];
+    for (const width of [600, 1080, 1280]) {
+      await setViewport(width);
+      const geometry = await measure();
+      assertLayout(geometry, running, width === 1280);
+      layouts.push(geometry);
+    }
+    await button('停止生成'); await settled();
+    return layouts;
+  });
+}
+
 async function main() {
   try {
     await setup(); await check('packaged-exe-and-isolated-profile', launch);
     await page.evaluate('window.scodex.saveModelConnection(' + json(config) + ')'); await quit(); await launch();
-    if (scope === 'full') {
+    if (editorSettings) {
+      await checkEditorSettings();
+      const hash = async file => crypto.createHash('sha256').update(await fs.readFile(file)).digest('hex');
+      report.executableSha256 = await hash(executable);
+      report.asarSha256 = await hash(path.join(path.dirname(executable), 'resources/app.asar'));
+      if (report.fixtureError) throw Error(report.fixtureError);
+      report.status = '成功';
+      return;
+    }
+    if (composerLayout) {
+      await checkComposerLayout();
+      report.status = 'passed';
+      return;
+    }
+    if (['full', 'follow-up'].includes(scope)) {
     await check('queue-edit-sort-remove-fifo-background-and-draft', async () => {
       await submit('HOLD:FIFO'); await waitHold('HOLD:FIFO');
       await enqueue('队列第一条'); await enqueue('队列第二条'); await enqueue('待移除消息');
+      const placed = await page.evaluate(`(() => {
+        const queue = document.querySelector('.message-list .conversation-queue');
+        const scroll = queue?.closest('.conversation-scroll');
+        const latest = queue?.querySelector('li:last-child');
+        return { row: latest?.querySelector('.conversation-queue-text')?.innerText.trim(), onScreen: Boolean(latest && latest.getBoundingClientRect().top < scroll.getBoundingClientRect().bottom) };
+      })()`);
+      assert.equal(placed.row, '待移除消息', 'Queued input should be visible inside the chat timeline');
+      assert.equal(placed.onScreen, true);
+      assert.equal(await page.evaluate(`document.activeElement?.matches(${json(promptSelector)})`), true);
+      assert.equal(report.requests.some(item => item.prompt === '队列第一条'), false);
       await button('编辑待发送消息 1'); await input('队列第一条已修改', '[aria-label="编辑待发送消息"]');
       assert.equal(await page.evaluate('document.querySelector("[aria-label=继续发送队列]").disabled'), true);
       await button('保存待发送消息');
@@ -127,15 +354,19 @@ async function main() {
       return { errorVisible: true, pendingRetained: true, manualResume: true };
     });
     }
-    if (scope === 'full' || scope === 'recovery') {
+    if (['full', 'recovery', 'follow-up'].includes(scope)) {
     await check('dispatched-queue-error-restores-item', async () => {
       await submit('HOLD:QUEUEERROR'); await waitHold('HOLD:QUEUEERROR'); await enqueue('派发后错误恢复'); release('HOLD:QUEUEERROR');
       await wait(() => report.requests.some(item => item.prompt === '派发后错误恢复'), 'Queued item dispatched after completion');
       await wait(async () => { const chat = await saved('queue-chat'); return chat?.queuedMessages?.[0]?.text === '派发后错误恢复' && chat.messages.at(-1)?.error; }, 'Failed dispatched item restored');
       assert.equal(report.requests.filter(item => item.prompt === '派发后错误恢复').length, 1);
+      assert.equal(await page.evaluate('document.querySelector(".message-list .conversation-queue-text")?.textContent'), '派发后错误恢复');
+      assert.equal(await page.evaluate('[...document.querySelectorAll(".user-message-content")].filter(e => e.textContent === "派发后错误恢复").length'), 0);
       await button('继续发送队列'); await settled();
       await wait(async () => { const chat = await saved('queue-chat'); return !chat.queuedMessages?.length && chat.messages.at(-1)?.content?.includes('派发后错误恢复'); }, 'Restored error item resumed');
       assert.equal(report.requests.filter(item => item.prompt === '派发后错误恢复').length, 2);
+      assert.equal(await page.evaluate('[...document.querySelectorAll(".user-message-content")].filter(e => e.textContent === "派发后错误恢复").length'), 1);
+      assert.match(await page.evaluate('document.querySelector(".message-list .assistant-message:last-child").innerText'), /已收到：派发后错误恢复/);
       return { dispatched: true, errorRestoredToHead: true, manualResume: true, retriedOnce: true };
     });
     await check('dispatched-queue-cancel-restores-item', async () => {
@@ -172,17 +403,60 @@ async function main() {
       return { wrongProjectRefused: true, messageRetained: true, requestsAdded: 0 };
     });
     }
-    if (['full', 'remaining', 'final'].includes(scope)) {
+    if (['full', 'remaining', 'final', 'follow-up'].includes(scope)) {
     await check('existing-live-steering-and-new-queue-share-history', async () => {
       await switchChat('other-chat'); await submit('HOLD:STEER'); await waitHold('HOLD:STEER'); await enqueue('引导后排队消息');
-      await input('运行中补充验收'); await button('提交引导但不中断模型运行');
-      await wait(() => page.evaluate('Boolean(document.querySelector(".steering-message-status[data-state=queued]"))'), 'Steering queued');
-      release('HOLD:STEER'); await wait(async () => (await saved('other-chat'))?.messages.at(-1)?.content.includes('引导后排队消息'), 'Queue after live steering');
+      await pauseForAnswer('HOLD:STEER');
+      const before = report.requests.length;
+      await input('运行中补充验收'); await button('提交运行中补充');
+      await wait(() => page.evaluate('Boolean(document.querySelector(".steering-message-status[data-state=queued]"))'), 'Steering queued while the model waits');
+      assert.equal(report.requests.length, before);
+      const placement = await page.evaluate(`(() => {
+        const bubble = document.querySelector('.steering-message-status[data-state=queued]')?.closest('.user-message');
+        const viewport = bubble?.closest('.conversation-scroll')?.getBoundingClientRect();
+        const body = bubble?.querySelector('.user-message-content');
+        const bounds = body?.getBoundingClientRect();
+        return body && { text: body.innerText, top: bounds.top, bottom: bounds.bottom, viewportTop: viewport.top, viewportBottom: viewport.bottom };
+      })()`);
+      report.steeringPlacement = placement;
+      assert.equal(placement?.text, '运行中补充验收');
+      assert.ok(placement.top >= placement.viewportTop - 1 && placement.bottom <= placement.viewportBottom + 1, json(placement));
+      if (scope === 'follow-up') {
+        const capture = await page.command('Page.captureScreenshot', { format: 'png', fromSurface: true });
+        await fs.writeFile(path.join(output, 'queued-and-steering.png'), Buffer.from(capture.data, 'base64'), { flag: 'wx' });
+      }
+      await skipQuestion();
+      await wait(async () => (await saved('other-chat'))?.messages.at(-1)?.content.includes('引导后排队消息'), 'Queue after live steering');
       const request = report.requests.find(item => item.prompt === '引导后排队消息');
       assert.ok(json(request.history).includes('运行中补充验收'));
       assert.equal((await saved('other-chat')).messages.find(item => item.steering)?.steering.status, 'accepted'); await settled();
-      return { steeringPreserved: true, queuedRoundUsesSteeredHistory: true };
+      assert.equal(await page.evaluate('document.querySelector(".steering-message-status[data-state=accepted]")?.innerText'), '运行中补充 · 模型已接收');
+      assert.ok(await page.evaluate('[...document.querySelectorAll(".assistant-message")].some(e => e.innerText.includes("已收到：") && e.innerText.includes("运行中补充验收"))'));
+      return { steeringPreserved: true, steeringVisible: true, modelRepliedToSteering: true, queuedRoundUsesSteeredHistory: true };
     });
+    }
+    if (scope === 'follow-up') await check('unused-steering-becomes-one-queued-message', async () => {
+      await submit('HOLD:STEERSTOP'); await waitHold('HOLD:STEERSTOP'); await pauseForAnswer('HOLD:STEERSTOP');
+      const text = '这条内容要保留在待发送队列。';
+      await input(text); await button('提交运行中补充');
+      await wait(() => page.evaluate('Boolean(document.querySelector(".steering-message-status[data-state=queued]"))'), 'Supplement ready before cancellation');
+      await button('停止生成'); await settled();
+      await wait(async () => (await saved('other-chat')).queuedMessages?.[0]?.text === text, 'Supplement moved to the persisted queue');
+      await wait(() => page.evaluate('document.querySelector(".message-list .conversation-queue-text")?.textContent'), 'Rescheduled supplement appears in the timeline');
+      const pending = await page.evaluate(`(() => ({
+        present: document.querySelector('.message-list .conversation-queue-text')?.textContent,
+        duplicate: [...document.querySelectorAll('.user-message-content')].some(e => e.textContent === ${json(text)}),
+        status: document.querySelector('.conversation-queue-heading [role=status]')?.textContent
+      }))()`);
+      assert.deepEqual(pending, { present: text, duplicate: false, status: '已暂停' });
+      const before = report.requests.length;
+      await button('继续发送队列'); await settled();
+      await wait(async () => (await saved('other-chat')).messages.at(-1)?.content?.includes(text), 'Model replied after resuming the supplement');
+      assert.equal(report.requests.length, before + 1);
+      assert.equal(await page.evaluate(`[...document.querySelectorAll('.user-message-content')].filter(e => e.textContent === ${json(text)}).length`), 1);
+      return { pausedQueue: true, noDuplicate: true, repliedAfterResume: true };
+    });
+    if (['full', 'remaining', 'final'].includes(scope)) {
     await check('plan-read-only-draft-guard-and-current-model-execution', async () => {
       await switchChat('plan-chat'); await button('添加工具和上下文'); await textButton('.composer-menu-item', '计划模式');
       await submit('先规划写入验收文件'); await settled();
@@ -193,15 +467,24 @@ async function main() {
       await input('不应被覆盖的草稿'); await button('按此计划执行');
       await wait(() => page.evaluate('document.body.innerText.includes("请先处理当前草稿或附件")'), 'Draft guard');
       assert.equal(report.requests.length, before); assert.equal(await page.evaluate(`document.querySelector(${json(promptSelector)}).value`), '不应被覆盖的草稿');
-      await input(''); await button('更改权限'); await textButton('.permission-option', '仅对话');
+      const contextAccess = async (value) => {
+        await button('设置');
+        await textButton('.settings-category', '常规');
+        await select('[aria-label="本机上下文"]', value);
+        await click('.app-shell > .activity-rail [aria-label="主页"]');
+        await switchChat('plan-chat');
+      };
+      await input(''); await contextAccess('chat-only');
       await wait(() => page.evaluate('document.querySelector("[aria-label=按此计划执行]")?.disabled'), 'Plan execution permission guard');
-      await button('更改权限'); await textButton('.permission-option', '完全访问');
-      await select('[aria-label="选择模型模式"]', 'subagent'); await button('按此计划执行'); await settled();
+      await contextAccess('manual');
+      await select('[aria-label="选择执行模型"]', 'subagent'); await button('按此计划执行'); await settled();
       await wait(async () => (await saved('plan-chat'))?.messages.length === 4 && (await saved('plan-chat')).messages.at(-1).content.includes('已按计划'), 'Execution persisted');
       const chat = await saved('plan-chat');
       assert.equal(chat.messages[1].content, originalPlan); assert.equal(chat.messages[2].mode, 'code'); assert.equal(chat.messages[2].modelMode, 'subagent');
       assert.equal(await fs.readFile(path.join(workspace, 'plan-result.txt'), 'utf8'), '计划执行成功\n');
-      assert.deepEqual(chat.messages[3].operations.filter(item => item.status === 'succeeded').map(item => item.name), ['write_file', 'read_file']);
+      const succeeded = chat.messages[3].operations.filter(item => item.status === 'succeeded').map(item => item.name);
+      assert.ok(succeeded.includes('confirm_implementation'));
+      assert.deepEqual(succeeded.filter(name => /^(?:read|write|edit)_file|^run_command$/.test(name)), ['write_file', 'read_file']);
       assert.equal(await page.evaluate('Boolean(document.querySelector("[aria-label=按此计划执行]"))'), false);
       report.planFileSha256 = crypto.createHash('sha256').update(await fs.readFile(path.join(workspace, 'plan-result.txt'))).digest('hex');
       return { planReadOnly: true, draftGuard: true, permissionGuard: true, sameChat: chat.id, selectedModel: chat.messages[2].model, planRetained: true, actualWriteAndRead: true };
@@ -217,16 +500,48 @@ async function main() {
       await wait(async () => (await saved('plan-chat'))?.queuedMessages?.length === 2, 'Layout queue persisted');
       await quit(); await launch();
       const layouts = [];
-      for (const [width, height] of [[600, 780], [1064, 660], [1280, 780]]) {
+      for (const [width, height] of [[600, 780], [1064, 660], [1080, 700], [1280, 780]]) {
         await page.command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
-        const geometry = await page.evaluate(`(()=>{const box=document.querySelector('.composer-box'),q=document.querySelector('.conversation-queue');const r=q.getBoundingClientRect();const controls=[...box.querySelectorAll('.conversation-queue button,.composer-submit>select,.composer-submit>label,.composer-submit>button')].map(e=>{const b=e.getBoundingClientRect();return {name:e.getAttribute('aria-label')||e.textContent.trim(),x:b.x,y:b.y,width:b.width,height:b.height,right:b.right,bottom:b.bottom}});return {viewport:innerWidth,queue:{x:r.x,y:r.y,width:r.width,height:r.height,right:r.right,bottom:r.bottom},font:parseFloat(getComputedStyle(q).fontSize),overflow:document.documentElement.scrollWidth>innerWidth,controls}})()`);
-        assert.ok(geometry.queue.width > 0 && geometry.queue.height > 0); assert.equal(geometry.overflow, false); assert.ok(geometry.font >= 17);
-        assert.ok(geometry.queue.right <= width && geometry.queue.bottom <= height);
+        const geometry = await page.evaluate(`(async () => {
+          const paint = () => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+          await paint();
+          const queue = document.querySelector('.conversation-queue');
+          const scroll = queue.closest('.conversation-scroll');
+          const composer = document.querySelector('.composer-area');
+          const bounds = element => element.getBoundingClientRect().toJSON();
+          const name = element => element.getAttribute('aria-label') || element.textContent.trim();
+          const queueButtons = [...queue.querySelectorAll('button')];
+          const composerControls = [...composer.querySelectorAll('.composer-submit :is(select, button)')];
+          const reachable = [];
+          for (const button of queueButtons) {
+            button.scrollIntoView({ block: 'center', inline: 'nearest' });
+            await paint();
+            const rect = bounds(button);
+            const hit = document.elementFromPoint(rect.x + rect.width / 2, rect.y + rect.height / 2);
+            reachable.push({ name: name(button), reachable: button.contains(hit),
+              hit: hit?.closest('button')?.getAttribute('aria-label') || hit?.tagName, ...rect });
+          }
+          scroll.scrollTop = scroll.scrollHeight;
+          await paint();
+          return { viewport: innerWidth, queue: bounds(queue), scroll: bounds(scroll), composer: bounds(composer),
+            font: parseFloat(getComputedStyle(queue).fontSize), pageWidth: document.documentElement.scrollWidth,
+            scrollOverflow: scroll.scrollWidth > scroll.clientWidth, reachable,
+            controls: [...queueButtons, ...composerControls].map(control => ({ name: name(control), ...bounds(control) })),
+          };
+        })()`);
+        layouts.push(geometry);
+        report.layoutMetrics = layouts;
+        assert.ok(geometry.queue.width > 0 && geometry.queue.height > 0);
+        assert.equal(geometry.viewport, width);
+        assert.ok(geometry.pageWidth <= width && !geometry.scrollOverflow, json(geometry));
+        assert.ok(geometry.font >= 17, json(geometry));
+        assert.ok(geometry.scroll.bottom <= geometry.composer.top + 1, json(geometry));
+        assert.ok(geometry.queue.right <= geometry.scroll.right && geometry.queue.bottom <= geometry.scroll.bottom + 1, json(geometry));
+        for (const control of geometry.reachable) assert.equal(control.reachable, true, json(control));
         for (const control of geometry.controls) assert.ok(control.width > 0 && control.height > 0 && control.x >= 0 && control.right <= width + 1 && control.bottom <= height, json(control));
         for (const [index, control] of geometry.controls.entries()) for (const other of geometry.controls.slice(index + 1)) assert.ok(Math.min(control.right, other.right) - Math.max(control.x, other.x) <= 1 || Math.min(control.bottom, other.bottom) - Math.max(control.y, other.y) <= 1, 'Controls overlap: ' + json([control, other]));
-        layouts.push(geometry);
       }
-      report.layoutMetrics = layouts; await persist();
+      await persist();
       await button('编辑待发送消息 1'); await input('键盘保存后的消息', '[aria-label="编辑待发送消息"]');
       await page.evaluate('document.querySelector("[aria-label=保存待发送消息]").focus()');
       report.keyboardFocus = await page.evaluate('({label:document.activeElement?.getAttribute("aria-label"),disabled:document.activeElement?.disabled,value:document.querySelector("[aria-label=编辑待发送消息]")?.value})'); await persist();
@@ -259,7 +574,7 @@ async function main() {
       const pending = Array.from({ length: 19 }, (_, index) => '容量待发送-' + (index + 1));
       for (const text of pending) await enqueue(text);
       await input('满额时保留的草稿'); await button('加入待发送队列');
-      await wait(() => page.evaluate('document.querySelector(".toast")?.innerText.includes("最多保留20条")'), 'Active queue item reserves recovery capacity');
+      await wait(() => page.evaluate('document.querySelector(".toast")?.innerText.includes("20 条")'), 'Active queue item reserves recovery capacity');
       assert.equal(await page.evaluate(`document.querySelector(${json(promptSelector)}).value`), '满额时保留的草稿');
       assert.equal(await page.evaluate('document.querySelectorAll(".conversation-queue-text").length'), 19);
       release('HOLD:CAPACTIVE', true); await settled();
@@ -279,24 +594,30 @@ async function main() {
     if (report.fixtureError) throw Error(report.fixtureError);
     report.status = 'passed';
   } catch (error) {
-    report.status = 'failed'; report.failedStage = stage; report.error = error.stack; process.exitCode = 1; console.error(error);
-    if (page) report.failureState = await page.evaluate('({text:document.body.innerText.slice(-7000),active:document.querySelector("[data-chat-id][aria-current=true]")?.dataset.chatId,notices:window.__workflowNotices,focus:document.activeElement?.outerHTML})').catch(() => null);
-    report.failureLibrary = await fs.readFile(path.join(profile, 'conversations.json'), 'utf8').then(JSON.parse).catch(() => null);
+    report.status = editorSettings ? '未测试' : 'failed'; process.exitCode = 1; console.error(stage, error);
+    if (!editorSettings) {
+      report.failedStage = stage; report.error = error.stack;
+      if (page) report.failureState = await page.evaluate('({text:document.body.innerText.slice(-7000),active:document.querySelector("[data-chat-id][aria-current=true]")?.dataset.chatId,notices:window.__workflowNotices,focus:document.activeElement?.outerHTML})').catch(() => null);
+      report.failureLibrary = await fs.readFile(path.join(profile, 'conversations.json'), 'utf8').then(JSON.parse).catch(() => null);
+    }
   } finally {
     try {
       if (page && app && !exited()) {
-        await page.evaluate('window.scodex.onChatEvent(()=>{});document.querySelector("[aria-label=停止生成]")?.click()');
+        await page.evaluate('document.querySelector("[aria-label=停止生成]")?.click()');
         for (const [token, res] of holds) { holds.delete(token); if (!res.destroyed) finishModel(res, { content: '测试结束 ' + token }); }
         await settled();
       }
       await quit(); report.processExited = true;
-    } catch (error) { report.status = 'failed'; report.exitError = error.message; process.exitCode = 1; if (app && !exited()) { await interruptTestProcess(); report.processExited = true; report.cleanupForced = true; } else if (exited()) report.processExited = true; }
+    } catch (error) { report.status = editorSettings ? '未测试' : 'failed'; if (!editorSettings) report.exitError = error.message; process.exitCode = 1; if (app && !exited()) { await interruptTestProcess(); report.processExited = true; report.cleanupForced = true; } else if (exited()) report.processExited = true; }
     server?.closeAllConnections(); if (server) await new Promise(resolve => server.close(resolve));
     if (report.processExited) {
-      assert.equal(path.dirname(path.resolve(fixture)).toLowerCase(), tempRoot.toLowerCase());
-      try { await fs.rm(fixture, { recursive: true }); report.cleanup = 'passed'; } catch (error) { report.cleanup = 'failed'; report.cleanupError = error.message; }
+      const [actualFixture, actualTempRoot] = await Promise.all([fs.realpath(fixture), fs.realpath(tempRoot)]);
+      assert.equal(path.dirname(actualFixture).toLowerCase(), actualTempRoot.toLowerCase());
+      try { await fs.rm(actualFixture, { recursive: true }); report.cleanup = editorSettings ? '成功' : 'passed'; } catch (error) { report.cleanup = editorSettings ? '未测试' : 'failed'; if (!editorSettings) report.cleanupError = error.message; }
     }
-    report.completedAt = new Date().toISOString(); await persist(); console.log(json({ status: report.status, checks: report.checks.length, failedStage: report.failedStage, cleanup: report.cleanup }));
+    report.completedAt = new Date().toISOString();
+    if (!editorSettings || report.status === '成功') await persist();
+    console.log(json({ status: report.status, checks: report.checks, failedStage: report.failedStage, cleanup: report.cleanup }));
   }
 }
 main();

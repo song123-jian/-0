@@ -23,12 +23,15 @@ test('transient HTTP failure retries once and emits actual usage and attempts', 
   assert.equal(count, 2); assert.equal(result.usage.totalTokens, 12);
   assert.equal(events.filter(e => e.type === 'request-metrics').length, 2);
 });
-test('authentication failures and partial streams are never retried', async () => {
-  for (const type of ['auth', 'partial']) {
-    let count = 0;
-    await assert.rejects(runModelTask({ connection, messages: [], retryDelayMs: 1, fetchImpl: async () => {
-      count++; return type === 'auth' ? new Response('', { status: 401 }) : new Response('data: {"choices":[{"delta":{"content":"部分"}}]}\n\n');
-    } })); assert.equal(count, 1);
+test('authentication fails once while partial streams honor the configured retry limit', async () => {
+  for (const [kind, expectedAttempts] of [['auth', 1], ['partial', 2]]) {
+    const attempts = [];
+    await assert.rejects(runModelTask({ connection, messages: [], retryDelayMs: 1, emit: event => {
+      if (event.type === 'request-metrics') attempts.push(event);
+    }, fetchImpl: async () => kind === 'auth' ? new Response('', { status: 401 })
+      : new Response('data: {"choices":[{"delta":{"content":"部分"}}]}\n\n') }), error => error.resumable === (kind === 'auth' ? undefined : true));
+    assert.equal(attempts.length, expectedAttempts);
+    assert.ok(attempts.every(attempt => attempt.status === 'failed'));
   }
 });
 test('usage ledger persists bounded metadata only, with unknown usage kept distinct', async t => {
@@ -36,21 +39,24 @@ test('usage ledger persists bounded metadata only, with unknown usage kept disti
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-usage-')); t.after(() => fs.rm(root, { recursive: true, force: true }));
   const file = path.join(root, 'usage.json'); const ledger = createUsageLedger(file);
   await ledger.record({ model: 'fixture', status: 'succeeded', durationMs: 25, usage: { inputTokens: 10, outputTokens: 20, totalTokens: 30 }, prompt: 'private', apiKey: 'secret' });
-  await ledger.record({ model: 'fixture', status: 'failed', durationMs: 5 });
+  await ledger.record({ model: 'fixture', status: 'failed', durationMs: 5, httpStatus: 200, networkErrorCode: 'ERR_INCOMPLETE_CHUNKED_ENCODING' });
   const stats = await createUsageLedger(file).get();
   assert.equal(stats.requests, 2); assert.equal(stats.unknownUsage, 1); assert.equal(stats.totalTokens, 30);
-  assert.doesNotMatch(await fs.readFile(file, 'utf8'), /private|secret/);
+  assert.equal(stats.records[0].networkErrorCode, 'ERR_INCOMPLETE_CHUNKED_ENCODING');
+  await ledger.record({ model: 'fixture', status: 'failed', networkErrorCode: 'ERR_CONTENT_LENGTH_MISMATCH, PRIVATE_UPSTREAM' });
+  assert.equal((await ledger.get()).records[0].networkErrorCode, undefined);
+  assert.doesNotMatch(await fs.readFile(file, 'utf8'), /private|secret|PRIVATE_UPSTREAM/);
 });
 
 test('usage ledger persists independent proposal and review stages', async t => {
   const { createUsageLedger } = require('../electron/model-usage.cjs');
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-debate-usage-')); t.after(() => fs.rm(root, { recursive: true, force: true }));
   const file = path.join(root, 'usage.json'); const ledger = createUsageLedger(file);
-  for (const stage of ['debate-proposal', 'debate-review']) await ledger.record({
+  for (const stage of ['debate-proposal', 'debate-review', 'independent-work']) await ledger.record({
     model: 'fixture', role: 'advisor', stage, status: 'succeeded', durationMs: 10,
     usage: { inputTokens: 4, outputTokens: 3, totalTokens: 7 },
   });
   const records = (await createUsageLedger(file).get()).records;
-  assert.deepEqual(records.map(record => record.stage), ['debate-review', 'debate-proposal']);
+  assert.deepEqual(records.map(record => record.stage), ['independent-work', 'debate-review', 'debate-proposal']);
   assert.ok(records.every(record => record.role === 'advisor'));
 });

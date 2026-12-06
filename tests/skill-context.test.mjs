@@ -118,15 +118,15 @@ test('long single-line resources and directory listings remain complete', async 
   assert.equal(last.next_offset, null); assert.equal(page.entries.some(i => i.path.endsWith('.env')), false);
 });
 
-test('full-access file-read policy permits an external package resource', async (t) => {
+test('full-access permits an external package resource while workspace-write keeps its boundary', async (t) => {
   const f = await fixture(t), workspaceRoot = path.join(f.base, 'project'); await fs.mkdir(workspaceRoot);
-  let mode = 'read-only';
+  let mode = 'danger-full-access';
   const tool = await f.create({ authorize: async (operation, input) => {
     const result = evaluatePermission({ sandboxMode: mode, approvalPolicy: 'never' }, { operation, ...input, workspaceRoot });
     if (result.decision !== 'allow') throw new Error('policy denied');
   } });
   assert.equal((await tool.execute('skill_read', { path: 'references/guide.md' })).ok, true);
-  mode = 'workspace-write'; assert.equal((await tool.execute('skill_read', { path: 'references/guide.md' })).ok, true);
+  mode = 'workspace-write'; await assert.rejects(tool.execute('skill_read', { path: 'references/guide.md' }), /policy denied/);
 });
 
 test('cancellation and changed instruction during authorization prevent result delivery', async (t) => {
