@@ -1,5 +1,182 @@
 # 测试交接
 
+## 1.3.180 最近任务批量归档与恢复
+
+目标程序为 Scodex 1.3.180 Windows x64，PE 1.3.180.0。实测环境为 Windows 11 专业版 25H2 x64（26200.8655）、Electron 45.0.0、D 盘 Node 24.17.0，使用 D 盘隔离资料和受控回环模型。EXE 与 ASAR 的 SHA-256、版本和 88 个随包组件载于包清单。[测试程序](../release/Scodex-Workbench-1.3.180-verified/win-unpacked/Scodex工作台.exe) · [包清单](../release/workbench-1.3.180/package-verification.json)
+
+| 范围 | 实际操作、预期和结果 | 状态 |
+| --- | --- | --- |
+| 最近任务投影、搜索与结果 | `node --test tests/recent-tasks.test.mjs tests/chat-search.test.mjs tests/task-results.test.mjs`，14 项通过。覆盖范围筛选、状态、队列、搜索及产物投影。[定向测试](../release/workbench-1.3.180/targeted-tests.tap) | 通过 |
+| 实际任务和批量操作 | `node tests/recent-tasks-ui.cjs <证据目录>`，指定 1.3.180 EXE。验证甲乙项目并行、待发送保护、780 × 720 下用键盘勾选和指针提交。搜索切换清空选择。在隔离资料中临时阻断原子写入，列表及两项选择保留。解开后归档成功，重启验证归档，再恢复并重启。两个项目消息、归属和 Markdown 产物逐项回读一致。7 项全部通过。[实际 EXE 报告](../release/workbench-1.3.180/recent-ui/recent-tasks-ui.json) | 通过 |
+| 命令权限与 MXC 资源 | `node tests/codex-permissions-ui.cjs <证据目录>`，指定 1.3.180 EXE 和 PSEC 不可用场景。默认状态正确，「请求批准」和「只读」拒绝执行且未产生写入，普通命令退出码 7 正常显示，重启后诊断仍可回读。5 项通过。两件沙箱资源的大小、哈希和执行器签名符合清单，沙箱 ASAR 模块与 1.3.179 字节一致。[权限报告](../release/workbench-1.3.180/permissions-ui/permissions-ui.json) · [包内核对](../release/workbench-1.3.180/asar-verification.json) | 通过 |
+| Windows Shell 入口 | 逐一核对两条正式快捷方式的哈希和目标，再从字节一致的副本追加隔离资料参数并经 Windows Shell 启动。两条入口均启动实际 1.3.180，`runtime-temp` 位于预期 D 盘资料下，IPC 退出，退出码均为 0。默认正式资料配置已回读。[启动记录](../release/workbench-1.3.180/launch-switch.json) | 通过 |
+| PSEC 原生成功路径 | 2026-12-08 回读本机系统版本和交付包，仍为 Windows 11 25H2 x64 `26200.8655`。按 SHA-256 确认 EXE、ASAR 和沙箱资源与既有证据对应。原探测进程退出码为 `0`，JSON 显示 `baseContainerApiPresent: false` 和 `PSEC is not enabled`。D 盘归档的 SHA-512 匹配固定清单，复用离线恢复结果。[本机探测](../release/workbench-1.3.180/package-verification.json) · [离线恢复验证](../release/workbench-1.3.179/offline-resource-verification.json) | 原生成功路径尚未完成验证 |
+
+公网模型和外部连接器未纳入当前场景。两套 EXE 测试进程均退出并清理各自资料副本。本轮 Shell 启动夹具、编译中间文件和构建及测试缓存的实际位置记录在清理清单。回退使用完整 1.3.179 目录和两条备份快捷方式。[清理记录](../release/workbench-1.3.180/cleanup.json) · [项目交接](HANDOFF.md#13180-最近任务批量归档与恢复)
+
+### 原生沙箱复测
+
+1. 在 Windows x64 验收主机准备完整的 1.3.180 目录包及配套源码。Windows 11 25H2 至少需要构建 `26200.9278`。从实际包目录运行 `& '.\resources\windows-command-sandbox\wxc-exec.exe' --probe`，确认 `probes.baseContainerApiPresent` 为 `true` 且 ProcessContainer 状态正常。[系统要求](../README.md#windows-command-sandbox)
+2. 从项目根目录用 x64 Node 24 运行 `node --test tests/codex-permissions.test.mjs`。核对原生场景实际通过，包括只读读取与拒写、工作区内写入、越界及受保护文件访问拒绝、回环网络限制、捆绑 Node、输入输出及停止。[定向用例](../tests/codex-permissions.test.mjs)
+3. 将 `SCODEX_PERMISSION_EXE` 指向验收包中的 `Scodex工作台.exe`，设 `SCODEX_PERMISSION_VERSION=1.3.180`、`SCODEX_PERMISSION_BUNDLED=1` 和 `SCODEX_PERMISSION_PSEC_UNAVAILABLE=0`。运行 `node tests/codex-permissions-ui.cjs <独立证据目录>`，核对实际界面的工作区写入、越界和网络拒绝、输出、停止及重启。驱动使用隔离资料和回环模型服务。[实际程序驱动](../tests/codex-permissions-ui.cjs)
+
+## 1.3.179 应用临时目录与产物另存
+
+测试对象为 Scodex Windows x64 目录版 `1.3.179`，PE 版本 `1.3.179.0`。运行环境为 Windows 11 专业版 25H2 x64 `26200.8655`、Electron 45.0.0 和 D 盘 Node 24.17.0。实际功能使用 D 盘隔离资料及受控回环模型，公网模型及连接器尚未验收。[实际程序](../release/Scodex-Workbench-1.3.179-local-profile/win-unpacked/Scodex工作台.exe) · [包与回退清单](../release/workbench-1.3.179/direct-launch-package-verification.json)
+
+| 场景 | 操作、预期及实际结果 | 状态 |
+| --- | --- | --- |
+| 资料目录和产物逻辑 | 执行设备配置、消息文件及任务结果的定向测试。资料入口优先级、路径和产物规则符合预期，25 项通过。[TAP](../release/workbench-1.3.179/direct-launch-targeted-tests.tap) | 通过 |
+| 实际产物和临时目录 | 从实际 EXE 分别验证本机配置和显式资料路径。应用及直接启动的 PowerShell 读到预期临时目录。生成六类产物并验证预览、另存与重启。原生同名确认控件 ID 为 `0`，验收经可见 `是(&Y)` 按钮提交，源和既有同名文件的字节均符合预期。13 项通过，测试实例正常退出。[结果界面记录](../release/workbench-1.3.179/direct-launch-results-ui-native-confirm/results-ui.json) | 通过 |
+| 命令权限和沙箱组件 | 实际 EXE 完成安全默认值、两种受限模式拒绝且未写盘、常规退出码 `7` 和重启后记录持久化共 5 项。随包执行器和许可的大小、SHA-256 符合固定清单，执行器 Microsoft 签名有效。[权限界面](../release/workbench-1.3.179/direct-launch-permissions-ui/permissions-ui.json) · [资源探测](../release/workbench-1.3.179/direct-launch-mxc-probe.json) | 本机拒绝路径通过 |
+| D 盘离线资源补齐 | 使用 Node 24.17.0 和 npm 11.13.0，复用仓库依赖，在 D 盘隔离副本中运行 `npm run prepare:windows-sandbox -- <本地归档>`，启用 npm 离线模式并阻止脚本的下载入口。首次因 Node 预加载路径转义未进入补齐脚本，改用绝对路径中的正斜杠后复测。空目录成功恢复执行器和 MIT 许可，SHA-256 均符合固定清单，Microsoft 签名有效。恢复的执行器报告 `PSEC is not enabled`，原生成功路径待可用环境。[本轮验收与夹具清理记录](../release/workbench-1.3.179/offline-resource-verification.json) | 资源恢复复测通过 |
+| Windows Shell 启动入口 | 回读两条正式快捷方式和备份的哈希、目标、参数和工作目录。对隔离副本附加测试资料及回环调试参数后，以 Windows Shell 分别启动。两次均进入实际 1.3.179 EXE，界面显示 D 盘测试资料和其内的 `runtime-temp`，IPC 正常退出且退出码均为 `0`。测试使用隔离资料。正式资料配置和设备归属另行只读核对。[启动验收](../release/workbench-1.3.179/launcher-smoke.json) | 两条启动路径通过 |
+| 重启后的原生后端探测 | 2026 年 12 月 8 日使用正式包中哈希匹配且签名有效的 `wxc-exec.exe --probe`。探测进程退出码 `0`，能力字段 `baseContainerApiPresent` 为 `false`，返回 `PSEC is not enabled`。[重启后探测与切换记录](../release/workbench-1.3.179/launch-switch.json) | 探测已完成，原生成功路径尚未完成验证 |
+
+在支持 ProcessContainer 且 `--probe` 确认可用的 Windows x64 主机上，使用受控文件复测只读读取与写入拒绝、项目内写入与项目外保护、网络边界、捆绑 Node、输入输出和停止。微软 25H2 版本表列出的最低构建是 `26200.9278`，后端及策略能力仍需以目标主机的探测和实际执行确认。[原生定向用例](../tests/codex-permissions.test.mjs) · [微软平台支持](https://learn.microsoft.com/en-us/windows/apps/develop/mxc/platform-support)
+
+启动夹具与两处缓存已移至手动清理批次。原路径和现存路径见清理记录。1.3.178 完整回退包的 EXE 和 ASAR 哈希与既有清单一致。本轮验收对象为 1.3.179，回退步骤见项目交接。[清理记录](../release/workbench-1.3.179/launcher-cleanup.json) · [项目交接](HANDOFF.md)
+自动审批拦截了包含递归删除的初次验收命令。验收结束后，98 个夹具文件随目录移至 [手动删除目录](../手动删除/mxc-offline-check-87eb00923164417088bdb0436f87c458)，原路径已腾空。
+
+## 1.3.178 产物加入当前对话
+
+实际对象为 [Scodex 工作台 1.3.178 Windows x64](../release/Scodex-Workbench-1.3.178-verified/win-unpacked/Scodex工作台.exe)。环境为 Windows 11 25H2 x64、Electron 45.0.0 和 Node 24.17.0。界面场景使用隔离资料及受控回环模型服务。候选程序哈希与正式入口所指向的 EXE 和 ASAR 哈希相同。[构建标识与组件清单](../release/workbench-1.3.178/package-verification.json)
+
+| 场景与操作 | 预期和实际结果 | 状态 |
+| --- | --- | --- |
+| 资源及目录包 | 执行 `npm run prepare:windows-sandbox` 检查固定资源。正式包与 1.3.177 回退包各 87 个文件和清单哈希一致，随包 MXC 1.1.0 x64 执行器、许可和 Microsoft 签名核验通过。[资源日志](../release/workbench-1.3.178/resource-check.log) · [回读记录](../release/workbench-1.3.178/launch-switch.json) | 通过 |
+| 定向 Node 测试 | 产物、附件、权限及沙箱资源共 30 项，24 项通过、0 项失败，6 项依赖 PSEC 的用例跳过。[定向记录](../release/workbench-1.3.178/targeted-tests.tap) | 已执行项通过 |
+| Windows 构建 | 首次渲染构建因 JSX 多余右括号失败，修正后 `npm run build` 通过。首次打包时 Electron 下载中断，改用已校验的 Electron 45.0.0 本机归档完成 Windows x64 目录包。[前端复建](../release/workbench-1.3.178/renderer-rebuild.log) · [打包日志](../release/workbench-1.3.178/packaging-local-electron.log) | 修复后通过 |
+| 实际 EXE 权限 | 打开命令执行界面，核对默认权限、「请求批准」和「只读」模式。两种受限模式都显示 PSEC 诊断、阻止命令且未写盘。普通退出码 7 显示普通失败，重启保留诊断。[权限报告](../release/workbench-1.3.178/permissions-ui/permissions-ui.json) | 5 项通过 |
+| 实际 EXE 产物附件 | 首轮测试提示被意图判定识别为实施请求，回复阶段终止。将夹具提示改为明确的只读总结，沿用相同 EXE 和附件请求断言。列表批量、预览单件、跨项目拒绝、缺失提示、发送前隔离及发送后文字和图片均按预期。[首轮记录](../release/workbench-1.3.178/results-ui/results-ui.json) · [复测报告](../release/workbench-1.3.178/results-ui-retest/results-ui.json) | 11 项通过 |
+| 快捷入口与启动 | COM 回读 D 盘与开始菜单的程序目标、工作目录和正式资料参数。用 `Start-Process` 启动 D 盘快捷方式的隔离副本，核对系统主进程路径、渲染器 `1.3.178` 及实际测试资料路径，随后通过程序退出并回收进程。[启动与退出记录](../release/workbench-1.3.178/launch-switch.json) | 通过 |
+
+复用 1.3.177 中在线与离线资源补齐的结果。PSEC 原生隔离成功路径尚未完成验证，需要支持该后端的 Windows x64 主机重测 6 个跳过用例。1.3.178 启动复核使用隔离资料，正式 D 盘资料仅核对入口参数。真实远程模型未纳入本轮。1.3.177 回退包完整性已核对，可按项目交接的说明启动。
+
+测试实例均已退出。自动审批拦截四个夹具目录的递归删除，已逐项移入 [待手动清理目录](../手动删除/workbench-1.3.178-test-fixtures)，原路径均已腾空。切换记录保留实际位置和移动结果，运行程序与验收证据可正常使用。
+
+### Windows 沙箱资源复核与 D 盘表格运行时
+
+目标程序为 Scodex 1.3.178 Windows x64。表格验收用 Windows 11 25H2，以 `D:\RJBC\node.exe` 24.17.0 在隔离 D 盘目录运行实际工作区入口，依赖为仓库的 ExcelJS 4.4.0 和 Electron 45.0.0。命令、脚本哈希、模块解析、产物哈希和预期值已记录。[验收记录](../release/workbench-1.3.178/tracker-runtime-d-drive/verification.json)
+
+| 场景 | 操作及预期 | 实际结果 |
+| --- | --- | --- |
+| 随包命令沙箱资源 | 核对 `wxc-exec.exe` 与 `LICENSE-mxc.md` 的字节数和 SHA-256，读取 Authenticode 签名。 | 两文件匹配 MXC 1.1.0 x64 固定清单，Microsoft 签名为 `Valid`。通过。 |
+| Windows PSEC 探测 | 执行正式包中的 `wxc-exec.exe --probe`，检查实际宿主能力字段。 | `baseContainerApiPresent=false`，返回 `PSEC is not enabled`。缺少该后端的 Windows x64 环境，原生隔离成功路径尚未完成验证。 |
+| 正式表格脚本 | 执行 `build_tracker.mjs`，以 PowerShell 独立读取 OOXML 和 PNG。应保留两张表、24 列、5 行示例、前 5 行和 2 列冻结，以及到第 60 行的验证和条件格式。 | 退出码为 0，结构和中文文本通过。四项公式缓存依次为 `5 / 70 / 29.3 / 5`，打开时启用重算。四档概率各自对应正确说明。Excel 交互未单独测试。 |
+| 预览与格式帮助 | 查看候选主表及说明页的边缘、中文和概率对齐，再比较正式 PNG 哈希。经旧兼容路径运行 `help_probe.mjs`。 | 两张 PNG 尺寸为 2765 × 371 与 1158 × 671，正式输出与目检候选哈希一致。帮助退出码为 0，输出 1 条索引和 3 条示例。通过。 |
+| 运行依赖与清理 | 回读 D 盘和旧兼容路径、检查模块实际解析位置、回读回退副本及清理结果。 | 两条入口的 ExcelJS 和 Electron 均解析在 D 盘。两个测试目录已迁至待手动清理批次，实际生成时使用的临时目录已回收。 |
+
+候选曾遇到第二页 `data:` 导航失败、折叠边框造成的宽度检查失败及 `capturePage` 的 `UnknownVizError`。改用本地 HTML、实测边界和软件离屏绘制帧后，候选和切换后的真实入口均按上表通过。复用此前与该 EXE 对应的权限拒绝验收记录。[回读检查脚本](../release/workbench-1.3.178/tracker-runtime-d-drive/Verify-Tracker.ps1)
+
+## 1.3.177 Windows 命令沙箱资源和 D 盘迁移
+
+测试对象为 [Scodex 1.3.177 Windows x64 目录版](../release/Scodex-Workbench-1.3.177-verified/win-unpacked/Scodex工作台.exe)，Windows 文件版本 `1.3.177.0`。环境为 Windows 11 25H2 x64（26200.8655）、Node 24.17.0 和 Electron 45.0.0。权限用例在隔离资料和回环模型上运行，证据未覆盖真实远程模型。收尾按包清单回读运行中 EXE 和 `app.asar` 的 SHA-256，哈希与已有验收记录一致。[构建日志](../release/windows-sandbox-drive-1.3.177/packaging.log) · [包清单](../release/windows-sandbox-drive-1.3.177/package-verification.json)
+
+| 场景与操作 | 预期、实测与证据 | 状态 |
+| --- | --- | --- |
+| 分别用官方 npm 归档和指定本地归档准备空资源目录 | 应补齐执行器和许可，且单项缺失恢复不改另一份有效文件。两组哈希与固定清单相同，单项恢复通过。[资源验收](../release/windows-sandbox-drive-1.3.177/resource-provisioning.json) | 通过 |
+| 空 `SystemRoot` 下使用固定本地归档 | 首次默认字面量被解析为相对路径 `C:Windows`，修复为绝对路径后在同样条件下补齐两份资源，夹具已清理。[复测](../release/windows-sandbox-drive-1.3.177/systemroot-fallback.json) | 复测通过 |
+| 校验、打包门禁和 MXC 定向用例 | 预期错误归档和已有无效文件被拒绝，标准与离线打包都阻止缺失资源。定向记录 8 项通过、0 失败、6 项因本机没有 PSEC 跳过。随包执行器与许可证大小及哈希匹配，Microsoft Authenticode 签名有效。[定向记录](../release/windows-sandbox-drive-1.3.177/targeted-tests.tap) · [资源测试](../tests/windows-command-sandbox-assets.test.mjs) | 已执行项通过 |
+| 实际 EXE 权限和重启 | 隔离资料中测安全默认值、「请求批准」和「只读」模式，检查两种模式均给出 PSEC 诊断、拒绝命令且未写盘，普通退出码 7 显示普通失败，重启后保留诊断。5 项通过，测试实例正常退出，隔离夹具已清理。[实际 EXE](../release/windows-sandbox-drive-1.3.177/actual-permissions/permissions-ui.json) | 通过 |
+| 正常启动及 D 盘资料 | 从 D 盘快捷方式启动，核对主进程资料参数和存储内容。六组副本 24,111 个文件完成比对，D 盘启动后项目、对话、消息和设置一致。Windows UI Automation 返回零个渲染控件，界面交互采用下列隔离验收。[复制核对](../release/windows-sandbox-drive-1.3.177/migration-copy.json) · [正常启动及 UI Automation 记录](../release/windows-sandbox-drive-1.3.177/migration-actual-ui.json) | 启动和真实资料核对通过 |
+| 隔离界面夹具与最终验收 | 首次夹具缺少带消息的普通会话，在 EXE 启动前停止。补入固定会话和消息后，以同一个 EXE 打开「最近」及历史会话、检查「设置」所显示的 D 盘路径，正常退出后回读对话。4 项通过，夹具已清理。[首次记录](../release/windows-sandbox-drive-1.3.177/migration-renderer-test.json) · [最终记录](../release/windows-sandbox-drive-1.3.177/migration-renderer-final.json) | 复测通过 |
+| 学习记忆和迁移前备份 | 迁移前后文件哈希一致，启动后 D 盘密文变化。直接读取 DPAPI 记录未取得有效结果；使用 Electron 45 的 `safeStorage` 与项目读入逻辑，两份均可读，内容和同步设置一致。收尾回读备份哈希及有效访问主体，确认备份完整和访问受限。[学习记忆](../release/windows-sandbox-drive-1.3.177/migration-memory.json) · [备份核对](../release/windows-sandbox-drive-1.3.177/migration-profile-rollback.json) | 通过 |
+| 暂存项和启动入口回读 | 用 PowerShell 逐项比对 C 盘暂存清单、D 盘副本及联接；读取两个快捷方式目标和资料参数。备份和活动资料继承受保护的 `Local` 根权限，叶子无独立保护，按实际有效访问主体核验通过。两个归档用 `Move-Item -LiteralPath` 移入私有批次，哈希和访问权限一致，源已不存在。四个目录保留 C 盘，删除命令被自动审批拦截；当前进程占用的 `test-tmp` 保留。[清理记录](../release/windows-sandbox-drive-1.3.177/migration-cleanup.json) | 两个文件移交通过，物理清理未完成 |
+
+1.3.176 回退目录和本轮 1.3.177 目录各 87 个文件的校验结果仍有效，收尾复核了回退 EXE 版本与 SHA-256。回退启动使用 [1.3.176 EXE](../release/Scodex-Workbench-1.3.176-verified/win-unpacked/Scodex工作台.exe)及同一个 D 盘资料参数，本轮未重新启动回退版。Windows 原生隔离成功路径尚未完成验证，待有 PSEC 后端的 Windows x64 主机再执行这 6 项。当前正常实例以 [D 盘快捷方式](../../Scodex工作台.lnk)启动，PID、入口和停止方式见清理记录。
+
+## 1.3.176 跨项目任务管理
+
+测试对象为运行 [Scodex 1.3.176 Windows x64 目录版](../release/Scodex-Workbench-1.3.176-verified/win-unpacked/Scodex工作台.exe) 的实际 Electron 程序。PE 为 1.3.176.0，系统为 Windows 11 25H2 x64（26200.8655），Electron 45.0.0，Node 24.17.0。各套实测使用隔离资料。模型响应来自回环服务，任务执行、写入和回读、权限、界面与持久化由实际程序执行。
+
+| 范围和操作 | 预期与实际结果 | 状态 |
+| --- | --- | --- |
+| `node --test tests/recent-tasks.test.mjs tests/chat-search.test.mjs tests/task-results.test.mjs` | 14 项通过。覆盖项目范围、状态优先级、置顶排序、字面搜索、草稿、归档及结果入口。投影和相关逻辑在窄窗修复时未变，复用该轮结果。[定向测试](../release/recent-tasks-1.3.176/targeted-tests.tap) | 通过 |
+| 以最终 EXE 运行 `tests/recent-tasks-ui.cjs`，交错执行甲乙项目的回环任务 | 5 项通过。覆盖默认范围、数字键导航、并行运行、待回复、未读、暂停队列、实际 Markdown 写入和回读。分别进入甲乙产物，验证项目归属。由宽窗缩到 780 × 720 后可见列表，从结果用指针返回并完成队列续发和落盘。[双项目实测](../release/recent-tasks-1.3.176/actual-recent-final/recent-tasks-ui.json) | 通过 |
+| 以最终 EXE 运行 `tests/search-settings-parity-ui.cjs`，设 `SCODEX_SEARCH_NAVIGATION=1` | 5 项通过。覆盖匹配定位、键盘打开、清除与焦点、标题和草稿定位、同聊天跳转及归档独立窗口。[最近搜索实测](../release/round-1.3.81/recent-navigation-1.3.176-delivery/actual-ui.json) | 通过 |
+| 以最终 EXE 运行 `tests/codex-permissions-ui.cjs`，设 `SCODEX_PERMISSION_VERSION=1.3.176` 和 `SCODEX_PERMISSION_PSEC_UNAVAILABLE=1` | 5 项通过。「请求批准」与「只读」显示 PSEC 诊断并拒绝执行，均无测试文件写入。普通非零退出码 7 正常显示，重启后两类诊断仍可回读。[权限实测](../release/recent-tasks-1.3.176/actual-permissions-delivery/permissions-ui.json) | 通过 |
+| 核对完整目录包、上版清单、MXC 签名及 3 份实测的构建标识 | 新旧目录各 87 个文件已核对。11 项 ASAR 内容与构建输入一致，新包含 MXC 1.1.0 x64 和 MIT 许可，执行器 Microsoft Corporation 签名为 Valid。3 份实测报告的 EXE 和 ASAR 哈希与交付包对应。[包清单](../release/recent-tasks-1.3.176/package-verification.json) | 通过 |
+| 原生 PSEC 开启时的正常隔离执行 | 本机返回 `PSEC is not enabled`。沙箱内读取、项目内写入、越界路径拒绝、网络限制和捆绑 Node 的成功执行需在 PSEC 可用主机复测。公网模型、外部连接器和离线模型未参与本轮。 | 尚未完成验证 |
+
+首次候选白屏，由 CDP 定位为 `ReferenceError: recentConversations is not defined`，首轮权限用例未执行。恢复会话派生列表后，第二个候选在宽窗返回「最近」再缩小时出现侧边面板遮挡。断点修复后同版重建并通过上表实测。首次 ASAR 检查使用了错误的资产路径分隔符，改用 Windows 本机分隔符后完成回读。[首次候选记录](../release/recent-tasks-1.3.176/actual-permissions/permissions-ui.json) · [窄窗复现](../release/recent-tasks-1.3.176/actual-recent/recent-tasks-ui.json)
+
+1.3.175 已验证的任务结果类型和预览证据继续有效。回退使用文件清单已核对的完整 1.3.175 目录。测试进程已退出，最终隔离资料已清理，自动审批拦截删除的 5 项已移至项目内的「手动删除」目录。[清理清单](../release/recent-tasks-1.3.176/cleanup.json)
+
+## 1.3.175 任务结果与文件预览
+
+对象为 [Scodex 1.3.175 Windows x64 EXE](../release/Scodex-Workbench-1.3.175-verified/win-unpacked/Scodex工作台.exe)，PE 1.3.175.0。环境为 Windows 11 25H2 x64（26200.8655）、Electron 45.0.0、Node 24.17.0。每轮使用隔离聊天资料及本地项目。模型和生图接口使用回环服务，窗口、权限、写入回读、命令、预览和持久化由实际程序执行。
+
+| 场景与操作 | 预期与实际结果 | 状态 |
+| --- | --- | --- |
+| 运行结果投影、文件预览和任务变更定向用例 | 文件去重、撤销、历史删除、路径检查和变更绑定等 31 项通过。[TAP](../release/task-results-1.3.175/targeted-tests.tap) | 通过，结果仍有效 |
+| `node --test tests/chat-policy.test.mjs` | 原始补写请求在修复前触发反例。修复后 22 项通过，含只读、聊天内回复、等待确认、仅对话和规划边界。[修复前](../release/task-results-1.3.175/routing-before.tap) · [修复后](../release/task-results-1.3.175/routing-after.tap) | 通过 |
+| `node tests/task-results-ui.cjs <证据目录>` 打开「结果」，生成并回读文档、演示文稿、表格、图像、Markdown 和命令生成的文本 | 9 项通过。核对 5 种预览、实际差异、全部文件、跨项目边界、续聊新增与撤销、缺失文件提示、重启回读。以 780 × 720 视口从结果进入可见 XLSX 网格并核对 B1 为 42。[桌面报告](../release/task-results-1.3.175/actual-ui-final/results-ui.json) | 通过 |
+| 使用最终 EXE 执行 `tests/codex-permissions-ui.cjs`，指定 `SCODEX_PERMISSION_VERSION=1.3.175` 和 `SCODEX_PERMISSION_PSEC_UNAVAILABLE=1` | 5 项通过。两个受限模式拒绝执行且未写入，普通退出码 7 正常分类，重启后诊断仍显示。[权限报告](../release/task-results-1.3.175/actual-permissions/permissions-ui.json) | 通过 |
+| 核对实际目录包、ASAR、MXC 签名和上一版完整回退 | 当前版和 1.3.174 各 87 个文件已核对，MXC 微软签名有效，双版本哈希与实际程序相符。[打包核对](../release/task-results-1.3.175/package-verification.json) | 通过 |
+| 在原生后端可用的主机验证沙箱内读取、项目内写入、越界、网络、捆绑 Node 与退出 | 本机 MXC 返回 `PSEC is not enabled`。需要能正常启动 ProcessContainer 的 Windows x64 主机。保留 1.3.174 受限环境证据。 | 尚未完成验证 |
+
+首轮回环脚本遗漏写入后的回读，补充后复现对话只读误判。紧凑视口在调整亚像素断言后复现表格已加载但不可见。复现记录保留在[验收目录](../release/task-results-1.3.175)，最终验收覆盖两个问题。桌面捕获功能沿用 [1.3.174 的两项实测](../release/windows-sandbox-diagnostics-1.3.174/desktop-capture-verification.json)，本版核对了新编译的捕获组件与包内副本。公网模型和第三方连接器未参与本轮。测试进程已退出，临时资料已清理。[残留移交](../release/task-results-1.3.175/cleanup.json)
+
+## 1.3.174 Windows 命令沙箱诊断
+
+测试对象为 Scodex Windows x64 1.3.174 目录版（PE 1.3.174.0）。环境为 Windows 11 25H2 x64（26200.8655）、Electron 45.0.0、Node 24.17.0。模型交互使用回环服务，应用窗口、权限、磁盘和聊天存档使用包内实现。[测试入口](../release/Scodex-Workbench-1.3.174/win-unpacked/Scodex工作台.exe)
+
+| 操作与预期 | 实际结果 | 状态 |
+| --- | --- | --- |
+| 执行命令权限及消息展示定向测试。网络隔离用例须确认命令已在沙箱内启动。 | 23 通过，0 失败，6 跳过。跳过由探测确认的 PSEC 不可用触发。[TAP](../release/windows-sandbox-diagnostics-1.3.174/targeted-tests.tap) | 已执行项目通过 |
+| 在独立应用资料中启动实际 EXE，核对运行身份与默认权限。分别以「请求批准」和「只读」请求带写入标记的命令，再检查普通退出码 7 和重启回读。 | 5 项通过。两种受限模式均显示不可用诊断且未生成文件。普通非零退出正常显示。重启后两条诊断可查看。[实际窗口报告](../release/windows-sandbox-diagnostics-1.3.174/actual-ui/permissions-ui.json) | 通过 |
+| 使用随包捕获组件捕获这次测试打开的 Scodex 窗口，并再次传入无效窗口句柄。 | 1572 × 1000 的 JPEG 可解码且有可见内容。无效句柄返回退出码 1。[捕获核对](../release/windows-sandbox-diagnostics-1.3.174/desktop-capture-verification.json) | 通过 |
+| 核对目录包、组件哈希和回退入口。 | 87 个文件和 1.3.173 回退入口均有哈希。历史安装路径未替换。[打包核对](../release/windows-sandbox-diagnostics-1.3.174/package-verification.json) | 本地目录包通过 |
+| 原生后端可用时，验证读取、项目内写入、越界、网络、捆绑 Node、输入输出及中断。 | 本机 MXC 返回 `PSEC is not enabled`。需要在 MXC 探测确认提供 ProcessContainer 的 Windows x64 上复测。 | 尚未完成验证 |
+
+复用本轮通过的文件清单与程序结果。进程已退出，测试资料和编译对象文件已清理。捕获组件编译及打包失败证据见[MSVC 日志](../release/windows-sandbox-diagnostics-1.3.174/desktop-capture-build.log)和[首次打包日志](../release/windows-sandbox-diagnostics-1.3.174/packaging.log)。
+
+## 1.3.173 Windows 命令沙箱资源补全
+
+测试对象为 Scodex Windows x64 `1.3.173` 目录版（PE `1.3.173.0`）。环境为 Windows 11 25H2 x64（`26200.8655`）、Electron `45.0.0` 和 Node `24.17.0`。实际窗口使用独立应用资料和项目，回环模型测试服务只提供 `run_command` 工具请求。[实际 EXE](../release/Scodex-Workbench-1.3.173/win-unpacked/Scodex工作台.exe)
+
+| 场景与操作 | 预期与实际结果 | 状态 |
+| --- | --- | --- |
+| 回读安装目录与 ASAR | EXE、ASAR、版本配置相符。包内 x64 `wxc-exec.exe` 为 12,700,520 字节，SHA-256 等于固定值，微软签名有效，MIT 许可与源文件一致。[打包核对](../release/mxc-1.1.0-resource-1.3.173/package-verification.json) | 通过 |
+| PSEC 不可用时从实际聊天发出普通命令 | 复用 `tests/codex-permissions-ui.cjs` 的隔离资料、模型响应和界面驱动。用 `SCODEX_PERMISSION_EXE` 指向新版，设 `SCODEX_PERMISSION_VERSION=1.3.173` 和 `SCODEX_PERMISSION_BUNDLED=1`，分别选「请求批准」和「只读」，发送带输出标记及项目内 `Set-Content` 的测试请求。两种模式均收到 `backend_unavailable` 和非零退出码，命令的输出标记、审批提示及目标文件均未出现。[实际窗口报告](../release/mxc-1.1.0-resource-1.3.173/psec-unavailable-ui/permissions-ui.json) | 程序身份和两个拒绝场景 3/3 通过 |
+| `node --test tests/codex-permissions.test.mjs` | 记录为 5 通过、4 失败、1 超时取消。原生隔离用例出现 `PSEC is not enabled`。捆绑 Node 用例在 30 秒处超时，原因尚未确认。网络回环用例虽显示通过，但未观察到沙箱内命令开始运行，无法用于证明网络隔离。[TAP](../release/mxc-1.1.0-resource-1.3.173/codex-permissions.tap) | 整轮未通过 |
+| 正常隔离执行 | 在实际提供 PSEC 的 Windows x64 主机复测只读读取及写入拒绝、项目内正常写入、项目外与受保护路径访问拒绝、网络限制，以及捆绑 Node、输出和停止流程。 | 尚未完成验证 |
+
+- 新版路径独立。EXE SHA-256 为 `2dabdf2607aff97cc190c6f3c9568d33a1d6d195816676738818cc5e3e3316b8`，ASAR SHA-256 为 `7fb3dddfdb138779d15bd3cebe9fd3a4fde78e4b858235e285b4260123438592`。[包内资源及哈希](../release/mxc-1.1.0-resource-1.3.173/package-verification.json)
+- SDK 来源为 `@microsoft/mxc-sdk@1.1.0` 中的 `package/bin/x64/wxc-exec.exe` 和 `package/LICENSE.md`。归档完整性为 `sha512-tSOPZ14ddCiXHc4hVNQp5Yi22HSQEfXh58Z4O/tLzERi+23rfRmMrJoxVK5jZYhlll68u4eF/UlQSaXWyUMj4w==`。[npm 归档](https://registry.npmjs.org/@microsoft/mxc-sdk/-/mxc-sdk-1.1.0.tgz)
+- 增量核对覆盖两份资源、版本配置和直接打包引用。沙箱策略代码与上一版相同，保留 [1.3.172 搜索验收](#13172-工具与聊天统一搜索) 和该版本[回退入口](../release/Scodex-Workbench-1.3.172/win-unpacked/Scodex工作台.exe)。
+- 测试进程已退出，测试资料已清理。5 件中间文件待手动删除，见[清理记录](../release/mxc-1.1.0-resource-1.3.173/cleanup.json)。
+
+## 1.3.172 工具与聊天统一搜索
+
+实际入口为 [Windows x64 程序](../release/Scodex-Workbench-1.3.172/win-unpacked/Scodex工作台.exe)。环境为 Windows 11 x64（10.0.26200）、Node 24.17.0 和 Electron 45.0.0。实际窗口验收使用独立资料与项目，模型服务无需参与。
+
+| 场景与操作 | 实际结果 |
+| --- | --- |
+| `node --test tests/chat-search.test.mjs tests/conversation-workflow.test.mjs` | 查询、字面匹配、排序、结果数量与消息筛选定向测试 16/16。 |
+| `SCODEX_SEARCH_PALETTE=1` 运行 `tests/search-settings-parity-ui.cjs` | 工具快捷键、无结果与焦点恢复、正文高亮与 390×480 布局、跨项目打开与落盘、同一聊天旧消息跳转、标题与草稿以及归档独立窗口，共 6/6。[验收记录](../release/round-1.3.81/command-search-1.3.172-ui/actual-ui.json) |
+| `SCODEX_SEARCH_NAVIGATION=1` 运行相同驱动 | 「最近」搜索 5/5 回归通过。[验收记录](../release/round-1.3.81/recent-search-1.3.172-regression/actual-ui.json) |
+
+EXE SHA-256 为 `d83567686a46029f189d99be18e2ffb4152c7d86ac15b0761559c259ddb6c977`。ASAR SHA-256 为 `104dcf051d8834b65ba355bf462b07ea7edf2392b0dcfaa619f8ce6f94267ad7`。ASAR 版本、主入口与三个前端资源已和本次构建对应，桌面捕获二进制与构建输出一致。设置、模型服务和离线运行时不在本轮验证范围。两轮测试进程均退出，隔离资料已删除。
+
+## 1.3.171 最近对话搜索
+
+实际入口为 [Windows x64 程序](../release/Scodex-Workbench-1.3.171/win-unpacked/Scodex工作台.exe)，版本 `1.3.170 → 1.3.171`。环境为 Windows `10.0.26200` x64、Node `24.17.0`、Electron `45.0.0`。验收使用独立的应用资料与两个测试项目，通过实际 Electron 页面、键鼠事件和磁盘回读核对，模型服务未参与。
+
+| 场景 | 操作与结果 | 状态 |
+| --- | --- | --- |
+| 搜索匹配与消息筛选 | `node --test tests/chat-search.test.mjs tests/conversation-workflow.test.mjs`。验证字面标点、空白归一、标题优先、最新可见正文、草稿回退和队列去重。 | 13/13 通过 |
+| 跨对话定位 | 输入包含中文引号内容、空白和路径方括号的查询，检查高亮、结果计数及项目范围。在 650×670 下核对布局，再用 Enter 打开结果。消息时间线定位到新近匹配的旧消息，选中对话落盘。 | 通过 |
+| 同一对话定位 | 从当前对话打开「最近」，搜索并点击该对话结果。焦点移到时间线，目标旧消息进入视口。 | 通过 |
+| 清除及回退 | 无匹配时显示专用提示。清除按钮和 Esc 保持搜索框焦点。标题命中打开最新消息，草稿命中恢复输入框中的文本。 | 通过 |
+| 归档 | 搜索归档正文并打开，独立窗口显示正确对话，主窗口保留当前对话。 | 通过 |
+
+- 实际窗口测试使用 `tests/search-settings-parity-ui.cjs`，设置 `SCODEX_SEARCH_NAVIGATION=1`、`SCODEX_SEARCH_EXE` 为上述程序、`SCODEX_SEARCH_OUTPUT` 为 `release/round-1.3.81/recent-navigation-1.3.171-verified` 后运行。5 组检查的退出码为 0。[验收记录](../release/round-1.3.81/recent-navigation-1.3.171-verified/actual-ui.json)
+- 键盘测试第一次未传递回车字符，按钮未激活。补足回车后验证了跳转，随后即时磁盘读取得到旧选中值。最终驱动等待应用实际保存并验证落盘，两次修正均复用同一 EXE。[键盘诊断](../release/round-1.3.81/recent-navigation-1.3.171-diagnostic/actual-ui.json) · [保存时序诊断](../release/round-1.3.81/recent-navigation-1.3.171-result/actual-ui.json)
+- EXE SHA-256 `d6b104d532c92ea717809f821ad7c8fae401d6abac6f10b11556714e62834653`，ASAR SHA-256 `fe8ef948d85a033a95e7d3565307ed4832d761c938dfbc7ed5949a59c0acf795`。ASAR 内版本、渲染器入口及 3 个前端资源与已验收构建对应。源码与直接验收脚本的增量差异、UTF-8、无 BOM 及换行检查通过。
+- 验收覆盖本轮搜索、结果打开和选中对话保存。外部模型、离线资源、原有设置流程和旧版替换未参与本轮验收。测试进程已退出，隔离资料已删除。待人工清理的中间文件见[项目交接](HANDOFF.md#13171-最近对话搜索)。
+
 ## 1.3.66 三模式接力及AGENTS/Skill（本地交付及远端发布已验证）
 
 - 实际对象：D:/cx/.Scodex/release/Scodex-Workbench-1.3.66-final3/win-unpacked/Scodex工作台.exe，应用/PE1.3.66、ProductVersion1.3.66.0；EXE928d3583568a829d7fdb59651890bfe6ce3684e3867cdc7fb47b60a825846956，ASAR5fefead5e3eb211ea2ae6628448ccd14d66e1e74bf7d80e9046d4c1842574dce。最终入口D:/cx/.Scodex/EXE快捷启动.lnk已指向该包，该快捷入口已实际验收3/3通过，文件哈希与验收包一致。

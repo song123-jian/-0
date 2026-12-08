@@ -4,6 +4,8 @@ workspace/
 dist/
 手动删除/
 resources/workspace-tools/
+/resources/windows-command-sandbox/wxc-exec.exe
+/resources/windows-command-sandbox/LICENSE-mxc.md
 .env
 .env.*
 *.log

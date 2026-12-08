@@ -1,0 +1,21 @@
+{
+  "package": "@microsoft/mxc-sdk",
+  "version": "1.1.0",
+  "archive": {
+    "url": "https://registry.npmjs.org/@microsoft/mxc-sdk/-/mxc-sdk-1.1.0.tgz",
+    "bytes": 40567504,
+    "integrity": "sha512-tSOPZ14ddCiXHc4hVNQp5Yi22HSQEfXh58Z4O/tLzERi+23rfRmMrJoxVK5jZYhlll68u4eF/UlQSaXWyUMj4w=="
+  },
+  "files": {
+    "wxc-exec.exe": {
+      "member": "package/bin/x64/wxc-exec.exe",
+      "bytes": 12700520,
+      "sha256": "6d466c6b0109bab4bcace6738e11f886d801ea977346db49707488fcbd3afc8a"
+    },
+    "LICENSE-mxc.md": {
+      "member": "package/LICENSE.md",
+      "bytes": 1140,
+      "sha256": "d9a1b1e30d633d5732ea18e3cba9538d293ebc53e1a9e4e96ab739e0c5c4f1cb"
+    }
+  }
+}

@@ -127,10 +127,11 @@ test('line diff counts actual disjoint edits and empty/new/binary files', () => 
 test('summary requests avoid loading full diffs but preserve counts and conversation binding', async t => {
   const { workspace, service } = await fixture(t), tracker = service.begin(crypto.randomUUID(), workspace, 'chat');
   await tracker.run(() => withFileCommit(path.join(workspace, 'new.txt'), () => fs.writeFile(path.join(workspace, 'new.txt'), 'new\n')));
-  const record = await tracker.finish(), summary = await service.details(record.id, 'chat', { summaryOnly: true });
+  const record = await tracker.finish(), summary = await service.details(record.id, 'chat', { summaryOnly: true, expectedRoot: workspace });
   assert.equal(summary.files[0].added, 1); assert.equal(summary.files[0].diff, undefined);
   assert.match((await service.details(record.id, 'chat')).files[0].diff, /[+]new/);
   await assert.rejects(service.details(record.id, 'other', { summaryOnly: true }), /不属于/);
+  await assert.rejects(service.details(record.id, 'chat', { summaryOnly: true, expectedRoot: path.join(workspace, 'other') }), /当前工作区/);
 });
 
 test('resumed Office review compares the real package parts to the original baseline', async t => {

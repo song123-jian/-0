@@ -114,7 +114,14 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
     await verifyReviewRecords([saved], conversationId, workspaceRoot);
     return begin(id, workspaceRoot, conversationId, saved);
   }
-  async function details(id, conversationId, { summaryOnly = false } = {}) { const record = await load(id); if (record.conversationId !== conversationId) throw Error('记录不属于此对话'); if (summaryOnly) return summary(record); return { id: record.id, undone: !!record.undone, warning: record.warning || '', coverage: record.coverage, files: record.files.map(item => ({ path: item.relative, ...difference(item.before === null ? null : Buffer.from(item.before, 'base64'), item.after === null ? null : Buffer.from(item.after, 'base64')) })) }; }
+  async function details(id, conversationId, { summaryOnly = false, expectedRoot } = {}) {
+    const record = await load(id);
+    if (record.conversationId !== conversationId) throw Error('记录不属于此对话');
+    if (expectedRoot && path.relative(expectedRoot, record.workspaceRoot)) throw Error('记录不属于当前工作区');
+    if (summaryOnly) return summary(record);
+    return { id: record.id, undone: !!record.undone, warning: record.warning || '', coverage: record.coverage,
+      files: record.files.map(item => ({ path: item.relative, ...difference(item.before === null ? null : Buffer.from(item.before, 'base64'), item.after === null ? null : Buffer.from(item.after, 'base64')) })) };
+  }
   async function resumeReview(id, conversationId, workspaceRoot) {
     const ids = [...new Set(Array.isArray(id) ? id : [id])];
     if (!ids.length) throw Error('缺少接续修改记录。');

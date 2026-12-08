@@ -12,7 +12,7 @@ const output = path.join(__dirname, '..', 'release', 'offline-installer-' + vers
 fs.mkdirSync(output, { recursive: true });
 const command = [
   'call "%SCODEX_CAPTURE_BUILD_ENV%" >nul',
-  'cl /nologo /std:c++17 /EHsc /O2 /MT /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX "%SCODEX_CAPTURE_BUILD_SOURCE%"' +
+  'cl /nologo /std:c++20 /EHsc /O2 /MT /utf-8 /DWIN32_LEAN_AND_MEAN /DNOMINMAX "%SCODEX_CAPTURE_BUILD_SOURCE%"' +
     ' /Foscodex-desktop-capture.obj /Fescodex-desktop-capture.exe /link d3d11.lib dwmapi.lib windowsapp.lib windowscodecs.lib ole32.lib user32.lib',
 ].join(' && ');
 const result = spawnSync(process.env.ComSpec || 'cmd.exe', ['/d', '/s', '/c', '"' + command + '"'], {

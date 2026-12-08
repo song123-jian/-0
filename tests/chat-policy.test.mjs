@@ -206,6 +206,26 @@ test('explicit implementation and plan execution require tool action', () => {
   assert.equal(requiresToolExecution('按计划执行', 'plan'), false);
 });
 
+test('a direct request for a supplementary artifact enables execution within the current permission mode', () => {
+  for (const prompt of ['请继续当前任务，补一份 Markdown 说明。', '再补一份 PDF 报告。', '请补写一份 DOCX 文档。']) {
+    assert.equal(isClearlyReadOnlyRequest(prompt, inferWorkMode(prompt)), false, prompt);
+    assert.equal(requiresToolExecution(prompt, inferWorkMode(prompt)), true, prompt);
+    assert.equal(isClearlyReadOnlyRequest(prompt, 'plan'), true, prompt);
+    assert.equal(requestToolsEnabled({ prompt }, { contextAccess: 'chat-only' }), false, prompt);
+  }
+  for (const prompt of [
+    '如何补一份 Markdown 说明？',
+    '请解释一下“补一份 Markdown 说明”的意思。',
+    '请补一份 Markdown 说明，直接在聊天中回复。',
+    '请补一份 Markdown 说明，等待我确认后再执行。',
+    '请补一份 Markdown 说明，不要修改文件。',
+    '请补一份 Markdown 说明，不要调用工具。',
+  ]) {
+    assert.equal(isClearlyReadOnlyRequest(prompt, inferWorkMode(prompt)), true, prompt);
+    assert.equal(requiresToolExecution(prompt, inferWorkMode(prompt)), false, prompt);
+  }
+});
+
 test('explicit command requests require an actual tool action while explanations and read-only limits do not', () => {
   for (const prompt of ['请运行命令给 resume-main.txt 追加一行，并完成剩余修改和核验。', '运行命令 node --version', '请帮我执行一下命令：node verify.cjs']) {
     assert.equal(requiresToolExecution(prompt, 'answer'), true, prompt);

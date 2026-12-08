@@ -5,6 +5,7 @@ import { applyChatItemEvent, isChatItemEvent, settleChatItemTurn } from '../lib/
 import { clipboardFiles } from '../lib/clipboard-files.js';
 import { DevServicesPanel } from './dev-services-panel.jsx';
 import { MessageFilesPanel } from './message-files-panel.jsx';
+import { TaskResultsPanel } from './task-results.jsx';
 import { BrowserScreenshotEditor } from './browser-screenshot-editor.jsx';
 import { BrowserContactPicker } from './browser-contact-settings.jsx';
 import { BrowserLoginPicker } from './browser-login-settings.jsx';
@@ -34,7 +35,7 @@ export function ActivityRail({ onCommand, activeView, onView, browserOpen, onBro
       <button ref={moreButton} type="button" className={'activity-button ' + (moreOpen ? 'active' : '')} aria-label="更多" title="更多" aria-expanded={moreOpen} aria-controls="activity-more-menu" onClick={() => setMoreOpen(value => !value)}><Ellipsis size={20}/></button>
       {moreOpen && <nav id="activity-more-menu" className="activity-menu" aria-label="更多工作台功能">
         {entries.filter(item => !['assistant', 'recent', 'tasks'].includes(item.id)).map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-current={activeView === id ? 'page' : undefined} onClick={() => view(id)}><Icon size={17}/>{label}</button>)}
-        <button type="button" onClick={() => { setMoreOpen(false); onCommand(); }}><Search size={17}/>搜索工具与操作</button>
+        <button type="button" onClick={() => { setMoreOpen(false); onCommand(); }}><Search size={17}/>搜索工具与聊天</button>
         <button type="button" onClick={() => { setMoreOpen(false); onBrowser(); }}><Globe size={17}/>{browserOpen ? '关闭标签工作台' : '标签工作台'}</button>
         <button type="button" onClick={() => { setMoreOpen(false); onReveal(); }}><FolderOpen size={17}/>打开项目文件夹</button>
       </nav>}
@@ -239,7 +240,7 @@ export function EnvironmentOutput({ run }) {
   </section>;
 }
 
-export function BrowserPanel({ requestedTool, summaryPage, environmentRun, panelWidth = 400, onWidthChange, onWidthCommit, open, expanded, suspended = false, desktopMenuOpen = false, preferences, workspaceRoot, model = 'grok-4.7', reasoningOptions = [], defaultReasoningEffort = 'max', contextAccess, onContextPermission, onOpenFile, onReveal, onToggle, onExpand, onView, onTerminal, onError, onAiOpen, screenshotDraft, onAttachScreenshot }) {
+export function BrowserPanel({ requestedTool, summaryPage, taskResults, environmentRun, panelWidth = 400, onWidthChange, onWidthCommit, open, expanded, suspended = false, desktopMenuOpen = false, preferences, workspaceRoot, model = 'grok-4.7', reasoningOptions = [], defaultReasoningEffort = 'max', contextAccess, onContextPermission, onOpenFile, onReveal, onToggle, onExpand, onView, onTerminal, onError, onAiOpen, screenshotDraft, onAttachScreenshot }) {
   const [state, setState] = useState({ tabs: [], activeId: null });
   const [contactScope, setContactScope] = useState(null);
   const [loginScope, setLoginScope] = useState(null);
@@ -266,12 +267,18 @@ export function BrowserPanel({ requestedTool, summaryPage, environmentRun, panel
   }, [screenshotDraft]);
   const contentRef = useRef(null);
   const summaryPageRef = useRef(null);
+  const resultsTabRef = useRef(null);
+  const focusedResultsRequest = useRef(null);
   const tab = state.tabs.find((item) => item.id === state.activeId);
   const contactPageScope = JSON.stringify([workspaceRoot, tab?.id, tab?.url]);
   const choosingContact = contactScope === contactPageScope;
   useLayoutEffect(() => { contactContext.current = contactPageScope; }, [contactPageScope]);
   useEffect(() => { setContactScope(null); setLoginScope(null); }, [contactPageScope, menuOpen, suspended]);
-  const visibleToolTabs = toolTabs.filter((item) => item.kind !== 'temporary-chat' || item.workspaceRoot === workspaceRoot);
+  const visibleToolTabs = toolTabs.filter(item => {
+    if (item.kind === 'results') return Boolean(taskResults);
+    if (item.kind === 'temporary-chat') return item.workspaceRoot === workspaceRoot;
+    return true;
+  });
   if (summaryPage) visibleToolTabs.push({ id: summaryPage.id, kind: 'summary-page', title: '页面' });
   const activeTool = visibleToolTabs.find((item) => item.id === activeToolId);
   useEffect(() => {
@@ -359,8 +366,8 @@ export function BrowserPanel({ requestedTool, summaryPage, environmentRun, panel
   };
   const switchTool = (kind) => {
     const existing = toolTabs.find((item) => item.kind === kind);
-    if (existing) { setActiveToolId(existing.id); return; }
-    const titles = { chat: '侧边聊天', terminal: '终端', 'environment-output': '环境操作', files: '打开文件', services: '运行与预览' };
+    if (existing) { setActiveToolId(existing.id); setMenuOpen(false); return; }
+    const titles = { chat: '侧边聊天', terminal: '终端', 'environment-output': '环境操作', files: '打开文件', services: '运行与预览', results: '结果' };
     const next = { id: `tool-${window.crypto.randomUUID()}`, kind, title: titles[kind] };
     setToolTabs((current) => [...current, next]); setActiveToolId(next.id); setMenuOpen(false);
   };
@@ -375,6 +382,9 @@ export function BrowserPanel({ requestedTool, summaryPage, environmentRun, panel
       field?.focus(); field?.select();
     };
     if (requestedTool.kind === 'browser') { setActiveToolId(null); setMenuOpen(false); }
+    else if (requestedTool.kind === 'results') {
+      if (taskResults?.conversationId === requestedTool.chatId) switchTool('results');
+    }
     else if (requestedTool.kind === 'summary-page') {
       const id = `summary-page-${requestedTool.chatId}`;
       if (summaryPage?.id !== id) return;
@@ -432,6 +442,13 @@ export function BrowserPanel({ requestedTool, summaryPage, environmentRun, panel
     if (!open || activeTool?.kind !== 'summary-page' || requestedTool?.kind !== 'summary-page' || summaryPage?.id !== `summary-page-${requestedTool.chatId}`) return;
     summaryPageRef.current?.focus();
   }, [requestedTool?.id, activeTool?.id, open]);
+  useEffect(() => {
+    if (open && !suspended && activeTool?.kind === 'results' && requestedTool?.kind === 'results'
+      && taskResults?.conversationId === requestedTool.chatId && focusedResultsRequest.current !== requestedTool.id) {
+      focusedResultsRequest.current = requestedTool.id;
+      resultsTabRef.current?.focus();
+    }
+  }, [requestedTool?.id, activeTool?.id, taskResults?.conversationId, open, suspended]);
   const resizeRef = useRef(null);
   const constrainedWidth = (value) => Math.max(320, Math.min(660, window.innerWidth - 460, Math.round(value)));
   const closeTool = (id) => {
@@ -450,7 +467,7 @@ export function BrowserPanel({ requestedTool, summaryPage, environmentRun, panel
           <button className="tab-close" aria-label={'关闭标签 ' + item.title} title="关闭标签" onClick={() => action('close', { id: item.id })}><X size={14} /></button>
         </div>)}
         {visibleToolTabs.map((item) => <div className={'browser-tab ' + (item.id === activeToolId ? 'active' : '')} key={item.id}>
-          <button role="tab" aria-selected={item.id === activeToolId} aria-controls="browser-tab-content" title={item.title} onClick={() => setActiveToolId(item.id)}>{['chat', 'temporary-chat'].includes(item.kind) ? <MessageSquare size={15} /> : item.kind === 'terminal' ? <Terminal size={15} /> : <FileCode2 size={15} />}<span>{item.title}</span></button>
+          <button ref={item.kind === 'results' ? resultsTabRef : undefined} role="tab" aria-selected={item.id === activeToolId} aria-controls="browser-tab-content" title={item.title} onClick={() => setActiveToolId(item.id)}>{['chat', 'temporary-chat'].includes(item.kind) ? <MessageSquare size={15} /> : item.kind === 'terminal' ? <Terminal size={15} /> : item.kind === 'results' ? <Files size={15} aria-hidden="true" /> : <FileCode2 size={15} />}<span>{item.title}</span></button>
           <button className="tab-close" aria-label={'关闭标签 ' + item.title} title="关闭标签" onClick={() => {
             if (item.kind === 'summary-page') summaryPage.onClose();
             closeTool(item.id);
@@ -481,6 +498,8 @@ export function BrowserPanel({ requestedTool, summaryPage, environmentRun, panel
         {item.kind === 'terminal' && workspaceRoot && <TerminalPanel key={workspaceRoot} workspaceRoot={workspaceRoot} active={open && item.id === activeToolId} />}
         {item.kind === 'environment-output' && <EnvironmentOutput run={environmentRun} />}
         {item.kind === 'services' && <DevServicesPanel workspaceRoot={workspaceRoot} active={open && item.id === activeToolId} contextAccess={contextAccess} onPreview={(url) => action('new', { url })} />}
+        {item.kind === 'results' && taskResults && <TaskResultsPanel key={JSON.stringify([taskResults.conversationId, workspaceRoot])}
+          {...taskResults} workspaceRoot={workspaceRoot} active={open && !suspended && item.id === activeTool?.id} onOpenFile={onOpenFile} />}
         {item.kind === 'files' && <MessageFilesPanel workspaceRoot={workspaceRoot} request={fileRequest} active={open && !suspended && item.id === activeTool?.id} onPath={(path, reference) => setFileRequest({ path, reference, workspaceRoot, id: window.crypto.randomUUID() })} />}
       </div>)}
       {!activeTool && <>

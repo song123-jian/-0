@@ -821,6 +821,9 @@ export function operationSummary(operation) {
     return { caption, preview: operation.detail?.trim().split(/\r?\n/, 1)[0].slice(0, 160) || '' };
   }
   if (toolKind === 'command') {
+    if (operation.status === 'failed' && operation.errorCode === 'windows_sandbox_unavailable') {
+      return { caption: 'Windows 命令隔离不可用', preview: target };
+    }
     const line = operation.detail?.trimStart().split(/\r?\n/, 1)[0] || '';
     const confirmed = Number.isInteger(operation.exitCode) || (operation.status === 'running' && operation.path);
     const inlineCode = /^(?:(?:node(?:\.exe)?|python(?:3|\.exe)?|py)\s+-(?:e|p|c)\b|(?:powershell|pwsh)(?:\.exe)?\b.*\s-(?:e|enc|encodedcommand|command)\b)/i.test(line);

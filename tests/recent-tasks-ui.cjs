@@ -1,0 +1,458 @@
+'use strict';
+
+const assert = require('node:assert/strict');
+const { spawn } = require('node:child_process');
+const { createHash, randomUUID } = require('node:crypto');
+const { once } = require('node:events');
+const fs = require('node:fs/promises');
+const http = require('node:http');
+const os = require('node:os');
+const path = require('node:path');
+const { connect, freePort, wait } = require('./agent-workflow-ui.cjs');
+const { version } = require('../package.json');
+
+const executable = path.resolve(process.env.SCODEX_RECENT_EXE || path.join(__dirname, '..', 'release', `Scodex-Workbench-${version}-verified`, 'win-unpacked', 'Scodex工作台.exe'));
+const output = path.resolve(process.argv[2] || path.join(os.tmpdir(), 'scodex-recent-evidence-' + randomUUID()));
+const report = { status: 'running', version, executable, modelService: 'controlled loopback', checks: [] };
+const json = JSON.stringify;
+const homeInput = 'textarea[aria-label="输入工作内容"]';
+const recentButton = 'button[aria-label="最近"]';
+const recentRow = id => `.recent-view [data-chat-id="${id}"]`;
+const batchToggle = '.recent-batch-toggle';
+const archiveToggle = '.recent-archive-toggle';
+const batchApply = '.recent-batch-apply';
+const batchAll = '.recent-batch-actions .secondary-button';
+const batchCount = '.recent-batch-actions [role="status"]';
+const taskCheckbox = id => `${recentRow(id)} .recent-task-checkbox`;
+const list = '[aria-label="任务产物"]';
+const preview = '[aria-label="产物预览"] .message-file-preview-body';
+const first = { id: 'recent-alpha', projectId: 'alpha', label: '甲项目', file: '甲产物.md', text: '# 甲项目产物验收\n', prompt: '请在甲项目中生成并保存一份 Markdown 文件，文件名为甲产物.md。' };
+const second = { id: 'recent-beta', projectId: 'beta', label: '乙项目', file: '乙产物.md', text: '# 乙项目产物验收\n', prompt: '请在乙项目中生成并保存一份 Markdown 文件，文件名为乙产物.md。' };
+const queue = { prompt: '请回复甲项目的排队消息已被处理。', reply: '甲项目排队消息已被处理。' };
+const turns = [first, second, queue];
+const question = { questions: [{ id: 'delivery', header: '验收提问', question: '现在继续生成乙项目文件吗？', options: [
+  { label: '现在继续', description: '生成测试文件' }, { label: '稍后处理', description: '先等下一步输入' },
+] }] };
+const holds = new Map();
+const released = new Set();
+const toolCounts = new Map();
+let fixture, fixtureParent, server, child, socket, page, modelError, stage;
+const exited = () => !child || child.exitCode !== null || child.signalCode !== null;
+const digest = async file => createHash('sha256').update(await fs.readFile(file)).digest('hex');
+const evaluate = expression => page.evaluate(expression);
+const visible = selector => evaluate(`Boolean(document.querySelector(${json(selector)})?.getClientRects().length)`);
+const text = selector => evaluate(`document.querySelector(${json(selector)})?.textContent || ''`);
+const state = () => evaluate('window.scodex.getAppState()');
+const disabled = selector => evaluate(`document.querySelector(${json(selector)})?.disabled === true`);
+
+async function check(label, action) {
+  stage = label;
+  const detail = await action();
+  report.checks.push({ label, status: 'passed', ...(detail ? { detail } : {}) });
+  console.log('PASS ' + label);
+}
+
+async function click(selector, { pointer = false } = {}) {
+  if (pointer) {
+    const position = await evaluate(`(() => {
+      const element = document.querySelector(${json(selector)});
+      if (!element || element.disabled) return null;
+      const { x, y, width, height } = element.getBoundingClientRect();
+      const center = { x: x + width / 2, y: y + height / 2 };
+      return element.contains(document.elementFromPoint(center.x, center.y)) ? center : null;
+    })()`);
+    assert.ok(position, 'Pointer cannot reach ' + selector);
+    for (const type of ['mousePressed', 'mouseReleased']) {
+      await page.command('Input.dispatchMouseEvent', { type, ...position, button: 'left', clickCount: 1 });
+    }
+    return;
+  }
+  await wait(() => evaluate(`(() => {
+    const element = document.querySelector(${json(selector)});
+    if (!element?.getClientRects().length || element.disabled) return false;
+    element.click(); return true;
+  })()`), 'Click ' + selector);
+}
+
+async function recent(options) {
+  await click(recentButton, options);
+  await wait(() => visible('.recent-view'), 'Recent view');
+}
+
+async function filter(index, value) {
+  await evaluate(`(() => {
+    const select = document.querySelectorAll('.recent-task-filter select')[${index}];
+    select.value = ${json(value)};
+    select.dispatchEvent(new Event('change', { bubbles: true }));
+  })()`);
+}
+
+async function expectRows(ids) {
+  await wait(async () => {
+    const actual = await evaluate('[...document.querySelectorAll(".recent-view .history-card")].map(row => row.dataset.chatId)');
+    return json(actual.sort()) === json([...ids].sort());
+  }, 'Recent rows: ' + ids.join(', '));
+}
+
+async function expectStatus(id, label) {
+  await wait(async () => await text(`${recentRow(id)} .recent-task-state`) === label, id + ' status ' + label);
+}
+
+async function expectChat(turn) {
+  await wait(async () => {
+    const current = await state();
+    return current.library.activeId === turn.id && current.activeProjectId === turn.projectId;
+  }, 'Active chat and project for ' + turn.id);
+}
+
+async function submit(prompt, label = '发送消息') {
+  await wait(() => visible(homeInput), 'Composer');
+  await evaluate(`document.querySelector(${json(homeInput)}).focus()`);
+  await page.command('Input.insertText', { text: prompt });
+  await click(`[aria-label="${label}"]`);
+}
+
+function sendModel(response, delta, finish = 'stop') {
+  response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+  response.end(`data: ${json({ choices: [{ delta }] })}\n\ndata: ${json({ choices: [{ delta: {}, finish_reason: finish }] })}\n\ndata: [DONE]\n\n`);
+}
+
+function tool(response, tools, name, args) {
+  assert.ok(tools.some(entry => entry.function?.name === name), 'Missing fixture tool ' + name);
+  sendModel(response, { tool_calls: [{ index: 0, id: 'call_' + randomUUID().replaceAll('-', ''), type: 'function', function: { name, arguments: json(args) } }] }, 'tool_calls');
+}
+
+async function model(request, response) {
+  const chunks = [];
+  for await (const chunk of request) chunks.push(chunk);
+  assert.equal(request.url, '/v1/chat/completions');
+  const { messages, tools = [] } = JSON.parse(Buffer.concat(chunks));
+  const index = messages.findLastIndex(message => message.role === 'user' && turns.some(turn => turn.prompt === message.content));
+  assert.ok(index >= 0, 'Expected a known fixture turn');
+  const turn = turns.find(item => item.prompt === messages[index].content);
+  const returns = messages.slice(index + 1).filter(message => message.role === 'tool').map(message => JSON.parse(message.content));
+  assert.ok(returns.every(result => result.ok !== false && !result.error), json(returns));
+  if (!released.has(turn) && !returns.length) {
+    assert.ok(!holds.has(turn), 'Unexpected duplicate fixture request');
+    holds.set(turn, { response, tools });
+    return;
+  }
+  const next = returns.length - Number(turn === second);
+  toolCounts.set(turn, returns.length);
+  if (next === 0) return tool(response, tools, 'write_file', { path: turn.file, expected_hash: 'new', content: turn.text });
+  if (next === 1) return tool(response, tools, 'read_file', { path: turn.file });
+  assert.equal(next, 2);
+  sendModel(response, { content: `${turn.label}交付文件已保存并回读。` });
+}
+
+async function waitHold(turn) {
+  await wait(() => {
+    if (modelError) throw modelError;
+    return holds.get(turn);
+  }, 'Held request: ' + turn.prompt);
+}
+
+function release(turn) {
+  const { response, tools } = holds.get(turn);
+  holds.delete(turn);
+  released.add(turn);
+  if (turn === first) return tool(response, tools, 'write_file', { path: turn.file, expected_hash: 'new', content: turn.text });
+  if (turn === second) return tool(response, tools, 'request_user_input', question);
+  sendModel(response, { content: turn.reply });
+}
+
+async function launch(profile, settingsRoot) {
+  const port = await freePort();
+  const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/(?:^CODEX_|^SCODEX_|TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY|ACCESS_KEY|PRIVATE_KEY)/i.test(key)));
+  child = spawn(executable, [`--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, `--scodex-home=${settingsRoot}`, '--disable-gpu', '--disable-renderer-backgrounding'], {
+    cwd: path.dirname(executable), windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
+    env: { ...env, SCODEX_HOME: settingsRoot, SCODEX_REFERENCE_HOME: path.join(fixture, 'reference'), SCODEX_REFERENCE_AGENTS_HOME: path.join(fixture, 'rules') },
+  });
+  let stderr = '';
+  child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-2500); });
+  const target = await wait(async () => {
+    if (exited()) throw Error(stderr || 'EXE exited');
+    return (await fetch(`http://127.0.0.1:${port}/json/list`).then(result => result.json())).find(entry => entry.type === 'page' && entry.url.startsWith('file:'));
+  }, 'Actual EXE', 30_000);
+  socket = new WebSocket(target.webSocketDebuggerUrl);
+  await once(socket, 'open');
+  page = connect(socket);
+  await viewport(1440, 900);
+  await wait(() => visible(homeInput), 'Workbench ready');
+  const identity = await state();
+  assert.equal(identity.version, version);
+  assert.equal(identity.userDataPath, profile);
+  report.executableSha256 = await digest(executable);
+  report.asarSha256 = await digest(path.join(path.dirname(executable), 'resources', 'app.asar'));
+}
+
+async function viewport(width, height) {
+  await page.command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
+  await wait(() => evaluate(`innerWidth === ${width} && innerHeight === ${height}`), 'Target viewport');
+}
+
+async function previewResult(turn) {
+  await click(`${recentRow(turn.id)} .recent-task-result`);
+  await expectChat(turn);
+  await wait(async () => {
+    const names = await evaluate(`[...document.querySelectorAll(${json(list + ' strong')})].map(element => element.textContent)`);
+    return json(names) === json([turn.file]);
+  }, 'Result contains only ' + turn.file);
+  await click(`${list} button[title="${turn.file}"]`);
+  await wait(async () => (await text(preview)).includes(turn.text.trim().slice(2)), 'Rendered file in ' + turn.label);
+}
+
+async function main() {
+  assert.equal(process.platform, 'win32');
+  await fs.mkdir(output);
+  fixtureParent = await fs.realpath(os.tmpdir());
+  fixture = await fs.mkdtemp(path.join(fixtureParent, 'scodex-recent-ui-'));
+  const profile = path.join(fixture, 'profile');
+  const settingsRoot = path.join(fixture, 'scodex');
+  const projects = [first, second].map(turn => ({ id: turn.projectId, name: turn.label, path: path.join(fixture, turn.projectId) }));
+  await Promise.all([profile, settingsRoot, ...projects.map(project => project.path)].map(directory => fs.mkdir(directory)));
+  await fs.writeFile(path.join(settingsRoot, 'codex-settings.json'), json({ sandboxMode: 'workspace-write', approvalPolicy: 'never', networkAccess: false, workspaceDependencies: false }));
+  await fs.writeFile(path.join(profile, 'settings.json'), json({ workspaceRoot: projects[0].path, activeProjectId: first.projectId, projects,
+    preferences: { contextAccess: 'full', browserPanelOpen: false, closeConfirmation: 'never', trayEnabled: false, notifyOnComplete: false, notifyOnIssues: false, notifyOnQuestions: false, numberShortcutMode: 'tabs' } }));
+  const now = new Date().toISOString();
+  const chat = (id, projectId, title) => ({ id, projectId, title, mode: 'answer', messages: [], createdAt: now, updatedAt: now });
+  const ordinary = 'recent-ordinary';
+  await fs.writeFile(path.join(profile, 'conversations.json'), json({ version: 2, activeId: first.id,
+    conversations: [chat(first.id, first.projectId, '甲任务'), chat(second.id, second.projectId, '乙任务'), chat(ordinary, '', '普通对话')] }));
+  server = http.createServer((req, res) => model(req, res).catch(error => { modelError ??= error; res.writeHead(500); res.end(); }));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+
+  await check('实际 EXE 默认显示当前项目和普通对话，数字快捷键仍可选中聊天', async () => {
+    await launch(profile, settingsRoot);
+    const connection = { name: '最近任务验收', baseUrl: `http://127.0.0.1:${server.address().port}/v1`, model: 'fixture-recent', models: ['fixture-recent'], apiKey: 'fixture-only', toolProtocol: 'native', retryLimit: 0 };
+    await evaluate(`window.scodex.saveModelConnection(${json(connection)})`);
+    const origin = await evaluate('performance.timeOrigin');
+    await page.command('Page.reload');
+    await wait(async () => await evaluate('performance.timeOrigin') !== origin && await visible(homeInput), 'Reload model config');
+    await recent();
+    await expectRows([first.id, ordinary]);
+    await expectStatus(ordinary, '未发送');
+    for (const type of ['keyDown', 'keyUp']) {
+      await page.command('Input.dispatchKeyEvent', { type, key: '1', code: 'Digit1', modifiers: 1, windowsVirtualKeyCode: 49, nativeVirtualKeyCode: 49 });
+    }
+    await wait(() => visible(homeInput), 'Alt+1 returns to the selected chat');
+    await expectChat(first);
+  });
+  await check('两个项目同时运行，列表按项目和状态筛选并显示待发送数量', async () => {
+    await submit(first.prompt);
+    await waitHold(first);
+    await submit(queue.prompt, '加入待发送队列');
+    await click('[aria-label="暂停发送队列"]');
+    await recent();
+    await filter(0, 'all');
+    await expectRows([first.id, second.id, ordinary]);
+    await click(`${recentRow(second.id)} .history-open`);
+    await expectChat(second);
+    await submit(second.prompt);
+    await waitHold(second);
+    await recent();
+    await filter(1, 'running');
+    await expectRows([first.id, second.id]);
+    for (const turn of [first, second]) {
+      await expectStatus(turn.id, '运行中');
+      assert.equal(await text(`${recentRow(turn.id)} .recent-task-owner`), turn.label);
+    }
+    assert.match(await text(`${recentRow(first.id)} .history-meta`), /待发送 1 条/);
+    await click(batchToggle);
+    assert.ok(await disabled(taskCheckbox(first.id)));
+    assert.ok(await disabled(taskCheckbox(second.id)));
+    await filter(1, 'all');
+    await expectRows([first.id, second.id, ordinary]);
+    await click(taskCheckbox(ordinary));
+    assert.equal(await text(batchCount), '已选 1 个');
+    assert.ok(await disabled(batchApply));
+    await click(batchToggle);
+    await filter(1, 'running');
+    await filter(0, 'current');
+    await expectRows([second.id]);
+    await filter(0, 'all');
+    await expectRows([first.id, second.id]);
+  });
+  await check('暂停队列、等待回复和未读随真实任务状态更新', async () => {
+    release(first);
+    await filter(1, 'attention');
+    await expectRows([first.id]);
+    await expectStatus(first.id, '队列已暂停');
+    await click(batchToggle);
+    assert.ok(await disabled(taskCheckbox(first.id)));
+    assert.ok(await disabled(batchAll));
+    await click(batchToggle);
+    assert.equal(toolCounts.get(first), 2);
+    release(second);
+    await expectRows([first.id, second.id]);
+    await expectStatus(second.id, '等待回复');
+    await filter(1, 'unread');
+    await expectRows([first.id]);
+    await filter(1, 'attention');
+    await click(`${recentRow(second.id)} .history-open`);
+    await expectChat(second);
+    await click('.input-question-choice input[type="radio"]');
+    await click('.input-question button[type="submit"]');
+    await recent();
+    await filter(1, 'replied');
+    await expectRows([second.id]);
+    await expectStatus(second.id, '已回复');
+    assert.equal(toolCounts.get(second), 3);
+  });
+  await check('列表直达各项目的实际产物，780 × 720 视口可返回列表', async () => {
+    for (const [turn, project, other] of [[first, projects[0], second], [second, projects[1], first]]) {
+      assert.equal(await fs.readFile(path.join(project.path, turn.file), 'utf8'), turn.text);
+      await assert.rejects(fs.access(path.join(project.path, other.file)), { code: 'ENOENT' });
+    }
+    await previewResult(second);
+    await recent();
+    await filter(1, 'attention');
+    assert.ok(await visible('.browser-pane:not([hidden])'), 'Results are still open in the wide layout');
+    await viewport(780, 720);
+    await wait(async () => await visible('.recent-view') && !await visible('.browser-pane:not([hidden])'), 'Recent list visible after narrowing the window');
+    await previewResult(first);
+    await recent({ pointer: true });
+    await expectRows([first.id]);
+    assert.ok(await evaluate(`(() => {
+      const controls = [...document.querySelectorAll('.recent-task-controls select, .recent-task-controls button')];
+      return controls.length === 4 && controls.every(element => {
+        const box = element.getBoundingClientRect();
+        return box.width > 0 && box.left >= 0 && box.right <= innerWidth + 1 && box.top >= 0 && box.bottom <= innerHeight;
+      });
+    })()`));
+    return { viewport: [780, 720], files: [first.file, second.file] };
+  });
+  await check('回到原对话继续发送队列，完成后列表更新为已回复', async () => {
+    await click(`${recentRow(first.id)} .history-open`);
+    await expectChat(first);
+    await click('[aria-label="继续发送队列"]');
+    await waitHold(queue);
+    await recent();
+    await filter(1, 'running');
+    await expectRows([first.id]);
+    release(queue);
+    await filter(1, 'replied');
+    await expectRows([first.id, second.id]);
+    const record = await wait(async () => {
+      const stored = JSON.parse(await fs.readFile(path.join(profile, 'conversations.json'), 'utf8'));
+      const chat = stored.conversations.find(item => item.id === first.id);
+      return chat?.messages.at(-1)?.content === queue.reply && !chat.queuedMessages?.length && chat;
+    }, 'Completed queue persisted in the first project');
+    assert.equal(record.projectId, first.projectId);
+    assert.equal(record.unreadResult, false);
+  });
+  const historyPath = path.join(profile, 'conversations.json');
+  const readHistory = async () => JSON.parse(await fs.readFile(historyPath, 'utf8'));
+  const chatIds = [first.id, second.id];
+  const restart = async () => {
+    await evaluate('window.scodex.quitApp()');
+    await wait(() => exited(), 'Graceful exit before relaunch');
+    assert.equal(child.exitCode, 0);
+    socket.close();
+    await launch(profile, settingsRoot);
+    await recent();
+    await filter(0, 'all');
+  };
+  let originalTasks;
+  await check('窄窗键盘勾选与筛选联动，批量归档仅提交当前可见的两条项目任务', async () => {
+    await click(batchToggle, { pointer: true });
+    const checkbox = taskCheckbox(first.id);
+    await evaluate(`document.querySelector(${json(checkbox)}).focus()`);
+    for (const type of ['keyDown', 'keyUp']) {
+      await page.command('Input.dispatchKeyEvent', { type, key: ' ', code: 'Space', text: type === 'keyDown' ? ' ' : '', windowsVirtualKeyCode: 32 });
+    }
+    await wait(async () => (await text(batchCount)) === '已选 1 个', 'Keyboard-selected one task');
+    const search = '.recent-search input';
+    await evaluate(`document.querySelector(${json(search)}).focus()`);
+    await page.command('Input.insertText', { text: '乙任务' });
+    await expectRows([second.id]);
+    assert.equal(await text(batchCount), '已选 0 个');
+    assert.ok(await disabled(batchApply));
+    await click('.recent-search button');
+    await expectRows(chatIds);
+    await click(batchAll, { pointer: true });
+    await wait(async () => (await text(batchCount)) === '已选 2 个', 'Selected both eligible visible rows');
+    originalTasks = (await readHistory()).conversations.filter(chat => chatIds.includes(chat.id));
+    const backupHistory = path.join(profile, 'history-before-blocked-save.json');
+    await fs.rename(historyPath, backupHistory);
+    try {
+      await fs.mkdir(historyPath);
+      await click(batchApply);
+      await wait(async () => /EPERM|EISDIR|ENOTEMPTY|EEXIST|EBUSY/i.test(await text('.toast')) && !await disabled(batchApply), 'Failed persistence is reported and can be retried');
+      await expectRows(chatIds);
+      assert.equal(await text(batchCount), '已选 2 个');
+    } finally {
+      try { await fs.rmdir(historyPath); } finally { await fs.rename(backupHistory, historyPath); }
+    }
+    await click(batchApply, { pointer: true });
+    await expectRows([]);
+    const stored = await readHistory();
+    assert.equal(stored.activeId, ordinary);
+    assert.deepEqual(stored.conversations.filter(chat => chat.archivedAt).map(chat => chat.id).sort(), chatIds.sort());
+    assert.equal(stored.conversations.find(chat => chat.id === ordinary).archivedAt, null);
+    return { viewport: [780, 720], selected: chatIds, blockedSaveRetainedSelection: true };
+  });
+  await check('批量归档和恢复跨重启持久化，两个项目的对话与产物保留', async () => {
+    await restart();
+    await expectRows([ordinary]);
+    await click(archiveToggle);
+    await expectRows(chatIds);
+    await click(batchToggle);
+    await click(batchAll);
+    await click(batchApply);
+    await expectRows([]);
+    assert.deepEqual((await readHistory()).conversations.filter(chat => chat.archivedAt), []);
+    await restart();
+    await expectRows([...chatIds, ordinary]);
+    const restored = (await readHistory()).conversations.filter(chat => chatIds.includes(chat.id));
+    assert.deepEqual(restored, originalTasks);
+    for (const [index, turn] of [first, second].entries()) {
+      assert.equal(await fs.readFile(path.join(projects[index].path, turn.file), 'utf8'), turn.text);
+    }
+    return { relaunches: 2, restored: chatIds, projectMessagesAndFilesPreserved: true };
+  });
+  report.status = 'passed';
+}
+
+main().catch(async error => {
+  report.status = 'failed';
+  report.stage = stage;
+  report.error = error.stack;
+  if (modelError) report.modelError = modelError.message;
+  if (page) report.renderer = await evaluate('({ toast:document.querySelector(".toast")?.textContent, recent:document.querySelector(".recent-view")?.innerText.slice(0,500), question:!!document.querySelector(".input-question"), panel:document.querySelector(".task-results")?.innerText.slice(0,300), width:innerWidth })').catch(() => null);
+  console.error(error);
+  process.exitCode = 1;
+}).finally(async () => {
+  if (!exited()) {
+    try {
+      if (page) await evaluate('window.scodex.quitApp()');
+      await wait(() => exited(), 'Workbench exit', 6_000);
+    } catch {
+      if (!exited()) child.kill();
+      await wait(() => exited(), 'Isolated test process exit', 10_000);
+    }
+  }
+  report.processExited = exited();
+  socket?.close();
+  if (server?.listening) {
+    await new Promise(resolve => { server.close(resolve); server.closeAllConnections(); });
+  }
+  if (fixture && report.processExited) {
+    const absolute = await fs.realpath(fixture);
+    assert.equal(absolute, fixture);
+    assert.equal(path.dirname(absolute), fixtureParent);
+    assert.ok(path.basename(absolute).startsWith('scodex-recent-ui-'));
+    try {
+      await fs.rm(absolute, { recursive: true, force: true });
+      await assert.rejects(fs.access(absolute), { code: 'ENOENT' });
+      report.fixtureRemoved = true;
+    } catch (error) {
+      report.cleanupError = error.message;
+      report.cleanupPath = absolute;
+      report.status = 'failed';
+      process.exitCode = 1;
+    }
+  }
+  await fs.writeFile(path.join(output, 'recent-tasks-ui.json'), json(report, null, 2) + '\n', { flag: 'wx' });
+}).catch(error => { console.error(error); process.exitCode = 1; });

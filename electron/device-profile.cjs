@@ -55,4 +55,29 @@ function prepareDeviceProfile(directory, { machineId = readDeviceId() } = {}) {
   return { profile, isolatedHome: marker.isolatedHome, allowLegacy: marker.allowLegacy };
 }
 
-module.exports = { prepareDeviceProfile, readDeviceId };
+function readLocalProfile(executable) {
+  const file = path.join(path.dirname(executable), 'scodex-local-profile.json');
+  try {
+    const info = fs.lstatSync(file, { throwIfNoEntry: false });
+    if (!info) return '';
+    if (!info.isFile() || info.size > 4096) throw new Error('Invalid profile file');
+    const { schema, userDataDir } = JSON.parse(fs.readFileSync(file, 'utf8'));
+    if (schema !== 1 || typeof userDataDir !== 'string' || !/^[a-z]:[\\/][^:*?"<>|\x00-\x1f]*$/i.test(userDataDir)) {
+      throw new Error('Invalid profile path');
+    }
+    return path.win32.normalize(userDataDir);
+  } catch (error) {
+    throw new Error('无法读取本机资料配置，请检查程序旁的 scodex-local-profile.json。', { cause: error });
+  }
+}
+
+function prepareProfileTemp(profile) {
+  const directory = path.join(fs.realpathSync(profile), 'runtime-temp');
+  try { fs.mkdirSync(directory, { mode: 0o700 }); }
+  catch (error) { if (error.code !== 'EEXIST') throw error; }
+  const info = fs.lstatSync(directory);
+  if (!info.isDirectory() || info.isSymbolicLink()) throw Error('应用临时目录必须是资料目录下的普通文件夹。');
+  return directory;
+}
+
+module.exports = { prepareDeviceProfile, prepareProfileTemp, readDeviceId, readLocalProfile };

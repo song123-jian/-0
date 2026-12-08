@@ -1,6 +1,6 @@
 {
   "name": "scodex-workbench",
-  "version": "1.3.170",
+  "version": "1.3.180",
   "private": true,
   "type": "module",
   "main": "electron/main.cjs",
@@ -9,8 +9,9 @@
     "build": "node scripts/generate-licenses.cjs && vite build",
     "test": "node --test tests/*.test.mjs",
     "smoke": "node tests/smoke.cjs",
-    "dist": "npm run test && npm run build:desktop-capture && npm run build && electron-builder --win portable --x64 && npm run smoke",
+    "dist": "npm run prepare:windows-sandbox && npm run test && npm run build:desktop-capture && npm run build && electron-builder --win portable --x64 && npm run smoke",
     "dist:installer": "npm run build:desktop-capture && npm run build && electron-builder --win nsis --x64",
+    "prepare:windows-sandbox": "node build/windows-command-sandbox-assets.cjs",
     "build:desktop-capture": "node build/build-desktop-capture.cjs",
     "dist:offline-installer": "npm run build:desktop-capture && npm run build && electron-builder --config build/offline-builder.cjs --win nsis --x64"
   },
@@ -65,6 +66,8 @@
       "build/icon.png",
       "package.json"
     ],
+    "beforePack": "./build/windows-command-sandbox-assets.cjs",
+    "afterPack": "./build/windows-command-sandbox-assets.cjs",
     "extraResources": [
       {
         "from": "release/offline-installer-${version}/desktop-capture-build/scodex-desktop-capture.exe",
@@ -97,6 +100,7 @@
     ],
     "win": {
       "icon": "build/icon.ico",
+      "signExts": ["!wxc-exec.exe"],
       "target": [
         {
           "target": "portable",

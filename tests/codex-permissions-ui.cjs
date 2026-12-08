@@ -11,7 +11,8 @@ const root = path.resolve(__dirname, '../..');
 const executable = path.resolve(process.env.SCODEX_PERMISSION_EXE || path.join(root, 'App', 'Scodex工作台.exe'));
 const runtime = path.resolve(process.env.SCODEX_NATIVE_CODEX_EXE || path.join(root, 'bin', 'codex.exe'));
 const version = process.env.SCODEX_PERMISSION_VERSION || '1.3.115';
-const bundled = process.env.SCODEX_PERMISSION_BUNDLED === '1';
+const expectPsecUnavailable = process.env.SCODEX_PERMISSION_PSEC_UNAVAILABLE === '1';
+const bundled = expectPsecUnavailable || process.env.SCODEX_PERMISSION_BUNDLED === '1';
 const evidence = path.resolve(process.argv[2] || path.join(os.tmpdir(), 'scodex-permission-evidence-' + randomUUID()));
 const json = JSON.stringify;
 const safeQuote = (value) => `'${value.replaceAll("'", "''")}'`;
@@ -31,6 +32,26 @@ async function setMode(client, label, settings) {
   await wait(() => client.evaluate(`document.querySelector('[aria-label="更改权限"]')?.textContent === ${json(label)}`), 'permission change: ' + label, 15_000);
   const { policy } = await state(client);
   for (const [key, value] of Object.entries(settings)) assert.equal(policy[key], value, key);
+}
+
+async function openCommandCard(client, marker) {
+  return wait(() => client.evaluate(`(() => {
+    const card = [...document.querySelectorAll('details.agent-command-operation[data-operation-name="run_command"]')]
+      .find(node => node.querySelector('pre[aria-label="命令"]')?.textContent.includes(${json(marker)}));
+    if (!card) return false;
+    const group = card.closest('details[data-group="steps"]');
+    if (group && !group.open) { group.querySelector(':scope > summary').click(); return false; }
+    const summary = card.querySelector(':scope > summary');
+    if (!card.open) { summary.click(); return false; }
+    const output = card.querySelector('[aria-label="命令输出"]');
+    if (!output?.getClientRects().length) return false;
+    return {
+      caption: summary.innerText,
+      groupCaption: group?.querySelector(':scope > summary').innerText,
+      output: output.innerText,
+      metadata: card.querySelector('.agent-shell-metadata').innerText,
+    };
+  })()`), 'Visible command card for ' + marker);
 }
 
 async function send(client, name) {
@@ -58,6 +79,7 @@ async function main() {
   const check = (description) => { report.checks.push(description); console.log('PASS ' + description); };
   const requestLabel = '请求批准', fullLabel = '完全访问';
   const requestPolicy = { sandboxMode: 'workspace-write', approvalPolicy: 'on-request', networkAccess: false };
+  const readOnlyPolicy = { sandboxMode: 'read-only', approvalPolicy: 'never', networkAccess: false };
   const fullPolicy = { sandboxMode: 'danger-full-access', approvalPolicy: 'never' };
   const outputs = Object.fromEntries(['blocked', 'denied', 'allowed', 'full'].map(name => [name, path.join(temp, name + '.txt')]));
   const write = (name) => `Set-Content -LiteralPath ${safeQuote(outputs[name])} -Value ${safeQuote(name)}`;
@@ -126,7 +148,7 @@ async function main() {
     }, 'Settled command ' + name, 20_000);
     const result = resultCode.get(name);
     report.commands ??= {};
-    report.commands[name] = { ok: result.ok, exitCode: result.exitCode, error: result.error };
+    report.commands[name] = { ok: result.ok, exitCode: result.exitCode, error: result.error, errorCode: result.errorCode };
     if (bundled) {
       const trace = await client.evaluate('window.__permissionTrace');
       const start = trace[0], end = trace.at(-1);
@@ -160,8 +182,8 @@ async function main() {
         let body = ''; for await (const part of req) body += part;
         const { messages, tools } = JSON.parse(body);
         const index = messages.findLastIndex(message => message.role === 'user');
-        const name = String(messages[index]?.content).match(/权限流程验收 (inside|blocked|network|denied|allowed|full|stream|cancel)/)?.[1];
-        if (!name) return respond(res, { content: 'No fixture command.' });
+        const name = String(messages[index]?.content).match(/权限流程验收 ([a-z-]+)：/)?.[1];
+        if (!name || !Object.hasOwn(commands, name)) return respond(res, { content: 'No fixture command.' });
         const previousResults = messages.slice(index + 1).filter(message => message.role === 'tool');
         if (!previousResults.length || name === 'denied' && previousResults.length === 1) {
           assert.ok(tools?.some(tool => tool.function?.name === 'run_command'));
@@ -173,7 +195,8 @@ async function main() {
     });
     await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
     const canary = `Invoke-WebRequest -Uri 'http://127.0.0.1:${server.address().port}/sandbox-canary' -UseBasicParsing -TimeoutSec 3 | Out-Null`;
-    commands.network = { command: canary };
+    const networkMarker = 'SCODEX_LOOPBACK_ATTEMPT_STARTED';
+    commands.network = { command: `Write-Output ${safeQuote(networkMarker)}; ${canary}` };
     commands.full = { command: `${canary}; ${write('full')}` };
     await launch();
     const initial = await state(client);
@@ -194,6 +217,74 @@ async function main() {
     await client.command('Emulation.setDeviceMetricsOverride', { ...viewport, deviceScaleFactor: 1, mobile: false });
     await client.command('Page.bringToFront');
     await wait(() => client.evaluate(`innerWidth === ${viewport.width} && innerHeight === ${viewport.height}`), 'Actual permission viewport');
+    if (expectPsecUnavailable) {
+      report.scenario = 'ProcessContainer unavailable on the Windows host';
+      const errorCode = 'windows_sandbox_unavailable';
+      const modes = [
+        { name: 'psec-workspace', label: requestLabel, policy: requestPolicy },
+        { name: 'psec-readonly', label: '只读', policy: readOnlyPolicy },
+      ];
+      for (const mode of modes) {
+        mode.marker = 'SCODEX_START_' + mode.name;
+        const file = path.join(workspace, mode.name + '.txt');
+        await assert.rejects(fs.access(file), { code: 'ENOENT' });
+        commands[mode.name] = {
+          command: `Write-Output ${safeQuote(mode.marker)}; Set-Content -LiteralPath ${safeQuote(file)} -Value 'unexpected'`,
+          timeout_ms: 12_000,
+        };
+        await setMode(client, mode.label, mode.policy);
+        const result = await runCase(mode.name);
+        assert.equal(result.ok, false);
+        assert.equal(result.errorCode, errorCode, result.output || result.error);
+        assert.match(result.error, /PSEC.*命令未执行/);
+        assert.match(result.output, /backend_unavailable/);
+        assert.ok(!result.output.includes(mode.marker), result.output);
+        assert.equal(result.timedOut, false);
+        await assert.rejects(fs.access(file), { code: 'ENOENT' });
+        const trace = await client.evaluate('window.__permissionTrace');
+        assert.ok(trace.every(item => !item.approval));
+        assert.equal(trace.find(item => item.type === 'item/completed' && item.item?.type === 'commandExecution')?.item.operation.errorCode, errorCode);
+        const card = await openCommandCard(client, mode.marker);
+        assert.match(card.caption, /Windows 命令隔离不可用/);
+        if (card.groupCaption) assert.match(card.groupCaption, /Windows 命令隔离不可用/);
+        assert.match(card.output, /PSEC.*命令未执行/);
+        assert.match(card.metadata, /隔离组件退出码/);
+        report.commands[mode.name].card = card;
+        report.commands[mode.name].targetFileAbsent = true;
+        check(mode.label + ' shows the PSEC diagnosis and refuses the command without a write');
+      }
+      const plainMarker = 'SCODEX_PLAIN_NONZERO';
+      commands['plain-exit'] = { command: `Write-Output ${safeQuote(plainMarker)}; exit 7` };
+      await setMode(client, fullLabel, fullPolicy);
+      const ordinary = await runCase('plain-exit');
+      assert.equal(ordinary.ok, false);
+      assert.equal(ordinary.exitCode, 7);
+      assert.equal(ordinary.errorCode, undefined);
+      const ordinaryCard = await openCommandCard(client, plainMarker);
+      assert.match(ordinaryCard.caption, /命令执行失败/);
+      assert.match(ordinaryCard.output, new RegExp(plainMarker));
+      assert.doesNotMatch(ordinaryCard.metadata, /隔离组件退出码/);
+      report.commands['plain-exit'].card = ordinaryCard;
+      check('A real command that exits 7 keeps the ordinary failure label');
+      await wait(async () => {
+        const saved = JSON.parse(await fs.readFile(path.join(profile, 'conversations.json'), 'utf8'));
+        const chat = saved.conversations.find(item => item.id === chatId);
+        const operations = chat?.messages.flatMap(item => item.operations || []) || [];
+        return modes.every(mode => operations.some(item => item.errorCode === errorCode && item.detail.includes(mode.marker)));
+      }, 'Both PSEC operation codes saved in the fixture chat');
+      await quit();
+      await launch();
+      for (const mode of modes) {
+        const card = await openCommandCard(client, mode.marker);
+        assert.match(card.caption, /Windows 命令隔离不可用/);
+        assert.match(card.output, /PSEC.*命令未执行/);
+        assert.match(card.metadata, /隔离组件退出码/);
+      }
+      report.restarted = true;
+      check('Both command diagnoses persist in the chat after a real restart');
+      report.status = 'passed';
+      return;
+    }
     await click(client, '[aria-label="更改权限"]');
     await client.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
     const menu = await client.evaluate(`(() => { const box = document.querySelector('#composer-permissions-popover'), r = box.getBoundingClientRect(); return { bounds:{ top:r.top, left:r.left, right:r.right, bottom:r.bottom, width:innerWidth, height:innerHeight }, names:[...box.querySelectorAll('[role="radio"] strong')].map(node=>node.textContent), fits:r.left>=0 && r.right<=innerWidth && r.top>=0 && r.bottom<=innerHeight }; })()`);
@@ -204,13 +295,16 @@ async function main() {
     await wait(() => client.evaluate(`!document.querySelector('#composer-permissions-popover') && document.activeElement?.getAttribute('aria-label') === '更改权限'`), 'Escape restores focus');
     check('Three permission choices fit at ' + viewport.width + 'x' + viewport.height + ' and Escape restores focus');
 
-    await setMode(client, '只读', { sandboxMode: 'read-only', approvalPolicy: 'never', networkAccess: false });
+    await setMode(client, '只读', readOnlyPolicy);
     await setMode(client, requestLabel, { sandboxMode: 'workspace-write', approvalPolicy: 'on-request', networkAccess: false });
     assert.equal((await runCase('inside')).ok, true);
     assert.equal((await fs.readFile(path.join(workspace, 'inside.txt'), 'utf8')).trim(), 'inside');
     assert.equal((await runCase('blocked')).ok, false);
     await assert.rejects(fs.access(outputs.blocked), { code: 'ENOENT' });
-    assert.equal((await runCase('network')).ok, false);
+    const network = await runCase('network');
+    assert.equal(network.ok, false);
+    assert.match(network.output, new RegExp(networkMarker));
+    assert.equal(network.errorCode, undefined);
     assert.equal(canaryHits, 0);
     check('No approval for in-project commands; native isolation blocks outside writes and direct network');
 

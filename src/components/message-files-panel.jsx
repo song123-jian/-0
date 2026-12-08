@@ -46,6 +46,17 @@ function SourceReference({ request, workspaceRoot, active }) {
   </section>;
 }
 
+export function MessageFilePreviewBody({ preview, name, source, onPath }) {
+  return <div className="message-file-preview-body">
+    {!preview ? <LoaderCircle size={18} className="spin" />
+      : preview.kind === 'markdown' && !source ? <MessageContent content={preview.content} onPath={onPath} />
+      : ['text', 'markdown'].includes(preview.kind) ? <pre>{preview.content}</pre>
+      : preview.kind === 'image' ? <img src={preview.dataUrl} alt={name} />
+      : <div className="workspace-file-preview"><FileText size={30} /><strong>{name}</strong><p>{preview.note || '此格式可通过“打开”交给系统应用查看。'}</p></div>}
+    {preview?.truncated && <p role="status">仅显示前 128,000 个字符。</p>}
+  </div>;
+}
+
 export function MessageFilesPanel({ workspaceRoot, request, onPath, active }) {
   const current = !request?.workspaceRoot || request.workspaceRoot === workspaceRoot ? request : null;
   return current?.reference
@@ -68,7 +79,8 @@ function BrowseMessageFiles({ workspaceRoot, request, onPath }) {
   useEffect(() => {
     let current = true;
     setLoading(true); setError(''); setListing(null); setSelected(null); setPreview(null); setGrant(null); setQuery(''); setNotice('');
-    window.scodex.locateMessagePath(request?.path || workspaceRoot, Boolean(request?.path)).then(result => {
+    window.scodex.locateMessagePath(request?.path || workspaceRoot, request?.reveal ?? Boolean(request?.path),
+      request?.scoped ? workspaceRoot : undefined).then(result => {
       if (!current) return;
       setGrant(result); setDirectory(result.directory); setNotice(result.notice);
     }).catch(caught => { if (current) { setError(readable(caught)); setLoading(false); } });
@@ -103,7 +115,7 @@ function BrowseMessageFiles({ workspaceRoot, request, onPath }) {
     <div className="workspace-file-columns">
       <div className="message-file-preview" aria-label="文件预览">
         {selected ? <><div className="message-file-preview-toolbar"><strong title={'附件：' + selected.name}>{selected.name}</strong>{preview?.kind === 'markdown' && <button type="button" className="text-tool" onClick={() => setSource(!source)}>{source ? '显示预览' : '查看源代码'}</button>}<button type="button" className="text-tool" onClick={open}>打开</button></div>
-          <div className="message-file-preview-body">{!preview ? <LoaderCircle size={18} className="spin" /> : preview.kind === 'markdown' && !source ? <MessageContent content={preview.content} onPath={onPath} /> : ['text', 'markdown'].includes(preview.kind) ? <pre>{preview.content}</pre> : preview.kind === 'image' ? <img src={preview.dataUrl} alt={selected.name} /> : <div className="workspace-file-preview"><FileText size={30} /><strong>{selected.name}</strong><p>{preview.note || '此格式可通过“打开”交给系统应用查看。'}</p></div>}{preview?.truncated && <p role="status">仅显示前 128,000 个字符。</p>}</div></> : <div className="workspace-file-preview"><FolderOpen size={28} /><strong>文件预览</strong><p>选择右侧文件查看内容</p></div>}
+          <MessageFilePreviewBody preview={preview} name={selected.name} source={source} onPath={onPath} /></> : <div className="workspace-file-preview"><FolderOpen size={28} /><strong>文件预览</strong><p>选择右侧文件查看内容</p></div>}
       </div>
       <div className="workspace-file-list-pane"><label className="workspace-file-search"><Search size={15} /><input aria-label="筛选文件" placeholder="筛选文件…" value={query} onChange={event => setQuery(event.target.value)} /></label>
         <div className="workspace-file-location"><button type="button" aria-label="返回上级目录" disabled={atRoot} onClick={() => setDirectory(parent(directory))}><ChevronLeft size={15} /></button><span title={messagePathName(directory)}>{messagePathName(directory)}</span></div>

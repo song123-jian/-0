@@ -1,5 +1,174 @@
 # 项目交接
 
+## 1.3.180 最近任务批量归档与恢复
+
+Scodex 1.3.180 Windows x64 目录版是本机当前入口。「最近 → 批量管理」可勾选当前范围内的对话并归档。「已归档聊天 → 批量管理」可恢复选中项。「项目范围」设为「所有项目及普通对话」时可跨项目操作。正式资料位于 `D:\cx\Scodex\Local\scodex-workbench`。[D 盘快捷方式](../../Scodex工作台.lnk) · [正式程序](../release/Scodex-Workbench-1.3.180-verified/win-unpacked/Scodex工作台.exe)
+
+| 范围 | 当前状态与证据 |
+| --- | --- |
+| 批量任务管理 | 筛选、搜索、归档视图切换清空勾选。运行中和含待发队列的对话无法归档，有任务运行时暂停批量提交。持久化成功后更新列表，写入失败时保留当前选择。对话、项目归属及产物保留。[任务列表](../src/components/workbench-panels.jsx) · [聊天存储操作](../src/workbench.jsx) |
+| 构建与入口 | 按项目补丁版本规则由 1.3.179 升至 1.3.180，PE 版本 1.3.180.0。使用 D 盘 Node 24.17.0、Electron 45.0.0 和 Electron Builder 26.15.3 构建 Windows x64 目录包。D 盘快捷方式切换到新版，已指向新版的开始菜单入口经回读核对。两条入口经隔离 Shell 启动均进入 1.3.180。[构建日志](../release/workbench-1.3.180/packaging.log) · [启动与回退记录](../release/workbench-1.3.180/launch-switch.json) |
+| Windows 命令沙箱 | 2026-12-08 复核 1.3.180 随包及源码资源，MXC 1.1.0 x64 执行器和 MIT 许可的大小、SHA-256 均匹配固定清单。D 盘离线归档的 SHA-512 匹配，沿用已有 Microsoft 签名与空目录恢复证据。当前 Windows 11 25H2 x64 构建 `26200.8655`，低于微软为 MXC 1.1.0 列出的最低构建 `26200.9278`。具备 PSEC 的主机探测通过后可执行原生读写及网络验收。[离线归档](../../Local/packages/windows-command-sandbox/mxc-sdk-1.1.0.tgz) · [包清单与探测](../release/workbench-1.3.180/package-verification.json) · [系统要求](../README.md#windows-command-sandbox) · [复测步骤](TEST_HANDOFF.md#原生沙箱复测) |
+| 有效验证 | 定向测试 14 项、实际 EXE 最近任务 7 项、权限 5 项及两个 Shell 入口均通过。对照任务开始时的逐文件快照核对本次增量。验收报告的 EXE 和 ASAR 哈希与交付包一致。[测试交接](TEST_HANDOFF.md#13180-最近任务批量归档与恢复) · [增量审查](../release/workbench-1.3.180/incremental-review.json) |
+
+回退时先正常退出工作台，再将两份 1.3.179 快捷方式备份复制回启动入口。Windows x64 的 1.3.180 和回退用 1.3.179 两个目录各核对 88 件组件，新入口使用专属版本目录。回退目录和两条快捷方式备份路径载于切换记录。[包清单](../release/workbench-1.3.180/package-verification.json) · [回退记录](../release/workbench-1.3.180/launch-switch.json)
+
+两套实际 EXE 测试均退出并移除各自资料副本。自动审批拒绝递归删除四个剩余暂存目录，相关目录与一个编译中间文件已移到项目内「手动删除」批次，原路径已腾空。C 盘历史暂存仍由既有迁移清单跟踪。[本轮清理](../release/workbench-1.3.180/cleanup.json) · [C 盘迁移清单](../release/windows-sandbox-drive-1.3.177/migration-cleanup.json)
+
+## 1.3.179 应用临时目录与产物另存
+
+Windows x64 的 1.3.179 已作为本机工作台入口。D 盘快捷方式显式传入 `D:\cx\Scodex\Local\scodex-workbench` 作为资料目录。开始菜单原有链接指向同一程序，空参数时由程序旁的 `scodex-local-profile.json` 选择同一目录。应用和直接子进程使用资料目录下的 `runtime-temp`。预览中的「另存副本」受当前项目、写入权限和目标同名保护约束。[D 盘快捷方式](../../Scodex工作台.lnk) · [正式程序](../release/Scodex-Workbench-1.3.179-local-profile/win-unpacked/Scodex工作台.exe)
+
+| 范围 | 当前状态与证据 |
+| --- | --- |
+| 版本与资源 | 1.3.178 → 1.3.179，PE 版本 `1.3.179.0`，Electron 45.0.0，Node 24.17.0。采用 Electron Builder 26.15.3 的 Windows x64 目录打包。正式包 88 个组件和完整的 1.3.178 回退包 87 个组件均逐件核对。MXC 1.1.0 x64 的 `wxc-exec.exe` 和 `LICENSE-mxc.md` 符合固定清单，执行器的 Microsoft 签名有效。[包清单](../release/workbench-1.3.179/direct-launch-package-verification.json) · [打包日志](../release/workbench-1.3.179/direct-launch-packaging.log) |
+| 沙箱离线恢复 | D 盘保留 SHA-512 校验通过的 Microsoft MXC 1.1.0 npm 归档。在项目根目录使用 `npm run prepare:windows-sandbox -- "D:\cx\Scodex\Local\packages\windows-command-sandbox\mxc-sdk-1.1.0.tgz"`，已有项目依赖时可离线补齐缺失组件。空资源目录已实测，恢复的执行器和 MIT 许可符合清单。[离线归档](../../Local/packages/windows-command-sandbox/mxc-sdk-1.1.0.tgz) · [验收记录](../release/workbench-1.3.179/offline-resource-verification.json) |
+| 入口切换 | 两个快捷方式均已备份并校验。D 盘链接切换至 1.3.179，开始菜单原有 1.3.179 链接继续使用随包资料配置。分别对正式链接的隔离副本执行 Windows Shell 启动，读取实际 EXE、版本、D 盘隔离资料和 `runtime-temp`，两次退出码均为 `0`。真实资料配置和设备归属另行只读核对。[切换记录](../release/workbench-1.3.179/launch-switch.json) · [启动验收](../release/workbench-1.3.179/launcher-smoke.json) |
+| 功能与平台限制 | 定向测试 25 项、实际结果界面 13 项和权限界面 5 项通过。当前主机为 Windows 11 专业版 25H2 x64 `26200.8655`，重启后随包执行器的 `--probe` 仍报告 `PSEC is not enabled`。「请求批准」与「只读」均拒绝命令且未写入测试目标。微软列出的 25H2 进程隔离最低构建为 `26200.9278`。原生成功路径等待探测可用的 Windows x64 环境。[测试交接](TEST_HANDOFF.md) · [微软支持版本表](https://github.com/microsoft/mxc/blob/v1.1.0/docs/backends/process-container/os-version-support.md) |
+| 增量审查 | Git 工作区基线为 `09d1936`，程序对照基线为完整 1.3.178 ASAR。对照确认随包沙箱模块和固定清单在两版中逐字节相同，沿用已有资源审查。定向核对本版资料配置优先级、`runtime-temp` 路径检查、产物授权和排他式另存及直接 IPC 引用。[资料入口](../electron/device-profile.cjs) · [产物保存](../electron/message-files.cjs) |
+
+回退时先正常退出工作台。D 盘入口使用本轮 `d-drive.lnk` 备份恢复。开始菜单的本轮备份指向 1.3.179，回退应将其目标和工作目录指向完整的 1.3.178 程序，并显式传入 `--user-data-dir="D:\cx\Scodex\Local\scodex-workbench"`。[回退程序](../release/Scodex-Workbench-1.3.178-verified/win-unpacked/Scodex工作台.exe) · [快捷方式备份](../release/workbench-1.3.179/launchers-before-switch)
+
+自动审批拦截了对本轮三个临时目录的递归删除。Shell 测试夹具、构建缓存和测试编译缓存已移至项目内的手动清理批次，原路径已腾空。C 盘迁移清单仍有四处历史暂存待处理，清单记录为 766,460,409 字节。[本轮清理记录](../release/workbench-1.3.179/launcher-cleanup.json) · [C 盘迁移清单](../release/windows-sandbox-drive-1.3.177/migration-cleanup.json)
+
+## 1.3.178 产物加入当前对话
+
+正式交付为 [Scodex 工作台 1.3.178 Windows x64 目录版](../release/Scodex-Workbench-1.3.178-verified/win-unpacked/Scodex工作台.exe)，由 1.3.177 递增一个补丁版本。[D 盘快捷方式](../../Scodex工作台.lnk)与开始菜单快捷方式均指向完整的 `win-unpacked` 目录版，参数为 `--user-data-dir="D:\cx\Scodex\Local\scodex-workbench"`。开始菜单原先已指向 1.3.178 候选，本次补回资料参数。两条入口回读一致，隔离启动通过。[切换与启动记录](../release/workbench-1.3.178/launch-switch.json)
+
+| 需求 | 实际交付 |
+| --- | --- |
+| Windows 命令沙箱资源 | x64 目录包随附 Microsoft MXC 1.1.0 的 `wxc-exec.exe` 和 `LICENSE-mxc.md`，两者大小及 SHA-256 与[固定清单](../electron/windows-command-sandbox-assets.json)一致。执行器的 Microsoft Authenticode 签名有效。源码可通过 `npm run prepare:windows-sandbox` 补齐资源，离线可传入已核验的本地归档。[包校验](../release/workbench-1.3.178/package-verification.json) |
+| 产物加入当前对话 | 结果列表可多选，预览可单件添加。逐项反馈不可读、缺失等错误。主进程复核工作区与上下文权限，附件随用户发送进入模型请求。[结果面板](../src/components/task-results.jsx) · [读取入口](../electron/message-files.cjs) |
+
+构建沿用 Electron Builder 的 Windows x64 目录打包。修正结果面板一处多余右括号后前端构建通过。Electron 下载中断后改用已校验的 Electron 45.0.0 Windows x64 本机归档完成打包。正式目录和 [1.3.177 回退目录](../release/Scodex-Workbench-1.3.177-verified/win-unpacked)各回读 87 个文件，文件清单及哈希与包报告一致。
+
+以 `09d1936` 工作区基线和 1.3.177 实际发行包划分本轮差异。包内沙箱固定清单和后端实现与 1.3.177 字节一致，复用相关代码审查。定向检查了新增附件读取的项目边界、权限、读取大小、工作区切换及发送时机，并核对相关验证记录。收尾改动是快捷方式、交接和验证记录。
+
+本机的 Windows ProcessContainer（PSEC）未启用，两种受限模式均显示诊断并拒绝命令。原生隔离成功路径待在具备 PSEC 的 Windows x64 主机验证。[测试交接](TEST_HANDOFF.md)
+
+回退时正常退出工作台，把两条快捷方式的目标和工作目录指回 1.3.177 完整目录，并继续传入上述 D 盘资料参数。启动入口原始快照、版本及哈希记在切换记录中。自动审批拦截了测试目录的递归删除，四个测试目录已移到 [待手动清理目录](../手动删除/workbench-1.3.178-test-fixtures)。1.3.177 D 盘迁移遗留项继续按原有清单跟踪。
+
+### Windows 沙箱资源复核与 D 盘表格运行时
+
+复核 Scodex 1.3.178 Windows x64 随包的 MXC 1.1.0 执行器和 MIT 许可。两份文件的大小和 SHA-256 与固定清单一致，执行器的 Microsoft Authenticode 签名有效。本机探测返回 `PSEC is not enabled`。具备 Windows ProcessContainer 的主机才可验收受限命令的原生成功路径。[资源与迁移记录](../release/workbench-1.3.178/tracker-runtime-d-drive/verification.json)
+
+| 需求 | 实际变更 |
+| --- | --- |
+| D 盘表格运行时 | `build_tracker.mjs` 使用 ExcelJS 4.4.0 写入工作簿，`help_probe.mjs` 提供格式索引及示例。新增 `tracker-sheet.mjs` 和 `tracker-preview.cjs`，用 Electron 45.0.0 的离屏绘制生成两张 PNG。说明页的四档概率和对应文字逐行对齐。[D 盘工作区](../../Local/scodex-workbench-workspace) |
+| 依赖与兼容路径 | 工作区 `node_modules` 指向仓库 D 盘依赖目录。用 `D:\RJBC\node.exe` 24.17.0 实测，活动脚本及原 `%APPDATA%\scodex-workbench-workspace` 两条入口都解析到 D 盘。 |
+| 验证与增量审查 | 以迁移前备份脚本为基线，核对两份入口和两份辅助脚本的差异及直接引用。在隔离 D 盘目录实跑正式入口并回读 XLSX、两张 PNG、格式帮助和实际模块路径。两张正式 PNG 的哈希与目检通过的候选相同。[测试交接](TEST_HANDOFF.md) |
+
+从所需的输出目录运行 D 盘 Node 和工作区的 `build_tracker.mjs`，生成 XLSX 及固定文件名的两张 PNG。生成新样例时使用空目录可保留现有同名产物。需要回退表格脚本时，先等待相关脚本退出，再核对迁移记录中的哈希，将活动 `node_modules` 联接移出，恢复回退目录中的原联接和两份脚本，并移出本次新增的两份辅助脚本。[脚本回退副本](../../Local/tracker-runtime-rollback-1.3.178)
+
+自动审批拦截本轮测试副本的删除，两个目录已移到手动清理批次，原路径已腾空。处理暂存副本的 `node_modules` 时只移除目录联接入口。C 盘四处旧暂存目录及对应 D 盘副本均在，沿用迁移清单记录的 766,460,409 字节及手动清理说明。[本轮待手动清理](../手动删除/tracker-runtime-d-drive-1.3.178) · [C 盘迁移清单](../release/windows-sandbox-drive-1.3.177/migration-cleanup.json)
+
+## 1.3.177 Windows 命令沙箱资源和 D 盘迁移
+
+[Scodex工作台快捷方式](../../Scodex工作台.lnk)和开始菜单快捷方式已切换到 [D 盘 1.3.177 Windows x64 目录版](../release/Scodex-Workbench-1.3.177-verified/win-unpacked/Scodex工作台.exe)，两者都传入 `--user-data-dir="D:\cx\Scodex\Local\scodex-workbench"`。收尾核对时主进程 PID 为 `31440`，无调试参数。可在 Scodex 窗口正常退出。
+
+| 需求 | 当前状态与变更 |
+| --- | --- |
+| Windows 命令沙箱资源补全 | 新增 [资源准备与验包脚本](../build/windows-command-sandbox-assets.cjs)、[MXC 固定版本清单](../electron/windows-command-sandbox-assets.json)及定向测试。`npm run prepare:windows-sandbox` 从固定的 Microsoft MXC 1.1.0 npm 归档补齐 x64 执行器和 MIT 许可。传入 `-- <本地归档路径>` 可离线补齐。SHA-512 核对通过后，只提取所需成员；现有文件校验失败会停止并报告路径。Windows x64 打包前补齐缺失项，标准和离线打包完成后都核对两份资源。 |
+| D 盘程序和资料 | 六组副本合计 24,111 个文件完成校验。实际启动后核对 2 个项目、4 段对话、24 条消息和学习记忆。旧工作区原名路径经目录联接指向 D 盘，两份脚本可通过原路径读取。工作区继续使用 C 盘共享 `node_modules` 联接目标。 |
+| 暂存原件 | 旧安装包和源码 ZIP 已移入项目内的 [私有手动删除批次](../手动删除/windows-sandbox-drive-1.3.177-c-stage)，合计 207,191,997 字节。移动后目标哈希和访问权限通过，两处 C 盘暂存路径已腾空。自动审批在执行前拦截了删除，资料、工作区、修复档案和更新缓存的四个暂存目录仍在 C 盘，共 24,109 个文件、766,460,409 字节。[清理清单](../release/windows-sandbox-drive-1.3.177/migration-cleanup.json) |
+
+本轮按项目版本格式从 `1.3.176` 递增至 `1.3.177`，Windows 文件版本为 `1.3.177.0`。使用项目的 Electron Builder Windows x64 目录打包方式。1.3.177 和 1.3.176 两个完整程序目录各核对 87 个文件；EXE、ASAR、随包 MXC 和许可的哈希见[包清单](../release/windows-sandbox-drive-1.3.177/package-verification.json)。随包执行器的 Microsoft Authenticode 签名有效。
+
+资源在线及离线补全、实际 EXE 两种受限模式的拒绝执行及 D 盘资料回读已通过。本机未启用 Windows ProcessContainer（PSEC），受限命令的原生成功路径需在具备该后端的 Windows x64 主机上验收。复用已有实际程序结果，按 `09d1936` 和 1.3.176 交付边界定向审查本轮资源准备脚本、清单、打包入口和测试；写入已有改动前核对文档基线，收尾未修改程序代码。[测试交接](TEST_HANDOFF.md#13177-windows-命令沙箱资源和-d-盘迁移)
+
+回退时先正常退出当前实例，再从 [1.3.176 完整目录](../release/Scodex-Workbench-1.3.176-verified/win-unpacked)启动 `Scodex工作台.exe` 并继续传入同一个 D 盘 `--user-data-dir` 参数。[迁移前资料备份](../../Local/Archive/scodex-workbench-profile-before-migration)保留原样资料，哈希与 C 盘暂存资料一致。备份和当前资料从受保护的 `Local` 目录继承仅当前用户、SYSTEM 与管理员可访问的权限。[备份核对](../release/windows-sandbox-drive-1.3.177/migration-profile-rollback.json)
+
+按清理清单中的实际路径核对并处理剩余暂存项。保留旧工作区原名的兼容联接、共享运行库及 D 盘资料备份。本轮 `test-tmp` 仍有当前实例持有的文件，需在正常退出并释放后处理。[复制核对](../release/windows-sandbox-drive-1.3.177/migration-copy.json) · [清理与占用记录](../release/windows-sandbox-drive-1.3.177/migration-cleanup.json)
+
+## 1.3.176 跨项目任务管理
+
+Scodex 由 1.3.175 升至 1.3.176（PE 1.3.176.0）。以 Windows x64 独立目录交付，启动时保留完整的 `win-unpacked`。历史安装入口 `E:/GDP/Scodex/App/Scodex工作台.exe` 当前缺失。[本地程序](../release/Scodex-Workbench-1.3.176-verified/win-unpacked/Scodex工作台.exe)
+
+| 范围 | 实施结果 |
+| --- | --- |
+| Windows 命令沙箱 | 新包含 Microsoft MXC 1.1.0 x64 `wxc-exec.exe` 和 `LICENSE-mxc.md`。资源路径、SHA-256 及执行器微软签名均已核对。当前 Windows 未启用 PSEC，两种受限模式均拒绝命令。正常隔离执行尚需在 PSEC 可用的 Windows x64 主机验收。[包清单](../release/recent-tasks-1.3.176/package-verification.json) |
+| 最近任务 | 默认显示当前项目及普通对话。可切换到所有可用项目，按任务状态或未读筛选，接回对话或直达有记录的产物。搜索、归档及原有数字快捷键通过回归。[状态投影](../src/lib/recent-tasks.js) · [最近列表](../src/components/workbench-panels.jsx) |
+| 导航和窄窗 | 恢复输入区和数字快捷键引用的当前项目会话列表，修复首包白屏。宽窗从结果回到「最近」后，缩到 850 像素及以下会收起遮挡列表的侧边面板。780 × 720 视口下已实测产物预览、返回列表和继续发送队列。[导航实现](../src/workbench.jsx) |
+| 构建和回退 | 依次构建桌面捕获组件、Vite 前端和 Electron Builder `--win --dir --x64` 目录包，复用本地 Electron 45.0.0。核对新版 87 个文件及 11 项 ASAR 内容。回退时启动上一版完整目录，87 个文件均与上一版清单一致。[构建日志](../release/recent-tasks-1.3.176/packaging.log) · [1.3.175 回退入口](../release/Scodex-Workbench-1.3.175-verified/win-unpacked/Scodex工作台.exe) |
+| 清理 | 最终验收进程已退出，隔离资料已由脚本清理。自动审批拒绝临时文件删除，两个失败候选包、首次权限验收的隔离资料及两项构建中间文件已核对并移入「手动删除」。[清理清单](../release/recent-tasks-1.3.176/cleanup.json) |
+
+基于 `09d1936` 和接续时的文件基线复审本轮状态投影、列表交互、路由、断点监听、版本源和新增定向用例。14 项定向用例与最终 EXE 的 15 项功能验收通过。包清单记录 EXE、ASAR、随包资源和回退版本的 SHA-256。实际模型联调使用回环服务。[测试交接](TEST_HANDOFF.md#13176-跨项目任务管理)
+
+## 1.3.175 任务结果与文件预览
+
+Scodex 从 1.3.174 升至 1.3.175。启动 [Windows x64 本地 EXE](../release/Scodex-Workbench-1.3.175-verified/win-unpacked/Scodex工作台.exe) 时保留完整的 `win-unpacked` 目录。历史安装入口 `E:/GDP/Scodex/App/Scodex工作台.exe` 当前不存在。本轮采用独立目录交付。
+
+| 项目 | 当前状态 |
+| --- | --- |
+| 任务交付 | 对话顶部「结果」按当前任务汇总实际产物、逐轮变更和项目文件。支持 Markdown、图片、DOCX、PPTX、XLSX 预览或打开。主进程按当前工作区和真实路径核对文件与变更记录。 |
+| 续聊和窄窗口 | 「补一份 Markdown 说明」等明确格式的补写请求可在现有权限内执行。保留只读、规划、仅对话和等待确认规则。XLSX 加载成功时收起占满窗口的侧栏，直接显示表格编辑器。 |
+| 构建 | C++20 捕获组件、Vite 和 Electron Builder Windows x64 目录包。复用本机 Electron 45.0.0，PE 版本 1.3.175.0。11 项 ASAR 源文件或前端资源与构建输入相同。87 个文件的路径、大小和 SHA-256 均已记录。[构建日志](../release/task-results-1.3.175/packaging-final.log) · [文件清单](../release/task-results-1.3.175/package-verification.json) |
+| Windows 命令沙箱 | 随包 MXC 1.1.0 x64 执行器与 MIT 许可已回读。微软签名有效。本机 PSEC 未启用时两种受限模式均拒绝执行。结果及权限的桌面验收共 14 项通过。PSEC 原生执行仍需具备后端的 Windows 主机。 |
+| 回退与清理 | 回退时从完整 [1.3.174 目录](../release/Scodex-Workbench-1.3.174/win-unpacked)启动。87 个回退文件与上一轮清单一致。测试进程退出且测试资料已清理。平台拦截删除，初版候选包和编译对象已移入「手动删除」。[清理记录](../release/task-results-1.3.175/cleanup.json) |
+
+EXE SHA-256 为 `050ff33578d714eedb573c8b0299da0c34a40aa0bc557c0ad7ab4e001198b869`，ASAR SHA-256 为 `b5bb514fc053db4947182c30982a2834320be682bcb681dde7e2bf04580000de`。审查以 `09d1936` 及续作开始时的工作区为基线，核对结果投影、预览和变更 IPC、模式识别、表格入口和直接测试。保留此前搜索、捕获、命令隔离和其他工作区差异。详见[测试交接](TEST_HANDOFF.md#13175-任务结果与文件预览)。
+
+## 1.3.174 Windows 命令沙箱诊断
+
+Scodex 从 1.3.173 升至 1.3.174。启动 [Windows x64 本地 EXE](../release/Scodex-Workbench-1.3.174/win-unpacked/Scodex工作台.exe) 时保留完整的 `win-unpacked` 目录。历史安装入口 `E:/GDP/Scodex/App/Scodex工作台.exe` 当前不存在，本轮交付采用独立目录。
+
+| 范围 | 实施结果 |
+| --- | --- |
+| 权限诊断 | 固定版本的 MXC 报告后端不可用时，通过独立探测确认 PSEC 状态。诊断出现在模型工具结果、命令卡片和聊天存档。未授权的受限命令保持拒绝，普通命令保留原有非零退出提示。 |
+| 构建 | C++17 编译报 STL1011，切换 C++20 后构建成功。首次打包等待远端 Electron 下载且未生成目录，终止后复用本机 Electron 45.0.0 x64 打包。核对 PE 1.3.174.0、ASAR、捕获组件、87 个文件的哈希及 MXC 微软签名。[打包日志](../release/windows-sandbox-diagnostics-1.3.174/packaging-local-electron.log) · [文件清单](../release/windows-sandbox-diagnostics-1.3.174/package-verification.json) |
+| 回退与清理 | 回退从 [1.3.173 完整目录](../release/Scodex-Workbench-1.3.173/win-unpacked)启动，EXE 及 ASAR 哈希见文件清单。测试进程已退出，隔离资料及本轮 `scodex-desktop-capture.obj` 已清理。保留开发入口和再次打包使用的捕获 EXE。 |
+
+增量差异审查覆盖沙箱错误识别、IPC 直接消费者、聊天持久化、命令卡片、测试门禁和捕获构建参数，未发现本轮需处理的缺陷。定向测试 23 通过、6 跳过，实际 EXE 完成 5 项权限场景及 2 项捕获场景。本机缺少可用的 PSEC，正常隔离执行仍待具备后端的主机验证。[测试交接](TEST_HANDOFF.md#13174-windows-命令沙箱诊断)
+
+## 1.3.173 Windows 命令沙箱资源补全
+
+Scodex 从 `1.3.172` 升至 `1.3.173`，本轮 Windows x64 目录包已构建。启动时请保留完整的 `win-unpacked` 目录。[1.3.173 本地 EXE](../release/Scodex-Workbench-1.3.173/win-unpacked/Scodex工作台.exe)
+
+| 范围 | 实施结果 |
+| --- | --- |
+| 资源补全 | 从 Microsoft 的 `@microsoft/mxc-sdk@1.1.0` 取得 x64 `wxc-exec.exe` 和 MIT 许可，校验 npm 归档 SHA-512、项目固定 SHA-256 及 Microsoft Corporation Authenticode 签名。[资源目录](../resources/windows-command-sandbox) |
+| 构建与核对 | 沿用 `npm run build:desktop-capture`、`npm run build` 及 Electron Builder Windows x64 目录打包。现有 `extraResources` 规则将执行器和许可放入程序。已核对 ASAR、EXE 版本、资源哈希和沙箱代码与 `1.3.172` 的一致性。[打包核对](../release/mxc-1.1.0-resource-1.3.173/package-verification.json) |
+| 受限模式 | 实际 EXE 在后端不可用时拒绝「请求批准」和「只读」普通命令，两处项目测试文件均未生成。正常隔离执行尚未完成验证。[测试交接](TEST_HANDOFF.md#13173-windows-命令沙箱资源补全) |
+
+- 宿主机为 Windows 11 25H2 x64（`26200.8655`），执行器返回 `PSEC is not enabled`。正常执行验收需要系统实际提供 PSEC（Windows ProcessContainer）。
+- 本轮采用独立版本目录。回退时从 `1.3.172` 的完整目录启动，旧 EXE 与 ASAR 哈希已按该版本记录核对。[1.3.172 回退入口](../release/Scodex-Workbench-1.3.172/win-unpacked/Scodex工作台.exe)
+- 验收进程已退出，隔离资料已清理。自动审批拒绝删除时，5 件下载副本及编译中间文件已移至项目内的 [手动删除](../手动删除/mxc-resource-1.3.173)，可按[清单](../release/mxc-1.1.0-resource-1.3.173/cleanup.json)手动清理。
+
+## 1.3.172 工具与聊天统一搜索
+
+Windows x64 目录版为 [Scodex工作台.exe](../release/Scodex-Workbench-1.3.172/win-unpacked/Scodex工作台.exe)。源码以 `09d1936` 上已有的 `1.3.171` 工作区为基线，按 SemVer 更新至 `1.3.172`。
+
+| 需求 | 交付与验证 |
+| --- | --- |
+| 统一搜索 | `Ctrl+Shift+P` 搜索工具、已保存聊天标题、可见消息与草稿。聊天结果显示项目和归档状态，标题优先，同类按更新时间排列。 |
+| 打开结果 | 正文结果直接定位未归档消息，支持当前聊天与跨项目。归档聊天在独立窗口打开。保留工具快捷键和键盘选择。 |
+| 验证 | 16 项定向测试通过。实际程序统一搜索 6 组、「最近」搜索回归 5 组通过。见[测试交接](TEST_HANDOFF.md#13172-工具与聊天统一搜索)。 |
+
+- 本地目录包保留此前的 `1.3.171`，两版可分别运行。构建基于 Electron 45.0.0，包含桌面捕获组件。此版本缺少 Windows 命令沙箱、本地模型和离线翻译资源。
+- 本轮源码、样式和直接测试脚本的增量差异已核对。测试进程与隔离资料已清理，保留两份验收报告。
+
+## 1.3.171 最近对话搜索
+
+本地 Windows x64 目录版已构建，并通过本轮搜索验收。源码基线为 `09d1936`，按项目 SemVer 规则从 `1.3.170` 升至 `1.3.171`。正式入口为 [Scodex工作台.exe](../release/Scodex-Workbench-1.3.171/win-unpacked/Scodex工作台.exe)，请保持整个 `win-unpacked` 目录完整。
+
+| 范围 | 结果 |
+| --- | --- |
+| 最近页搜索 | 高亮标题、正文摘要或草稿的匹配内容。清除按钮与 Esc 清空查询并将焦点留在搜索框。区分没有匹配、没有最近对话和没有归档对话。 |
+| 正文定位 | 打开未归档的正文结果时，复用消息时间线定位到最近一条可见的匹配消息。标题、草稿、归档各自沿用原打开方式。 |
+| 版本与验证 | 应用和 PE 文件版本均为 `1.3.171`。定向测试 13/13，实际程序界面验收 5/5。详见[测试交接](TEST_HANDOFF.md#13171-最近对话搜索)。 |
+
+- 构建以锁定依赖、校验后的 Electron 45.0.0 为基础。`npm run build` 生成前端，`npm run build:desktop-capture` 生成桌面捕获组件，electron-builder 使用 `--win --dir --x64` 打包。MSVC 14.51 的构建命令额外设 `CL=/D_SILENCE_EXPERIMENTAL_COROUTINE_DEPRECATION_WARNINGS`。
+- 此次形成独立的本地目录包。当前克隆没有可确认的旧程序入口或既有快捷方式。若要返回原版本，直接启动之前使用的程序目录。源码缺少本地模型、离线翻译权重和 Windows 命令沙箱运行资源。
+- 平台拦截了临时文件的自动删除。以下中间产物已移入 [手动删除目录](../手动删除/recent-search-1.3.171-68f98e4b)，可手动移除整个目录。测试用的隔离资料已清理，程序进程已退出。
+
+| 原路径（仓库内） | 现存路径（相对手动删除目录） |
+| --- | --- |
+| `release/offline-installer-1.3.171/desktop-capture-build/scodex-desktop-capture.obj` | `scodex-desktop-capture.obj` |
+| `release/Scodex-Workbench-1.3.171/builder-debug.yml` | `builder-debug.yml` |
+| `release/round-1.3.81/recent-navigation-1.3.171/actual-ui.json` | `first-ui-run/actual-ui.json` |
+
+- Skill 与匹配依据为 `requirement-understanding`（96 分，明确迭代范围和验收条件）、`codebase-orientation`（94 分，定位新克隆的渲染器、程序入口和既有验收驱动）、`code-write-review`（96 分，核对落盘差异、实际交互和失败证据）。
+
 ## 1.3.66 自动接力与指令/技能执行（本地交付、源码和完整程序发布已验证）
 
 - 当前状态：产品实现、最终候选构建与相关实际EXE验收完成；根EXE快捷启动.lnk已原子切至final3，快捷入口实际验收3/3通过，身份/接力回交/最终状态及清理正常。25份源码/测试/文档已上传main=0a36514bf41cd8d60b7b45016e16cc2dfcfa5646，逐对象SHA及非强制ref和commit tree/parent回读通过；完整程序已公开发布[v1.3.66](https://github.com/song123-jian/-0/releases/tag/v1.3.66)，3资产大小/digest与本地一致，标签指向该源码提交，匿名API/CDN和直接ZIP HEAD核验通过。用户已授权本地更新和上传，不再等待通知。

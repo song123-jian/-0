@@ -113,3 +113,36 @@ test('invalid computer identity and a corrupt ownership marker fail without rewr
   assert.equal(await fs.readFile(path.join(profile, 'device-profile.json'), 'utf8'), 'broken-marker');
   assert.equal(await fs.readFile(path.join(profile, 'settings.json'), 'utf8'), 'preserve-settings');
 });
+
+test('a Windows directory build can select its local profile beside the executable', async t => {
+  const directory = await fixture(t);
+  const { readLocalProfile } = deviceModule();
+  const executable = path.join(directory, 'Scodex工作台.exe');
+  const config = path.join(directory, 'scodex-local-profile.json');
+  assert.equal(readLocalProfile(executable), '');
+  await fs.writeFile(config, JSON.stringify({ schema: 1, userDataDir: 'D:/Scodex 本机/应用资料' }));
+  assert.equal(readLocalProfile(executable), 'D:\\Scodex 本机\\应用资料');
+  for (const userDataDir of ['relative', 'D:relative', '\\current-drive', '\\\\server\\share', 'D:\\资料:stream']) {
+    await fs.writeFile(config, JSON.stringify({ schema: 1, userDataDir }));
+    assert.throws(() => readLocalProfile(executable), /本机资料配置/);
+  }
+  await fs.writeFile(config, '{bad-json');
+  assert.throws(() => readLocalProfile(executable), /本机资料配置/);
+});
+
+test('explicit profiles keep temporary files in a regular directory under the effective profile', async t => {
+  const directory = await fixture(t);
+  const { prepareDeviceProfile, prepareProfileTemp } = deviceModule();
+  const original = prepareDeviceProfile(path.join(directory, 'profile'), { machineId: 'computer-A' });
+  const migrated = prepareDeviceProfile(original.profile, { machineId: 'computer-B' });
+  const temp = prepareProfileTemp(migrated.profile);
+  assert.equal(temp, path.join(await fs.realpath(migrated.profile), 'runtime-temp'));
+  assert.equal(prepareProfileTemp(migrated.profile), temp);
+  await fs.writeFile(path.join(temp, 'runtime-check.txt'), 'temporary');
+  assert.equal(await fs.readFile(path.join(temp, 'runtime-check.txt'), 'utf8'), 'temporary');
+  const outside = path.join(directory, 'unrelated');
+  await fs.mkdir(outside);
+  await fs.symlink(outside, path.join(original.profile, 'runtime-temp'), 'junction');
+  assert.throws(() => prepareProfileTemp(original.profile), /普通文件夹/);
+  assert.deepEqual(await fs.readdir(outside), []);
+});

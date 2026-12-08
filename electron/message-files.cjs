@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const { MAX_CHAT_ATTACHMENT_BYTES } = require('./chat-attachments.cjs');
 const within = (root, target) => { const relative = path.relative(root, target); return !relative || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)); };
 const TEXT = new Set(['.md', '.txt', '.json', '.toml', '.yaml', '.yml', '.js', '.jsx', '.ts', '.tsx', '.cjs', '.mjs', '.css', '.html', '.xml', '.csv', '.log', '.ps1', '.py', '.go', '.rs', '.sql']);
 const MAX_REFERENCE_BYTES = 2 * 1024 * 1024;
@@ -72,9 +73,40 @@ function createMessageFiles({ authorize, openDirectory, revealFile, openFile, no
       return { path: file, displayPath: path.relative(root, file).split(path.sep).join('/'), line, endLine, column,
         totalLines: rows.length, lines, rangeClipped: last > to };
     },
+    async readAttachment(value, scope, assertCurrent) {
+      assertCurrent();
+      if (process.platform === 'win32' && typeof value === 'string' && value.slice(2).includes(':')) {
+        throw Error('请选择当前项目中的普通产物文件。');
+      }
+      const { target, info } = await checked(value, scope);
+      if (!info.isFile()) throw Error('请选择文件。');
+      const image = /\.(?:png|jpe?g|webp)$/i.test(path.basename(target));
+      const limit = image ? 24 * 1024 * 1024 : MAX_CHAT_ATTACHMENT_BYTES;
+      if (info.size > limit) throw Error(`单个${image ? '图片不能超过 24' : '文件不能超过 8'} MB。`);
+      assertCurrent();
+      const handle = await fs.open(target, 'r');
+      try {
+        const current = await handle.stat();
+        if (!current.isFile() || current.dev !== info.dev || current.ino !== info.ino || current.size !== info.size
+          || await fs.realpath(target) !== target) throw Error('文件在读取前已变化，请重新添加。');
+        assertCurrent();
+        const bytes = Buffer.alloc(current.size + 1);
+        let offset = 0;
+        while (offset < bytes.length) {
+          const { bytesRead } = await handle.read(bytes, offset, bytes.length - offset, offset);
+          if (!bytesRead) break;
+          offset += bytesRead;
+        }
+        assertCurrent();
+        if (offset !== current.size || (await handle.stat()).mtimeMs !== current.mtimeMs) {
+          throw Error('文件在读取时已变化，请重新添加。');
+        }
+        return { path: target, content: bytes.subarray(0, offset) };
+      } finally { await handle.close(); }
+    },
     clear() { grants.clear(); },
-    async locate(value, reveal = true) {
-      const { target, info } = await checked(value);
+    async locate(value, reveal = true, scope) {
+      const { target, info } = await checked(value, scope);
       const directory = info.isDirectory() ? target : path.dirname(target);
       const id = crypto.randomUUID();
       for (const [key, grant] of grants) if (grant.expires <= now()) grants.delete(key);
@@ -107,6 +139,33 @@ function createMessageFiles({ authorize, openDirectory, revealFile, openFile, no
       if (bytes.includes(0)) return result;
       let content; try { content = new TextDecoder('utf-8', { fatal: true }).decode(bytes); } catch { return { ...result, note: '该文件不是 UTF-8 文本，请使用系统应用打开。' }; }
       return { ...result, kind: ext === '.md' ? 'markdown' : 'text', content: content.slice(0, 128000), truncated: content.length > 128000 };
+    },
+    async saveCopy(id, value, workspaceRoot, assertCurrent, chooseDestination) {
+      assertCurrent();
+      const root = await fs.realpath(workspaceRoot);
+      const source = await resolve(id, value);
+      if (!within(root, source.target) || !source.info.isFile()) throw Error('只能另存当前项目中的普通文件。');
+      assertCurrent();
+      const selected = await chooseDestination(source.target);
+      if (!selected) return null;
+      assertCurrent();
+      const requested = absolute(selected);
+      if (process.platform === 'win32' && requested.slice(2).includes(':')) throw Error('请选择普通文件名。');
+      const directory = await fs.realpath(path.dirname(requested));
+      const destination = path.join(directory, path.basename(requested));
+      await authorize('file-write', { path: destination });
+      const current = await resolve(id, value);
+      const changed = current.target !== source.target || !current.info.isFile()
+        || ['dev', 'ino', 'size', 'mtimeMs'].some(key => current.info[key] !== source.info[key]);
+      if (changed || !grants.has(id)) throw Error('产物在保存前已变化，请重新打开产物。');
+      if (await fs.realpath(directory) !== directory) throw Error('保存位置已变化，请重新选择。');
+      assertCurrent();
+      try { await fs.copyFile(current.target, destination, fs.constants.COPYFILE_EXCL); }
+      catch (error) {
+        if (error.code === 'EEXIST') throw Error('目标文件已存在，请使用其他文件名。');
+        throw error;
+      }
+      return { path: destination };
     },
     async reveal(id, value) {
       const { target, info } = await resolve(id, value);

@@ -24,15 +24,26 @@ const pendingMcpImports = new Map();
 const { createPluginMarketplace } = require('./plugin-marketplace.cjs');
 const path = require('node:path');
 const { readLaunchOptions, quoteWindowsArgument, createInProcessBackground, createScheduledBackground } = require('./scheduled-background.cjs');
-const { prepareDeviceProfile } = require('./device-profile.cjs');
+const { prepareDeviceProfile, prepareProfileTemp, readLocalProfile } = require('./device-profile.cjs');
 const launchOptions = readLaunchOptions(process.argv);
 const standaloneDistribution = require('../package.json').scodexOffline === true;
 // Keep the startup notification compatible with existing background launchers.
 const appServerEngine = true;
 let deviceProfile;
+let configuredProfile;
 try {
-  deviceProfile = prepareDeviceProfile(launchOptions.profile || app.getPath('userData'));
-  app.setPath('userData', deviceProfile.profile);
+  const managedWindowsInstall = process.platform === 'win32' && app.isPackaged;
+  configuredProfile = launchOptions.profile || (managedWindowsInstall ? readLocalProfile(app.getPath('exe')) : '');
+  const profile = prepareDeviceProfile(configuredProfile || app.getPath('userData'));
+  app.setPath('userData', profile.profile);
+  if (process.platform === 'win32' && configuredProfile) {
+    app.setPath('sessionData', profile.profile);
+    const directory = prepareProfileTemp(profile.profile);
+    app.setPath('temp', directory);
+    process.env.TEMP = directory;
+    process.env.TMP = directory;
+  }
+  deviceProfile = profile;
 } catch (error) {
   app.whenReady().then(() => { dialog.showErrorBox('电脑初始化未完成', String(error.message || error)); app.exit(1); });
 }
@@ -2287,7 +2298,7 @@ function loginStartupTarget() {
   const executable = process.env.PORTABLE_EXECUTABLE_FILE || app.getPath('exe');
   if (!path.isAbsolute(executable) || path.extname(executable).toLowerCase() !== '.exe') return null;
   const args = [];
-  if (launchOptions.profile) args.push(`--user-data-dir=${launchOptions.profile}`);
+  if (configuredProfile) args.push(`--user-data-dir=${configuredProfile}`);
   if (launchOptions.codexHome) args.push(`--scodex-home=${launchOptions.codexHome}`);
   const identity = [path.resolve(executable), ...args].join('\0').toLowerCase();
   const name = 'Scodex-Workbench-' + crypto.createHash('sha256').update(identity).digest('hex').slice(0, 24);
@@ -2370,11 +2381,41 @@ function installHandlers() {
     if (!workspaceRoot || projectChanging || expectedRoot !== workspaceRoot) throw Error('当前项目已变化，请重新点击源码引用。');
     return messageFiles.reference(target, workspaceRoot);
   });
-  localHandle('message-files:locate', (target, reveal) => messageFiles.locate(target, reveal !== false));
+  localHandle('message-files:locate', (target, reveal, expectedRoot) => {
+    if (expectedRoot !== undefined && (!workspaceRoot || projectChanging || expectedRoot !== workspaceRoot)) {
+      throw Error('当前工作区已变化，请重新打开文件。');
+    }
+    return messageFiles.locate(target, reveal !== false, expectedRoot);
+  });
   localHandle('message-files:list', (id, directory) => messageFiles.list(id, directory));
   localHandle('message-files:preview', (id, target) => messageFiles.preview(id, target));
+  localHandle('message-files:read-attachment', async (target, expectedRoot) => {
+    const assertCurrent = () => {
+      assertContextAccess(preferences, { attachments: [{}] });
+      if (!workspaceRoot || projectChanging || storageUpdatePending || closeRequested || expectedRoot !== workspaceRoot) {
+        throw Error('当前工作区已变化，请重新选择产物。');
+      }
+    };
+    const file = await messageFiles.readAttachment(target, expectedRoot, assertCurrent);
+    assertCurrent();
+    return file;
+  });
   localHandle('message-files:reveal', (id, target) => messageFiles.reveal(id, target));
   localHandle('message-files:open', (id, target) => messageFiles.open(id, target));
+  localHandle('message-files:save-copy', (id, target, expectedRoot) => {
+    const assertCurrent = () => {
+      if (!workspaceRoot || projectChanging || storageUpdatePending || closeRequested || expectedRoot !== workspaceRoot) {
+        throw Error('当前工作区已变化，请重新打开产物。');
+      }
+    };
+    return messageFiles.saveCopy(id, target, expectedRoot, assertCurrent, async source => {
+      const { dir, name, ext } = path.parse(source);
+      const { canceled, filePath } = await dialog.showSaveDialog(mainWindow, {
+        title: '另存产物副本', defaultPath: path.join(dir, name + '-副本' + ext), buttonLabel: '保存副本',
+      });
+      return canceled ? null : filePath;
+    });
+  });
   localHandle('settings:read-reference', async root => {
     await checkPermission('file-read', { path: root }, { source: 'Codex 参考配置' });
     return readReferenceSettings(root);
@@ -2883,6 +2924,7 @@ function installHandlers() {
       taskEngine: 'app-server',
       desktop: desktopTray?.status() || { available: false, visible: true },
       userDataPath: app.getPath('userData'),
+      runtimeTempPath: app.getPath('temp'),
       conversationDirectory: getConversationDirectory(),
       endpoint: connection.baseUrl,
       profile: connection.name,
@@ -3622,7 +3664,13 @@ function installHandlers() {
     return inventory.plugins.map((plugin) => ({ ...plugin, skillsCount: skills.filter((skill) => isWithin(plugin.path, skill.absolutePath)).length }));
   });
 
-  localHandle('task-changes:details', (id, conversationId, options) => taskChanges().details(id, conversationId, { summaryOnly: options?.summaryOnly === true }));
+  localHandle('task-changes:details', (id, conversationId, options) => {
+    const expectedRoot = options?.workspaceRoot;
+    if (expectedRoot !== undefined && (!workspaceRoot || projectChanging || expectedRoot !== workspaceRoot)) {
+      throw Error('当前工作区已变化，请重新打开任务结果。');
+    }
+    return taskChanges().details(id, conversationId, { summaryOnly: options?.summaryOnly === true, expectedRoot });
+  });
   localHandle('task-changes:undo', async (id, conversationId) => {
     if (appServer.size() || sourceControl?.isBusy() || githubPulls?.isBusy() || projectChanging || storageUpdatePending) throw new Error('请先等待运行中的任务或文件操作结束。');
     const scope = await resolveChatRequestScope({ conversationId });

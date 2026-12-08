@@ -56,6 +56,8 @@ function normalizeOperations(value, contentLength) {
       startedAt: Number.isFinite(Date.parse(item.startedAt)) ? item.startedAt : '',
       endedAt: Number.isFinite(Date.parse(item.endedAt)) ? item.endedAt : '',
       ...(Number.isInteger(item.exitCode) || item.exitCode === null ? { exitCode: item.exitCode } : {}),
+      ...(item.name === 'run_command' && item.status === 'failed' && item.errorCode === 'windows_sandbox_unavailable'
+        ? { errorCode: item.errorCode } : {}),
       ...(typeof item.progressTarget === 'string' && !/[\u0000-\u001f\u007f]/u.test(item.progressTarget)
         ? { progressTarget: item.progressTarget.slice(0, 120) } : {}),
       ...(Array.isArray(item.readPaths) ? { readPaths: item.readPaths

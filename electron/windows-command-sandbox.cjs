@@ -2,20 +2,48 @@
 
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { execFile } = require('node:child_process');
 const { createHash } = require('node:crypto');
+const { promisify } = require('node:util');
 const { isWithin } = require('./permission-policy.cjs');
 const { quoteWindowsArgument } = require('./scheduled-background.cjs');
 
-// Microsoft MXC 1.1.0, Windows x64 runner from the verified SDK distribution.
-const RUNNER_SHA256 = '6d466c6b0109bab4bcace6738e11f886d801ea977346db49707488fcbd3afc8a';
+const runnerAsset = require('./windows-command-sandbox-assets.json').files['wxc-exec.exe'];
+const PSEC_DISABLED = 'Windows ProcessContainer is unavailable: PSEC is not enabled';
+const execFileAsync = promisify(execFile);
+
+function reportsPsecDisabled(output) {
+  return output.split(/\r?\n/).some(line => {
+    if (!line.includes(PSEC_DISABLED)) return false;
+    try {
+      const error = JSON.parse(line)?.error;
+      return error?.code === 'backend_unavailable' && error.message === PSEC_DISABLED;
+    } catch {
+      return false;
+    }
+  });
+}
+
+async function isProcessContainerDisabled(executable, cwd, env, signal) {
+  try {
+    const { stdout } = await execFileAsync(executable, ['--probe'], {
+      cwd, env, signal, windowsHide: true, timeout: 2_000, maxBuffer: 64 * 1024,
+    });
+    const probe = JSON.parse(stdout);
+    return probe?.probes?.baseContainerApiPresent === false && probe.error === PSEC_DISABLED;
+  } catch {
+    // Keep the original command error when the probe cannot confirm the cause.
+    return false;
+  }
+}
 
 async function verifiedRunner(executable) {
   const stat = await fs.lstat(executable).catch(error => {
     if (error.code === 'ENOENT') throw new Error('缺少 Scodex 随附的 Windows 命令隔离组件。');
     throw error;
   });
-  if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== 12_700_520
-    || createHash('sha256').update(await fs.readFile(executable)).digest('hex') !== RUNNER_SHA256) {
+  if (!stat.isFile() || stat.isSymbolicLink() || stat.size !== runnerAsset.bytes
+    || createHash('sha256').update(await fs.readFile(executable)).digest('hex') !== runnerAsset.sha256) {
     throw new Error('Windows 命令隔离组件校验失败。');
   }
   return fs.realpath(executable);
@@ -128,10 +156,22 @@ async function runWindowsSandbox({ executable, homeBase, workspaceRoot, settings
     };
     await fs.writeFile(config, JSON.stringify(policy), { flag: 'wx' });
     signal?.throwIfAborted();
-    return await execute(runtime, ['--config', config], { cwd: home, environment: {
+    const runnerEnvironment = {
       SystemRoot: windows, WINDIR: windows, Path: [system32, windows].join(path.delimiter),
       TEMP: home, TMP: home, LOCALAPPDATA: home,
-    } });
+    };
+    const result = await execute(runtime, ['--config', config], { cwd: home, environment: runnerEnvironment });
+    // Workload output can contain arbitrary text. Confirm the failure with a separate vendor probe.
+    if (!result.ok && !result.cancelled && !result.timedOut && !signal?.aborted
+      && reportsPsecDisabled(result.output)
+      && await isProcessContainerDisabled(runtime, home, runnerEnvironment, signal) && !signal?.aborted) {
+      return {
+        ...result,
+        errorCode: 'windows_sandbox_unavailable',
+        error: '当前 Windows 未启用进程隔离（PSEC），命令未执行。请在支持 Windows ProcessContainer 的系统上重试。',
+      };
+    }
+    return result;
   } finally {
     if (await fs.realpath(home).catch(() => null) === home && path.dirname(home) === base) {
       await fs.rm(home, { recursive: true, force: true }).catch(() => {});

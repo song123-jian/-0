@@ -1,11 +1,17 @@
+import { conversationDisplayMessages } from './conversation-workflow.js';
+
+const PALETTE_CHAT_LIMIT = 20;
+
 export function chatSearchPattern(value) {
   const terms = String(value || '').slice(0, 200).trim().split(/\s+/).filter(Boolean);
   const escaped = terms.map(term => term.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'));
   return escaped.length ? new RegExp(escaped.join('\\s+'), 'iu') : null;
 }
 
-export function chatSearchExcerpt(chat, pattern) {
-  if (!pattern) return '';
+export function findChatSearchMatch(chat, pattern, messages) {
+  if (!pattern || pattern.test(chat.title || '')) return { snippet: '' };
+  const storedMessages = chat.messages || [];
+  const visibleMessages = messages ?? (chat.archivedAt ? storedMessages : conversationDisplayMessages(storedMessages, chat.queuedMessages));
   const excerpt = value => {
     const text = String(value || '');
     const match = pattern.exec(text);
@@ -14,12 +20,30 @@ export function chatSearchExcerpt(chat, pattern) {
     const end = Math.min(text.length, match.index + match[0].length + 64);
     return (start ? '…' : '') + text.slice(start, end).replace(/\s+/g, ' ').trim() + (end < text.length ? '…' : '');
   };
-  if (excerpt(chat.title) !== null) return '';
-  for (let index = (chat.messages?.length || 0) - 1; index >= 0; index -= 1) {
-    const snippet = excerpt(chat.messages[index].content);
-    if (snippet !== null) return snippet;
+  for (let index = visibleMessages.length - 1; index >= 0; index -= 1) {
+    const message = visibleMessages[index];
+    const snippet = excerpt(message.content);
+    if (snippet !== null) return { snippet, messageId: message.id };
   }
-  return excerpt(chat.draft);
+  const snippet = excerpt(chat.draft);
+  return snippet === null ? null : { snippet };
+}
+
+export function findPaletteChatMatches(conversations, pattern) {
+  if (!pattern) return [];
+  const ordered = conversations.slice().sort((a, b) => String(b.updatedAt || '').localeCompare(String(a.updatedAt || '')));
+  const titles = [];
+  const previews = [];
+  for (const chat of ordered) {
+    if (pattern.test(chat.title || '')) {
+      titles.push({ chat, snippet: '' });
+      if (titles.length === PALETTE_CHAT_LIMIT) return titles;
+    } else if (previews.length < PALETTE_CHAT_LIMIT) {
+      const match = findChatSearchMatch(chat, pattern);
+      if (match) previews.push({ chat, ...match });
+    }
+  }
+  return [...titles, ...previews].slice(0, PALETTE_CHAT_LIMIT);
 }
 
 export function chatContextExcerpt(chat, pattern) {

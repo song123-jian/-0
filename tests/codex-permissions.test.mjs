@@ -36,7 +36,7 @@ test('an explicit escalation requires a justification, foreground and approval',
   assert.throws(() => permission.commandPermissionRoute(requested, { sandboxPermissions: 'unknown' }));
 });
 
-const windows = { skip: process.platform !== 'win32', timeout: 30_000 };
+const windows = { skip: process.platform !== 'win32' || process.arch !== 'x64', timeout: 30_000 };
 const runtime = fileURLToPath(new URL('../resources/windows-command-sandbox/wxc-exec.exe', import.meta.url));
 const quote = (value) => `'${value.replaceAll("'", "''")}'`;
 async function fixture(t, settings = requested) {
@@ -51,8 +51,47 @@ async function fixture(t, settings = requested) {
   return { parent, cwd, sandbox, run: (command, options) => runAgentCommand({ command, cwd, sandbox, ...options }) };
 }
 
+const nativeCanary = 'SCODEX_NATIVE_SANDBOX_READY';
+let nativeSmoke;
+
+function smokeNativeSandbox(run) {
+  nativeSmoke ??= run("Write-Output '" + nativeCanary + "'", { timeoutMs: 8_000 });
+  return nativeSmoke;
+}
+
+async function nativeFixture(t, settings) {
+  const context = await fixture(t, settings);
+  const smoke = await smokeNativeSandbox(context.run);
+  if (smoke.errorCode === 'windows_sandbox_unavailable') {
+    t.skip('The host does not provide Windows ProcessContainer (PSEC).');
+    return null;
+  }
+  assert.equal(smoke.ok, true, smoke.output || smoke.error);
+  assert.match(smoke.output, new RegExp(nativeCanary));
+  return context;
+}
+
+test('an unavailable ProcessContainer blocks project writes without falling back', windows, async (t) => {
+  const { cwd, run } = await fixture(t);
+  const smoke = await smokeNativeSandbox(run);
+  if (smoke.ok && smoke.output.includes(nativeCanary)) {
+    t.skip('Windows ProcessContainer is available on this host.');
+    return;
+  }
+  assert.equal(smoke.errorCode, 'windows_sandbox_unavailable', smoke.output || smoke.error);
+  const marker = 'SCODEX_SANDBOX_WRITE_STARTED';
+  const result = await run("Write-Output '" + marker + "'; Set-Content -LiteralPath 'not-created.txt' -Value 'unexpected'");
+  assert.equal(result.ok, false);
+  assert.equal(result.errorCode, 'windows_sandbox_unavailable');
+  assert.match(result.error, /PSEC.*命令未执行/);
+  assert.ok(!result.output.includes(marker), result.output);
+  await assert.rejects(fs.access(path.join(cwd, 'not-created.txt')), { code: 'ENOENT' });
+});
+
 test('Scodex MXC allows in-project edits but blocks outside files and permission metadata', windows, async (t) => {
-  const { parent, cwd, run } = await fixture(t);
+  const context = await nativeFixture(t);
+  if (!context) return;
+  const { parent, cwd, run } = context;
   const inside = path.join(cwd, 'allowed.txt'), external = path.join(parent, 'outside.txt'), metadata = path.join(cwd, '.scodex', 'codex-settings.json');
   const result = await run("Set-Content -LiteralPath 'allowed.txt' -Value 'allowed'; Write-Output 'native-allowed'");
   assert.equal(result.ok, true, result.output || result.error);
@@ -66,7 +105,9 @@ test('Scodex MXC allows in-project edits but blocks outside files and permission
 });
 
 test('Scodex MXC hides protected application files and still runs project commands', windows, async (t) => {
-  const { parent, cwd, sandbox, run } = await fixture(t);
+  const context = await nativeFixture(t);
+  if (!context) return;
+  const { parent, cwd, sandbox, run } = context;
   const privateDir = path.join(parent, 'application');
   const marker = path.join(privateDir, 'read-canary.txt');
   await fs.mkdir(privateDir);
@@ -81,7 +122,9 @@ test('Scodex MXC hides protected application files and still runs project comman
 });
 
 test('the bundled Node runtime can execute relative tests without reading the drive root', windows, async (t) => {
-  const { parent, cwd, sandbox, run } = await fixture(t);
+  const context = await nativeFixture(t);
+  if (!context) return;
+  const { parent, cwd, sandbox, run } = context;
   const profile = path.join(parent, 'profile');
   const bundleDirectory = fileURLToPath(new URL('../resources/workspace-tools-bundle/', import.meta.url));
   const tools = createWorkspaceTools(profile, undefined, { bundleDirectory });
@@ -102,20 +145,27 @@ test('the bundled Node runtime can execute relative tests without reading the dr
 });
 
 test('default Scodex MXC sandbox blocks direct loopback traffic', windows, async (t) => {
-  const { run } = await fixture(t);
+  const context = await nativeFixture(t);
+  if (!context) return;
+  const { run } = context;
   let connections = 0;
   const server = http.createServer((request, response) => { connections += 1; response.end('NETWORK_OK'); });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   t.after(() => new Promise(resolve => server.close(resolve)));
   const url = `http://127.0.0.1:${server.address().port}`;
   assert.equal(await (await fetch(url)).text(), 'NETWORK_OK');
-  const result = await run(`curl.exe --noproxy '*' --max-time 3 -fsS ${quote(url)}`);
-  assert.notEqual(result.exitCode, 0);
+  const marker = 'SCODEX_LOOPBACK_ATTEMPT_STARTED';
+  const result = await run(`Write-Output ${quote(marker)}; curl.exe --noproxy '*' --max-time 3 -fsS ${quote(url)}`);
+  assert.ok(result.output.includes(marker), result.output);
+  assert.ok([7, 28, 56].includes(result.exitCode), result.output);
+  assert.equal(result.errorCode, undefined, result.output);
   assert.equal(connections, 1, result.output);
 });
 
 test('read-only native execution allows reads but leaves the project unchanged', windows, async (t) => {
-  const { cwd, run } = await fixture(t, { ...requested, sandboxMode: 'read-only' });
+  const context = await nativeFixture(t, { ...requested, sandboxMode: 'read-only' });
+  if (!context) return;
+  const { cwd, run } = context;
   const file = path.join(cwd, 'state.txt');
   await fs.writeFile(file, 'original');
   const read = await run("Get-Content -LiteralPath 'state.txt'");
@@ -133,7 +183,9 @@ test('missing native runtime fails closed without touching disk', windows, async
 });
 
 test('native command stdin, Unicode streaming and abort use the same sandbox', windows, async (t) => {
-  const { run, cwd } = await fixture(t);
+  const context = await nativeFixture(t);
+  if (!context) return;
+  const { run, cwd } = context;
   const input = await run('[Console]::WriteLine([Console]::ReadLine())', { input: '原生输入\n', captureStreams: true });
   assert.equal(input.ok, true, input.output || input.error);
   assert.match(input.stdout, /原生输入/);

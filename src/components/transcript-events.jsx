@@ -52,12 +52,13 @@ export function TranscriptEventGroup({ entry, active, renderEntry }) {
   const [open, setOpen] = useState(false);
   const operations = entries.map(item => item.operation);
   const running = active && operations.some(item => item.status === 'running');
-  const commandCount = operations.filter(item => transcriptToolKind(item.name) === 'command').length;
+  const commands = operations.filter(item => transcriptToolKind(item.name) === 'command');
+  const commandCount = commands.length;
   const searchCount = operations.filter(item => item.name === 'browser_search').length;
   const textSearchCount = operations.filter(item => transcriptToolKind(item.name) === 'search' && item.name !== 'browser_search').length;
   const otherCount = operations.length - commandCount - searchCount - textSearchCount;
   const caption = [
-    commandCount > 0 && (commandCount === 1 ? '运行了命令' : commandCount + ' 条命令'),
+    commandCount > 0 && (commandCount === 1 ? operationSummary(commands[0]).caption : commandCount + ' 条命令'),
     searchCount > 0 && (searchCount === 1 ? '搜索网页' : searchCount + ' 次网页搜索'),
     textSearchCount > 0 && (textSearchCount === 1 ? '搜索项目内容' : textSearchCount + ' 次项目搜索'),
     otherCount > 0 && otherCount + (commandCount || searchCount || textSearchCount ? ' 项其他操作' : ' 项操作'),
@@ -118,6 +119,7 @@ export function ModelQualityNotice({ operations, pending }) {
 
 function CommandDetails({ operation, detail, caption }) {
   const running = operation.status === 'running';
+  const sandboxUnavailable = operation.errorCode === 'windows_sandbox_unavailable';
   const exitCode = Number.isInteger(operation.exitCode) ? operation.exitCode
     : operation.exitCode === null ? '进程已终止' : running ? '等待进程退出' : '未记录';
   return <div className="agent-shell">
@@ -131,7 +133,7 @@ function CommandDetails({ operation, detail, caption }) {
     <dl className="agent-tool-details agent-shell-metadata">
       <div><dt>状态</dt><dd>{caption}</dd></div>
       {operation.path && <div><dt>工作目录</dt><dd>{operation.path}</dd></div>}
-      <div><dt>退出码</dt><dd className="agent-exit-code">{exitCode}</dd></div>
+      <div><dt>{sandboxUnavailable ? '隔离组件退出码' : '退出码'}</dt><dd className="agent-exit-code">{exitCode}</dd></div>
     </dl>
   </div>;
 }

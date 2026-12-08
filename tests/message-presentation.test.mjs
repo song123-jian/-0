@@ -1,6 +1,9 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { formatDuration, messageElapsedMs, operationCaption, parseInline, parseMessageBlocks, safeMessageUrl, settledTiming, usedSkillNames } from '../src/lib/message-presentation.js';
+import { createRequire } from 'node:module';
+import { formatDuration, messageElapsedMs, operationCaption, operationSummary, parseInline, parseMessageBlocks, safeMessageUrl, settledTiming, usedSkillNames } from '../src/lib/message-presentation.js';
+
+const { normalizeOperations } = createRequire(import.meta.url)('../electron/conversations.cjs');
 
 const fence = String.fromCharCode(96).repeat(3);
 test('timing follows the active request then settles to a fixed value, including subsecond results', () => {
@@ -122,6 +125,24 @@ test('model debate operations keep role titles and merge structured completion d
   assert.equal(operationCaption({ name: 'model_debate_proposal', title: '模型2 · 独立提案', status: 'succeeded', detail: '独立提案已返回结构化结果' }), '模型2 · 独立提案已返回结构化结果');
   assert.equal(operationCaption({ name: 'model_debate_result', title: '三模型讨论完成 · 模型1 100%', status: 'succeeded', detail: '自动份额合计 100%；模型1独占实际执行' }), '三模型讨论完成 · 模型1 100% · 自动份额合计 100%；模型1独占实际执行');
   assert.equal(operationCaption({ ...proposal, status: 'failed', detail: '模型3等待超过时限。' }), '模型3 · 独立提案 · 失败');
+});
+
+test('a confirmed PSEC failure keeps its command caption when saved and reloaded', () => {
+  const failure = { id: 'sandbox-failure', name: 'run_command', status: 'failed', exitCode: 4294967295,
+    errorCode: 'windows_sandbox_unavailable', detail: "Write-Output 'canary'", output: '当前 Windows 未启用进程隔离（PSEC），命令未执行。' };
+  const [saved, ordinary, unrelated, stale] = normalizeOperations([
+    failure,
+    { ...failure, errorCode: 'other', exitCode: 7 },
+    { ...failure, name: 'read_file' },
+    { ...failure, status: 'succeeded' },
+  ], 0);
+  assert.equal(saved.errorCode, failure.errorCode);
+  assert.equal(saved.output, failure.output);
+  assert.equal(operationSummary(saved).caption, 'Windows 命令隔离不可用');
+  assert.equal(ordinary.errorCode, undefined);
+  assert.equal(operationSummary(ordinary).caption, '命令执行失败');
+  assert.equal(unrelated.errorCode, undefined);
+  assert.equal(stale.errorCode, undefined);
 });
 
 test('Skill notices list only actual successful loads, once per name and including preloaded guidance', () => {

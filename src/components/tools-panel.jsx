@@ -1,7 +1,9 @@
-import React, { useEffect, useRef, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { BookOpen, CalendarClock, Command, FileCode2, FileSpreadsheet, FolderOpen, GitBranch, Globe, Image, Keyboard, MessageSquare, Puzzle, RefreshCw, Search, Settings, Terminal, X } from 'lucide-react';
 import { TOOL_GROUPS, matchTools } from '../lib/tool-catalog.js';
 import { formatShortcut } from '../lib/shortcuts.js';
+import { chatSearchPattern, findPaletteChatMatches } from '../lib/chat-search.js';
+import { SearchHighlight } from './search-highlight.jsx';
 const ICONS = { chat: MessageSquare, project: FolderOpen, file: FileCode2, table: FileSpreadsheet, image: Image, terminal: Terminal, browser: Globe, clock: CalendarClock, plugin: Puzzle, skill: BookOpen, settings: Settings, git: GitBranch, keyboard: Keyboard };
 export function ToolIcon({ name, size = 20 }) { const Icon = ICONS[name] || Command; return <Icon size={size} />; }
 
@@ -27,13 +29,103 @@ export function ToolsPanel({ inventory, shortcuts, loading, error, onRefresh, on
   </section>;
 }
 
-export function CommandPalette({ shortcuts, onAction, onClose }) {
-  const ref = useRef(null); const input = useRef(null); const previousFocus = useRef(document.activeElement);
-  const [query, setQuery] = useState(''); const [selected, setSelected] = useState(0); const tools = matchTools(query);
-  const run = (tool) => { if (!tool) return; onClose(); onAction(tool.id); };
-  useEffect(() => { const dialog = ref.current; dialog.showModal(); input.current?.focus(); return () => { dialog.close(); const element = previousFocus.current; if (element?.isConnected) element.focus(); }; }, []);
-  useEffect(() => { ref.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' }); }, [selected]);
-  return <dialog ref={ref} className="command-palette" aria-labelledby="command-palette-title" onCancel={(event) => { event.preventDefault(); onClose(); }} onClick={(event) => { if (event.target === event.currentTarget) { const b=event.currentTarget.getBoundingClientRect(); if(event.clientX<b.left||event.clientX>b.right||event.clientY<b.top||event.clientY>b.bottom)onClose(); } }} onKeyDown={(event) => {
-    if (['ArrowDown', 'ArrowUp', 'Enter'].includes(event.key) && !event.nativeEvent.isComposing) { event.preventDefault(); if (event.key === 'Enter') run(tools[selected]); else setSelected((value) => tools.length ? (value + (event.key === 'ArrowDown' ? 1 : -1) + tools.length) % tools.length : 0); }
-  }}><h2 id="command-palette-title" className="sr-only">搜索工作台操作</h2><div className="command-search"><Search size={20} /><input ref={input} role="combobox" aria-label="搜索工作台操作" aria-expanded="true" aria-controls="workbench-commands" aria-autocomplete="list" aria-activedescendant={tools[selected] ? 'command-' + tools[selected].id : undefined} placeholder="输入工具名称或操作…" value={query} onChange={(event) => { setQuery(event.target.value); setSelected(0); }} /><button className="icon-button" aria-label="关闭工具搜索" onClick={onClose}><X size={18} /></button></div><div id="workbench-commands" className="command-list" role="listbox">{tools.map((tool, index) => <div role="option" id={'command-' + tool.id} aria-selected={selected === index} className={selected === index ? 'selected' : ''} key={tool.id} onMouseMove={() => setSelected(index)} onClick={() => run(tool)}><ToolIcon name={tool.icon} size={18} /><span><strong>{tool.label}</strong><small>{tool.group}</small></span>{actionShortcut(tool, shortcuts) && <kbd>{actionShortcut(tool, shortcuts)}</kbd>}</div>)}{!tools.length && <p className="tools-empty">没有匹配的操作</p>}</div><footer><span>↑ ↓ 选择</span><span>Enter 打开</span><span>Esc 关闭</span></footer></dialog>;
+export function CommandPalette({ shortcuts, conversations, projects, onAction, onSelectChat, onClose }) {
+  const ref = useRef(null);
+  const input = useRef(null);
+  const [query, setQuery] = useState('');
+  const [highlightedId, setHighlightedId] = useState(null);
+  const pattern = useMemo(() => chatSearchPattern(query), [query]);
+  const toolOptions = useMemo(() => matchTools(query).map(tool => ({ id: `command-tool-${tool.id}`, tool })), [query]);
+  const chatOptions = useMemo(() => findPaletteChatMatches(conversations, pattern).map(match => ({
+    id: `command-chat-${match.chat.id}`, ...match,
+  })), [conversations, pattern]);
+  const projectNames = useMemo(() => new Map(projects.map(project => [project.id, project.name])), [projects]);
+  const options = [...toolOptions, ...chatOptions];
+  const selectedIndex = Math.max(0, options.findIndex(option => option.id === highlightedId));
+  const selected = options[selectedIndex];
+
+  useEffect(() => {
+    const dialog = ref.current;
+    dialog.showModal();
+    input.current?.focus();
+    return () => { if (dialog.open) dialog.close(); };
+  }, []);
+  useEffect(() => {
+    ref.current?.querySelector('[aria-selected="true"]')?.scrollIntoView({ block: 'nearest' });
+  }, [selected?.id]);
+
+  const close = () => {
+    ref.current?.close();
+    onClose();
+  };
+  const run = (option) => {
+    if (!option) return;
+    close();
+    if (option.tool) onAction(option.tool.id);
+    else onSelectChat(option.chat, option.messageId);
+  };
+  const handleSearchKey = (event) => {
+    if (event.nativeEvent.isComposing || event.nativeEvent.keyCode === 229) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      run(selected);
+    } else if (['ArrowDown', 'ArrowUp'].includes(event.key) && options.length) {
+      event.preventDefault();
+      const offset = event.key === 'ArrowDown' ? 1 : -1;
+      setHighlightedId(options[(selectedIndex + offset + options.length) % options.length].id);
+    }
+  };
+  const optionProps = (option) => ({
+    role: 'option', id: option.id, 'aria-selected': option.id === selected?.id,
+    className: option.id === selected?.id ? 'selected' : '',
+    onMouseMove: () => setHighlightedId(option.id), onClick: () => run(option),
+  });
+
+  return <dialog ref={ref} className="command-palette" aria-labelledby="command-palette-title"
+    onCancel={(event) => { event.preventDefault(); close(); }} onClick={(event) => {
+      if (event.target !== event.currentTarget) return;
+      const bounds = event.currentTarget.getBoundingClientRect();
+      if (event.clientX < bounds.left || event.clientX > bounds.right || event.clientY < bounds.top || event.clientY > bounds.bottom) close();
+    }}>
+    <h2 id="command-palette-title" className="sr-only">搜索工具与聊天</h2>
+    <div className="command-search">
+      <Search size={20} aria-hidden="true" />
+      <input ref={input} role="combobox" aria-label="搜索工具与聊天" aria-expanded="true" aria-controls="workbench-commands"
+        aria-autocomplete="list" aria-activedescendant={selected?.id} placeholder="搜索工具、聊天标题或正文…" value={query} maxLength={200}
+        onKeyDown={handleSearchKey} onChange={(event) => { setQuery(event.target.value); setHighlightedId(null); }} />
+      <button type="button" className="icon-button" aria-label="关闭搜索" onClick={close}><X size={18} aria-hidden="true" /></button>
+    </div>
+    <div className="command-list">
+      <div id="workbench-commands" role="listbox" aria-label="搜索结果">
+        {toolOptions.length > 0 && <div role="group" aria-label="工具与操作">
+          <div className="command-group-label" aria-hidden="true">工具与操作</div>
+          {toolOptions.map(option => {
+            const { tool } = option;
+            const shortcut = actionShortcut(tool, shortcuts);
+            return <div key={option.id} {...optionProps(option)}>
+              <ToolIcon name={tool.icon} size={18} /><span><strong>{tool.label}</strong><small>{tool.group}</small></span>
+              {shortcut && <kbd>{shortcut}</kbd>}
+            </div>;
+          })}
+        </div>}
+        {chatOptions.length > 0 && <div role="group" aria-label="聊天">
+          <div className="command-group-label" aria-hidden="true">聊天</div>
+          {chatOptions.map(option => {
+            const { chat, snippet } = option;
+            const scope = chat.projectId ? projectNames.get(chat.projectId) || '项目不可用' : '独立对话';
+            return <div key={option.id} {...optionProps(option)}>
+              <MessageSquare size={18} aria-hidden="true" />
+              <span>
+                <strong><SearchHighlight text={chat.title || '未命名聊天'} pattern={pattern} /></strong>
+                <small>{scope}{chat.archivedAt && ' · 已归档'}</small>
+                {snippet && <small className="command-chat-snippet"><SearchHighlight text={snippet} pattern={pattern} /></small>}
+              </span>
+            </div>;
+          })}
+        </div>}
+      </div>
+      {!options.length && <p className="tools-empty" role="status">没有匹配的工具或聊天</p>}
+    </div>
+    <footer><span>↑ ↓ 选择</span><span>Enter 打开</span><span>Esc 关闭</span></footer>
+  </dialog>;
 }

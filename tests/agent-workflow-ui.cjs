@@ -169,7 +169,7 @@ async function main() {
     }
     if (process.env.SCODEX_AGENT_FINALIZE !== '1') {
     if (!report.checks.some(c=>c.name==='unsaved editor contents block model overwrite')) {
-    await click('工具命令搜索'); await insert('[aria-label="搜索工作台操作"]', '文件与代码'); await key('Enter');
+    await click('搜索工具与聊天'); await insert('.command-palette[open] [role="combobox"]', '文件与代码'); await key('Enter');
     await wait(() => cdp.evaluate('Boolean(document.querySelector(".file-view"))'), 'Files view');
     await wait(()=>cdp.evaluate(`(()=>{const e=document.querySelector('.file-tree-item[title="protected.txt"]');if(!e)return false;e.click();return true})()`),'Protected file visible');
     await wait(() => cdp.evaluate('document.querySelector(".cm-content")?.textContent.includes("外部程序")'), 'Editor ready');
@@ -202,7 +202,7 @@ async function main() {
     });
     await cdp.evaluate("window.scodex.savePreferences({contextAccess:'manual'}).then(()=>location.reload())"); await wait(() => cdp.evaluate('Boolean(document.querySelector("[aria-label=执行任务]"))'), 'Manual reload');
     await fs.writeFile(path.join(workspace,'compatible.txt'),'状态：待验证\n');
-    await click('工具命令搜索');await insert('[aria-label="搜索工作台操作"]','模型与连接');await key('Enter');
+    await click('搜索工具与聊天');await insert('.command-palette[open] [role="combobox"]','模型与连接');await key('Enter');
     await wait(()=>cdp.evaluate('Boolean(document.querySelector("[aria-label=任务执行通道]"))'),'Protocol setting visible');
     await cdp.evaluate('(()=>{const e=document.querySelector("[aria-label=任务执行通道]");e.value="json";e.dispatchEvent(new Event("change",{bubbles:true}))})()');
     await textClick('.model-save-button','保存配置');
@@ -219,7 +219,7 @@ async function main() {
     }
     if (!report.checks.some(c=>c.name==='command search opens execution on a new conversation')) {
       await newChat();assert.equal(await cdp.evaluate('document.querySelector("[aria-label=执行任务]").getAttribute("aria-pressed")'),'false');
-      await click('工具命令搜索');await insert('[aria-label="搜索工作台操作"]','执行项目任务');await key('Enter');
+      await click('搜索工具与聊天');await insert('.command-palette[open] [role="combobox"]','执行项目任务');await key('Enter');
       await check('command search opens execution on a new conversation',async()=>{await wait(()=>cdp.evaluate('document.querySelector("[aria-label=执行任务]").getAttribute("aria-pressed")=="true"'),'Execution command result');return {entry:'执行项目任务',executionEnabled:true}});
     }
     const workflowTitle = await cdp.evaluate(`window.scodex.getAppState().then(s=>s.library.conversations.find(c=>c.id===${json(workflowChatId)}).title)`);

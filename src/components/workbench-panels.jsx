@@ -1,7 +1,9 @@
-import React, { useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Archive, ArrowRight, Badge, BookOpen, Braces, Calculator, Check, Clipboard, Clock3, FileCode2, FileSpreadsheet, FolderOpen, Image, LayoutGrid, ListTodo, MessageSquare, Pencil, Pin, Plus, Puzzle, RefreshCw, Search, Settings2, ShieldCheck, Terminal, Trash2, X } from 'lucide-react';
 import { WORK_MODES, workMode } from '../lib/modes.js';
-import { chatSearchExcerpt, chatSearchPattern } from '../lib/chat-search.js';
+import { chatSearchPattern } from '../lib/chat-search.js';
+import { recentTaskRows, recentTaskStates } from '../lib/recent-tasks.js';
+import { SearchHighlight } from './search-highlight.jsx';
 
 const MODE_ICONS = { answer: MessageSquare, plan: ListTodo, code: Braces, office: FileSpreadsheet };
 export function ModeIcon({ mode, size = 18 }) {
@@ -41,22 +43,116 @@ export function Dashboard({ projectName, draft = false, onProject, onCalculator,
   </div>;
 }
 
-export function RecentPanel({ conversations, activeId, busy, runningIds = [], onSelect, onNew, projectName, archived = false, onToggleArchived, onContextMenu, onContextKey }) {
+export function RecentPanel({ conversations, projects, activeProjectId, activeId, busy, requests, filters, onFilters,
+  onSelect, onResult, onNew, projectName, archived, onToggleArchived, onManage, historyError, onContextMenu, onContextKey }) {
   const [search, setSearch] = useState('');
-  const filtered = useMemo(() => {
-    const pattern = chatSearchPattern(search);
-    return conversations.map(chat => ({ chat, snippet: chatSearchExcerpt(chat, pattern) }))
-      .filter(item => item.snippet !== null)
-      .sort((a, b) => Number(b.chat.pinned) - Number(a.chat.pinned) || String(b.chat.updatedAt).localeCompare(String(a.chat.updatedAt)));
-  }, [conversations, search]);
-  return <section className="tool-view history-view recent-view"><div className="tool-heading"><div><h1>最近</h1><p>{projectName || '当前项目'} · 最近使用的对话</p></div><button className="primary-button" onClick={onNew} disabled={busy}><Plus size={16} />新建对话</button></div>
-    <div className="history-content"><button type="button" className="secondary-button recent-archive-toggle" onClick={onToggleArchived}><Archive size={16}/>{archived ? '返回最近聊天' : '已归档聊天'}</button><div className="recent-panel-note"><Clock3 size={16} />项目切换后，最近列表会自动跟随当前项目更新。</div>
-      <label className="history-search"><Search size={17} /><input type="search" aria-label="搜索对话" placeholder="搜索标题或对话内容" value={search} maxLength={200} onChange={event => setSearch(event.target.value)} /><span>{filtered.length} 个对话</span></label>
-      <div className="history-list">{filtered.map(({ chat, snippet }) => <article key={chat.id} data-chat-id={chat.id} tabIndex={0} onContextMenu={e=>onContextMenu?.(e,chat.id)} onKeyDown={e=>onContextKey?.(e,chat.id)} className={`history-card ${chat.id === activeId ? 'selected' : ''}`}>
-        <div className={`history-mode mode-${chat.mode}`}><ModeIcon mode={chat.mode} /></div>
-        <div className="history-card-main"><button className="history-open" onClick={() => onSelect(chat.id)} disabled={busy}><strong>{chat.pinned && <Pin size={13} />}{chat.title}</strong><span>{snippet || chat.messages.filter((item) => item.role === 'user').at(-1)?.content?.slice(0, 140) || chat.draft || '尚未发送消息'}</span></button><div className="history-meta">{runningIds.includes(chat.id) && <span className="chat-run-badge">运行中</span>}{chat.unreadResult && <span className="chat-unread-badge">有新结果</span>}<span>{workMode(chat.mode).label}</span><span>{chat.messages.length} 条消息</span><span><Clock3 size={12} />{new Date(chat.updatedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}</span></div></div>
-      </article>)}</div>{!filtered.length && <div className="history-empty"><Clock3 size={26} /><p>当前项目还没有最近对话。</p></div>}
-    </div></section>;
+  const [batchMode, setBatchMode] = useState(false);
+  const [selection, setSelection] = useState([]);
+  const searchInput = useRef(null);
+  const { scope, state } = filters;
+  const pattern = useMemo(() => chatSearchPattern(search), [search]);
+  const rows = useMemo(() => recentTaskRows(conversations, { projects, activeProjectId, requests, archived, scope, state, pattern }),
+    [conversations, projects, activeProjectId, requests, archived, scope, state, pattern]);
+  const manageableIds = useMemo(() => new Set(rows.filter(row => row.canManage).map(row => row.chat.id)), [rows]);
+  const selectedIds = selection.filter(id => manageableIds.has(id));
+  const selectedSet = new Set(selectedIds);
+  const selectedAll = manageableIds.size > 0 && selectedIds.length === manageableIds.size;
+  useEffect(() => {
+    setSelection(current => current.every(id => manageableIds.has(id)) ? current : current.filter(id => manageableIds.has(id)));
+  }, [manageableIds]);
+  const updateFilters = (update) => {
+    setSelection([]);
+    onFilters(update);
+  };
+  const changeSearch = (value) => {
+    setSelection([]);
+    setSearch(value);
+  };
+  const applyBatch = async () => {
+    if (await onManage(archived ? 'restore' : 'archive', selectedIds)) setSelection([]);
+  };
+  const clearSearch = () => {
+    changeSearch('');
+    searchInput.current?.focus();
+  };
+  const emptyText = pattern ? '没有找到匹配的对话。'
+    : archived ? '此范围内没有已归档的对话。'
+      : state !== 'all' ? '此范围内没有符合状态的任务。' : '此范围内还没有最近对话。';
+
+  return <section className="tool-view history-view recent-view">
+    <div className="tool-heading">
+      <div><h1>最近</h1><p>{projectName || '普通对话'}</p></div>
+      <button className="primary-button" onClick={onNew} disabled={busy}><Plus size={16} />新建对话</button>
+    </div>
+    <div className="history-content">
+      <div className="recent-task-controls">
+        <label className="recent-task-filter"><span>项目范围</span>
+          <select value={scope} onChange={event => updateFilters({ scope: event.target.value })}>
+            <option value="current">{activeProjectId ? '当前项目及普通对话' : '普通对话'}</option>
+            <option value="all">所有项目及普通对话</option>
+          </select>
+        </label>
+        {!archived && <label className="recent-task-filter"><span>任务状态</span>
+          <select value={state} onChange={event => updateFilters({ state: event.target.value })}>
+            {recentTaskStates.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </label>}
+        <button type="button" className="secondary-button recent-archive-toggle" onClick={() => { setSelection([]); onToggleArchived(); }} disabled={busy}>
+          <Archive size={16} aria-hidden="true" />{archived ? '返回最近聊天' : '已归档聊天'}
+        </button>
+        <button type="button" className="secondary-button recent-batch-toggle" aria-pressed={batchMode} disabled={busy}
+          onClick={() => { setSelection([]); setBatchMode(value => !value); }}>批量管理</button>
+      </div>
+      <div className="history-search recent-search">
+        <Search size={17} aria-hidden="true" />
+        <input ref={searchInput} type="search" aria-label="搜索对话" placeholder="搜索标题或对话内容" value={search} maxLength={200} onChange={event => changeSearch(event.target.value)} onKeyDown={event => {
+          if (event.key === 'Escape' && search && !event.nativeEvent.isComposing) {
+            event.preventDefault();
+            event.stopPropagation();
+            clearSearch();
+          }
+        }} />
+        {search && <button type="button" className="icon-button small" aria-label="清除搜索" title="清除搜索" onClick={clearSearch}><X size={15} aria-hidden="true" /></button>}
+        <span role="status">{rows.length} 个对话</span>
+      </div>
+      {batchMode && <div className="recent-batch-actions" role="group" aria-label="批量操作">
+        <button type="button" className="secondary-button" disabled={busy || !manageableIds.size}
+          onClick={() => setSelection(selectedAll ? [] : [...manageableIds])}>
+          {selectedAll ? '清空选择' : archived ? '全选可恢复' : '全选可归档'}
+        </button>
+        <span role="status">已选 {selectedIds.length} 个</span>
+        <button type="button" className="primary-button recent-batch-apply" disabled={busy || Boolean(historyError) || requests.length > 0 || !selectedIds.length}
+          onClick={applyBatch}>{archived ? '恢复所选' : '归档所选'}</button>
+        {historyError ? <span>{historyError}</span> : requests.length > 0 && <span>任务运行期间暂停提交</span>}
+      </div>}
+      <div className="history-list">{rows.map(({ chat, snippet, messageId, status, projectName: owner, hasResult, canManage }) => {
+        const preview = snippet || chat.messages.findLast(item => item.role === 'user')?.content?.slice(0, 140) || chat.draft || '尚未发送消息';
+        const queueCount = chat.queuedMessages?.length || 0;
+        return <article key={chat.id} data-chat-id={chat.id} tabIndex={0} onContextMenu={e => onContextMenu?.(e, chat.id)} onKeyDown={e => onContextKey?.(e, chat.id)} className={'history-card ' + (chat.id === activeId ? 'selected' : '')}>
+          {batchMode && <input className="recent-task-checkbox" type="checkbox" aria-label={'选择对话 ' + chat.title}
+            checked={selectedSet.has(chat.id)} disabled={busy || !canManage}
+            onChange={event => setSelection(current => event.target.checked ? [...current, chat.id] : current.filter(id => id !== chat.id))} />}
+          <div className={'history-mode mode-' + chat.mode}><ModeIcon mode={chat.mode} /></div>
+          <div className="history-card-main">
+            <button type="button" className="history-open" onClick={() => onSelect(chat.id, messageId)} disabled={busy}>
+              <strong>{chat.pinned && <Pin size={13} aria-hidden="true" />}<SearchHighlight text={chat.title || ''} pattern={pattern} /></strong>
+              <span><SearchHighlight text={preview} pattern={snippet ? pattern : null} /></span>
+            </button>
+            <div className="history-meta">
+              {status && <span className="recent-task-state" data-state={status.id}>{status.label}</span>}
+              {queueCount > 0 && !archived && <span>待发送 {queueCount} 条</span>}
+              {chat.unreadResult && <span className="chat-unread-badge">有新结果</span>}
+              <span className="recent-task-owner"><FolderOpen size={13} aria-hidden="true" />{owner}</span>
+              <span>{workMode(chat.mode).label}</span>
+              <span><Clock3 size={12} aria-hidden="true" />{new Date(chat.updatedAt).toLocaleString('zh-CN', { month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit' })}</span>
+            </div>
+          </div>
+          {hasResult && <button type="button" className="secondary-button recent-task-result" aria-label={'查看任务结果 ' + chat.title} onClick={() => onResult(chat.id)} disabled={busy}>查看结果</button>}
+        </article>;
+      })}</div>
+      {!rows.length && <div className="history-empty"><Clock3 size={26} aria-hidden="true" /><p>{emptyText}</p></div>}
+    </div>
+  </section>;
 }
 
 export function HistoryPanel({ conversations, activeId, busy, onSelect, onNew, onRename, onDelete, onPin, onArchive }) {

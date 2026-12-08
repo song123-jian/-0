@@ -25,6 +25,7 @@ import { MAX_CHAT_IMAGES, prepareChatImage } from './lib/chat-images.js';
 import { clipboardFiles } from './lib/clipboard-files.js';
 import { sameLocation, recordLocation, findLocation } from './lib/navigation.js';
 import { Dashboard, ModeIcon, RecentPanel } from './components/workbench-panels.jsx';
+import { canManageRecentTask } from './lib/recent-tasks.js';
 import { PluginCenterPanel, ScheduledTasksPanel } from './components/task-panels.jsx';
 import { SettingsPanel } from './components/settings-panel.jsx';
 import { ModelConnectionDialog } from './components/model-connection-dialog.jsx';
@@ -154,6 +155,8 @@ function App() {
   const [commandOpen, setCommandOpen] = useState(false);
   const [settingsSection, setSettingsSection] = useState({ id: 'general' });
   const [panelRequest, setPanelRequest] = useState(null);
+  const [taskResultsRevision, setTaskResultsRevision] = useState(0);
+  const refreshTaskResults = useCallback(() => setTaskResultsRevision(value => value + 1), []);
   const [bottomDock, setBottomDock] = useState({ open: false, kind: 'terminal', terminal: false });
   const [environmentRuns, setEnvironmentRuns] = useState({});
   const [environmentRefreshKey, setEnvironmentRefreshKey] = useState(0);
@@ -195,6 +198,9 @@ function App() {
   const collaborationActionRef = useRef(null);
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
   const [showArchivedChats, setShowArchivedChats] = useState(false);
+  const [recentFilters, setRecentFilters] = useState({ scope: 'current', state: 'all' });
+  const recentOpeningRef = useRef(false);
+  const [recentOpening, setRecentOpening] = useState(false);
   const [windowSubscriptions, setWindowSubscriptions] = useState([]);
   const windowActionRef = useRef(null);
   const actionFocusRef = useRef(null);
@@ -221,13 +227,6 @@ function App() {
   const browserOpen = preferences.browserPanelOpen;
   const browserExpanded = browserOpen && preferences.browserPanelExpanded;
   const [narrowWorkbench, setNarrowWorkbench] = useState(() => window.matchMedia('(max-width: 850px)').matches);
-  useEffect(() => {
-    const viewport = window.matchMedia('(max-width: 850px)');
-    const onChange = () => setNarrowWorkbench(viewport.matches);
-    viewport.addEventListener('change', onChange);
-    onChange();
-    return () => viewport.removeEventListener('change', onChange);
-  }, []);
   const [workbenchFocus, setWorkbenchFocus] = useState(null);
   const canShareContext = preferences.contextAccess !== 'chat-only';
   const [workspaceRoot, setWorkspaceRoot] = useState('');
@@ -416,6 +415,12 @@ function App() {
   const composerInputRef = useRef(null);
   const attachmentInputRef = useRef(null);
   const messageTimelineRef = useRef(null);
+  const [searchMessage, setSearchMessage] = useState(null);
+  useLayoutEffect(() => {
+    if (!searchMessage || activeView !== 'assistant') return;
+    if (searchMessage.chatId === currentChat?.id) messageTimelineRef.current?.locateMessage(searchMessage.messageId);
+    setSearchMessage(null);
+  }, [searchMessage, currentChat?.id, activeView]);
   const revealFollowUpRef = useRef(null);
   useLayoutEffect(() => {
     const target = revealFollowUpRef.current;
@@ -836,7 +841,7 @@ function App() {
   const enabledSkills = useMemo(() => skills.filter((skill) => canUseSkill(preferences, skill)), [skills, preferences]);
   const filteredSkills = useMemo(() => enabledSkills.filter((skill) => `${skill.name} ${skill.description}`.toLowerCase().includes(skillSearch.toLowerCase())), [enabledSkills, skillSearch]);
 
-  const savePreferences = (update) => {
+  const savePreferences = useCallback((update) => {
     const operation = preferenceSaveQueue.current.then(async () => {
       try {
         const saved = await window.scodex.savePreferences(update);
@@ -848,7 +853,20 @@ function App() {
     });
     preferenceSaveQueue.current = operation.then(() => {});
     return operation;
-  };
+  }, [showNotice]);
+
+  useEffect(() => {
+    const viewport = window.matchMedia('(max-width: 850px)');
+    const onChange = () => {
+      setNarrowWorkbench(viewport.matches);
+      if (viewport.matches && activeView === 'recent' && browserOpen) {
+        savePreferences({ browserPanelOpen: false, browserPanelExpanded: false });
+      }
+    };
+    viewport.addEventListener('change', onChange);
+    setNarrowWorkbench(viewport.matches);
+    return () => viewport.removeEventListener('change', onChange);
+  }, [activeView, browserOpen, savePreferences]);
 
   const saveIntegrationConfig = async (update) => {
     try {
@@ -1085,11 +1103,12 @@ function App() {
   const ensureProjectSelected = async (id) => {
     id ||= '';
     if (submittingDraft.current) throw Error('正在发送新聊天，请稍候。');
-    if (id === appState?.activeProjectId) return;
+    if (id === appState?.activeProjectId) return workspaceRoot;
     if ((fileDirty || tableDirty || imageDirty) && !window.confirm('当前项目有未保存编辑。切换项目会清空编辑内容，是否继续？')) throw Error('已取消项目切换。');
     const state = await window.scodex.selectProject(id);
     await applyProjectState(state);
     setProjectMenuOpen(false);
+    return state.workspaceRoot;
   };
   const openManagedWorktree = async (id) => {
     const state = await window.scodex.openWorktreeProject(id);
@@ -1133,7 +1152,11 @@ function App() {
 
   const navigateView = (view) => {
     setActiveView(view);
-    if (preferences.browserPanelExpanded) savePreferences({ browserPanelExpanded: false });
+    if (view === 'recent' && tabsHideChat()) {
+      savePreferences({ browserPanelOpen: false, browserPanelExpanded: false });
+    } else if (preferences.browserPanelExpanded) {
+      savePreferences({ browserPanelExpanded: false });
+    }
   };
   useEffect(() => {
     if (!library || (activeView === 'assistant' && !currentChat?.id)) return;
@@ -1194,32 +1217,76 @@ function App() {
   const newConversation = () => openChatDraft();
   const newProjectlessConversation = () => openChatDraft('');
 
-  const selectConversation = async (id) => {
+  const selectConversation = async (id, messageId, recentDestination) => {
     if (attachmentReading.current || storageBusyRef.current || submittingDraft.current) return;
     const target = libraryRef.current?.conversations.find((chat) => chat.id === id && !chat.archivedAt);
     if (!target) return false;
     try {
-      await ensureProjectSelected(target.projectId);
+      const root = await ensureProjectSelected(target.projectId);
+      if (!libraryRef.current?.conversations.some(chat => chat.id === id && !chat.archivedAt && chat.projectId === target.projectId)) {
+        throw Error('对话或所属项目已变化，请重新打开。');
+      }
+      setSearchMessage(messageId ? { chatId: id, messageId } : null);
       setChatDraft(null);
       setLibrary((current) => ({ ...current, activeId: id, conversations: current.conversations.map((chat) => chat.id === id ? { ...chat, unreadResult: false } : chat) }));
       setActiveView('assistant');
+      if (recentDestination === 'results') {
+        requestTaskResults(id, root);
+        await savePreferences({ browserPanelOpen: true, browserPanelExpanded: false });
+      } else if (recentDestination === 'chat' && !messageId) {
+        await focusMainComposer(true);
+      }
       return true;
     } catch (error) { showNotice(readableError(error)); return false; }
   };
 
-  const manageStoredChats = async (action, ids) => {
+  const openRecentConversation = async (id, messageId, destination = 'chat') => {
+    if (recentOpeningRef.current) return;
+    recentOpeningRef.current = true;
+    setRecentOpening(true);
+    try {
+      if (showArchivedChats) await openTargetWindow('chat', id);
+      else await selectConversation(id, messageId, destination);
+    } catch (error) { showNotice(readableError(error)); }
+    finally {
+      recentOpeningRef.current = false;
+      setRecentOpening(false);
+    }
+  };
+
+  const manageStoredChats = async (action, ids, { fromRecent = false } = {}) => {
     if (storageBusyRef.current) throw new Error('聊天存储正在更新，请稍候。');
     if (activeRequestsRef.current.size) throw new Error('请先停止所有聊天任务，再管理聊天。');
     if (appState?.historyError) throw new Error(appState.historyError);
     if (!['archive', 'restore', 'delete'].includes(action) || !Array.isArray(ids) || !ids.length) throw new Error('请选择要管理的聊天。');
     const current = libraryRef.current;
-    if (!current || ids.some((id) => !current.conversations.some((chat) => chat.id === id))) throw new Error('聊天列表已变化，请刷新后重试。');
-    const conversations = action === 'delete' ? current.conversations.filter((chat) => !ids.includes(chat.id))
-      : current.conversations.map((chat) => ids.includes(chat.id) ? { ...chat, archivedAt: action === 'archive' ? new Date().toISOString() : null } : chat);
-    const next = { ...current, conversations, activeId: conversations.some((chat) => chat.id === current.activeId && !chat.archivedAt) ? current.activeId : conversations.find((chat) => !chat.archivedAt)?.id || null };
-    setLibrary(next);
-    if (next.activeId !== current.activeId) { setFileContext(null); setActiveSkill(null); }
-    await window.scodex.saveHistory(next);
+    const selectedIds = new Set(ids);
+    const selected = current?.conversations.filter(chat => selectedIds.has(chat.id));
+    if (selected?.length !== selectedIds.size) throw new Error('聊天列表已变化，请刷新后重试。');
+    if (fromRecent && (action === 'delete' || selected.some(chat => !canManageRecentTask(chat, action === 'restore')))) {
+      throw new Error('所选聊天状态已变化，请重新选择。');
+    }
+    const archivedAt = action === 'archive' ? new Date().toISOString() : null;
+    const conversations = action === 'delete' ? current.conversations.filter(chat => !selectedIds.has(chat.id))
+      : current.conversations.map(chat => selectedIds.has(chat.id) ? { ...chat, archivedAt } : chat);
+    const active = conversations.find(chat => chat.id === current.activeId && !chat.archivedAt);
+    const fallback = conversations.find(chat => !chat.archivedAt && (!fromRecent || !chat.projectId || chat.projectId === appState?.activeProjectId));
+    const next = { ...current, conversations, activeId: (active || fallback)?.id || null };
+    storageBusyRef.current = true; setStorageBusy(true);
+    const operation = window.scodex.saveHistory(next).then(() => {
+      setLibrary(next);
+      if (next.activeId !== current.activeId) { setFileContext(null); setActiveSkill(null); }
+    });
+    storageOperationRef.current = operation;
+    try { await operation; }
+    finally { storageOperationRef.current = null; storageBusyRef.current = false; setStorageBusy(false); }
+  };
+  const manageRecentChats = async (action, ids) => {
+    try {
+      await manageStoredChats(action, ids, { fromRecent: true });
+      showNotice(action === 'archive' ? `已归档 ${ids.length} 个对话` : `已恢复 ${ids.length} 个对话`);
+      return true;
+    } catch (error) { showNotice(readableError(error)); return false; }
   };
   const deleteConversation = (id) => manageStoredChats('delete', [id]).catch((error) => showNotice(readableError(error)));
 
@@ -1320,6 +1387,10 @@ function App() {
     // Persist the identity before the broker resolves a just-created or renamed chat.
     await window.scodex.saveHistory(libraryRef.current);
     return window.scodex.openWorkspaceWindow(kind, id, variant);
+  };
+  const openPaletteChat = (chat, messageId) => {
+    if (chat.archivedAt) openTargetWindow('chat', chat.id).catch(error => showNotice(readableError(error)));
+    else selectConversation(chat.id, messageId);
   };
   const openMiniFromShortcut = async (projectId) => {
     if (!appState || (appState.activeProjectId || '') !== projectId || storageBusyRef.current || !libraryRef.current) return;
@@ -1507,6 +1578,22 @@ function App() {
 
   const openMessagePath = (path, reference, root = workspaceRoot) => {
     setPanelRequest({ kind: 'files', path, reference, workspaceRoot: root, id: window.crypto.randomUUID() });
+    showContentTabs();
+  };
+
+  const taskResults = currentChat && !chatDraft && !currentChat.archivedAt && composerInWorkspace && workspaceRoot
+    ? { conversationId: currentChat.id, messages, revision: taskResultsRevision, onRefresh: refreshTaskResults,
+      canAttach: canShareContext, attachmentBusy: storageBusy || attachmentLoading,
+      onAttach: (files) => attachTaskResults(files), onFocusComposer: () => focusMainComposer(true),
+      onBrowse: () => setPanelRequest({ kind: 'files', path: workspaceRoot, reveal: false, scoped: true,
+        workspaceRoot, id: window.crypto.randomUUID() }) }
+    : null;
+  const requestTaskResults = (chatId, root) => {
+    setPanelRequest({ kind: 'results', chatId, workspaceRoot: root, id: window.crypto.randomUUID() });
+  };
+  const openTaskResults = () => {
+    if (!taskResults) return;
+    requestTaskResults(taskResults.conversationId, workspaceRoot);
     showContentTabs();
   };
 
@@ -1726,7 +1813,14 @@ function App() {
       setTableSheets(sheets);
       setActiveSheetIndex(0);
       setTableDirty(false);
-      if (!background) setActiveView('tables');
+      if (!background) {
+        if (tabsHideChat()) {
+          savePreferences({ browserPanelOpen: false, browserPanelExpanded: false });
+        } else if (browserExpanded) {
+          savePreferences({ browserPanelExpanded: false });
+        }
+        setActiveView('tables');
+      }
     } catch (error) { showNotice(readableError(error)); }
   };
 
@@ -1869,7 +1963,7 @@ function App() {
     loadingDraftRef.current = key;
     setLoadingDraftKey(key);
     try {
-      const result = await read();
+      const result = await read(target);
       return target.isCurrent() && await apply(result, target);
     } finally {
       if (loadingDraftRef.current === key) { loadingDraftRef.current = null; setLoadingDraftKey(null); }
@@ -1945,6 +2039,28 @@ function App() {
     return attachChatFiles([new File([selected.content], name, { type: chatAttachmentMimeType(name) })], target);
   });
 
+  const attachTaskResults = (files) => withDraftAttachment(async (target) => {
+    const added = [];
+    const issues = [];
+    for (const file of files) {
+      if (!target.isCurrent()) break;
+      let notice = '';
+      let attached = false;
+      try {
+        const selected = await window.scodex.readTaskResultAttachment(file.path, workspaceRoot);
+        if (!target.isCurrent()) break;
+        const localFile = new File([selected.content], file.name, { type: chatAttachmentMimeType(selected.path) });
+        attached = await attachChatFiles([localFile], target, { requireReadable: true, notify: message => { notice = message; } });
+      } catch (error) {
+        notice = readableError(error);
+      }
+      if (!target.isCurrent()) break;
+      if (attached) added.push(file.key);
+      if (notice || !attached) issues.push({ key: file.key, label: file.relative, text: notice || '附件已取消。' });
+    }
+    return { added, issues };
+  }, result => result);
+
   const changeContextPermission = async (value) => {
     const saved = await savePreferences({ contextAccess: value });
     if (!saved) return false;
@@ -1967,15 +2083,15 @@ function App() {
     return attachChatFiles(files);
   };
 
-  const attachChatFiles = async (files, screenshotTarget = null) => {
+  const attachChatFiles = async (files, draftTarget = null, { notify = showNotice, requireReadable = false } = {}) => {
     const targetId = activeComposerId();
     const generation = attachmentGeneration.current;
     const validTarget = () => Boolean(targetId && targetId === activeComposerId()
-      && targetId === composerSnapshotRef.current?.id && generation === attachmentGeneration.current && (!screenshotTarget
-        || (screenshotTarget.chatId === targetId && screenshotTarget.isCurrent())));
+      && targetId === composerSnapshotRef.current?.id && generation === attachmentGeneration.current && (!draftTarget
+        || (draftTarget.chatId === targetId && draftTarget.isCurrent())));
     if (!validTarget()) return false;
-    if (!canShareContext) { showNotice('当前为仅对话权限，请先更改权限'); return false; }
-    if (storageBusyRef.current) { showNotice('请等待聊天存储更新完成'); return false; }
+    if (!canShareContext) { notify('当前为仅对话权限，请先更改权限'); return false; }
+    if (storageBusyRef.current) { notify('请等待聊天存储更新完成'); return false; }
     const selected = Array.from(files || [], (file) => ({ file, isImage: ['image/jpeg', 'image/png', 'image/webp'].includes(file.type) }));
     if (!selected.length) return false;
     const waiting = [...attachmentJobs.current.values(), ...selected];
@@ -1983,12 +2099,12 @@ function App() {
     const otherFiles = waiting.filter((item) => !item.isImage).map((item) => item.file);
     if (composer.attachments.length + otherFiles.length > 10
       || composer.imageAttachments.length + waiting.length - otherFiles.length > MAX_CHAT_IMAGES) {
-      showNotice(`每条消息最多附加 10 个文件和 ${MAX_CHAT_IMAGES} 张图片。`);
+      notify(`每条消息最多附加 10 个文件和 ${MAX_CHAT_IMAGES} 张图片。`);
       return false;
     }
-    if (otherFiles.some((file) => file.size > 8 * 1024 * 1024)) { showNotice('单个文件不能超过 8 MB。'); return false; }
+    if (otherFiles.some((file) => file.size > 8 * 1024 * 1024)) { notify('单个文件不能超过 8 MB。'); return false; }
     const bytes = [...composer.attachments, ...otherFiles].reduce((sum, item) => sum + item.size, 0);
-    if (bytes > 20 * 1024 * 1024) { showNotice('本条消息的附件总量不能超过 20 MB。'); return false; }
+    if (bytes > 20 * 1024 * 1024) { notify('本条消息的附件总量不能超过 20 MB。'); return false; }
     const results = selected.map(({ file, isImage }) => {
       const job = { id: crypto.randomUUID(), name: file.name, file, isImage, reading: false };
       const completion = new Promise((resolve) => { job.resolve = resolve; });
@@ -2013,6 +2129,10 @@ function App() {
               composerSnapshotRef.current.value.attachments);
           }
           if (!active() || !record) return;
+          if (requireReadable && !isImage && !record.parsed) {
+            notify(record.parseMessage || '未能提取正文。');
+            return;
+          }
           const draft = composerSnapshotRef.current.value;
           if (isImage) {
             draft.imageAttachments = [...draft.imageAttachments, record];
@@ -2020,12 +2140,12 @@ function App() {
           } else {
             draft.attachments = [...draft.attachments, record];
             setAttachments((current) => [...current, record]);
-            if (!record.parsed) showNotice(`${record.name} 未能提取正文：${record.parseMessage || '请查看附件提示'}`);
-            else if (record.truncated) showNotice('正文未完整提取；请重新添加文件后再发送');
+            if (!record.parsed) notify(`${record.name} 未能提取正文：${record.parseMessage || '请查看附件提示'}`);
+            else if (record.truncated) notify('正文只提取了部分内容。');
           }
           added = true;
         } catch (error) {
-          if (active()) showNotice(readableError(error));
+          if (active()) notify(readableError(error));
         } finally {
           if (queued()) {
             attachmentJobs.current.delete(job.id);
@@ -2509,7 +2629,10 @@ function App() {
     if (action.type==='fork') return forkAssistantMessage(id, action.messageId, true);
     if (action.type==='change-details' || action.type==='change-undo') {
       if (!chat.messages.some(message => message.fileChanges?.id === action.changeId)) throw Error('文件修改记录已变化。');
-      return action.type==='change-details' ? window.scodex.taskChangeDetails(action.changeId,id,{summaryOnly:action.summaryOnly===true}) : window.scodex.undoTaskChanges(action.changeId,id);
+      if (action.type==='change-details') return window.scodex.taskChangeDetails(action.changeId,id,{summaryOnly:action.summaryOnly===true});
+      const result = await window.scodex.undoTaskChanges(action.changeId,id);
+      refreshTaskResults();
+      return result;
     }
     if (action.type==='draft') { updateChat(()=>({draft:action.text}),id); return true; }
     if (action.type==='stop') {
@@ -2954,7 +3077,7 @@ function App() {
         </div>
         <button type="button" className="reference-new-chat" aria-label="新聊天" disabled={attachmentLoading||storageBusy||!library||draftSubmitting} onClick={newConversation}><SquarePen size={16}/><span>新聊天</span></button>
 
-        <button className="rail-command-search shell-secondary-entry" title={`搜索工具与操作（${formatShortcut(shortcutBindings.commandPalette)}）`} aria-label="搜索工具与操作" onClick={() => setCommandOpen(true)}><Search size={17} /><span>搜索工具与操作</span><kbd>{formatShortcut(shortcutBindings.commandPalette)}</kbd></button>
+        <button className="rail-command-search shell-secondary-entry" title={`搜索工具与聊天（${formatShortcut(shortcutBindings.commandPalette)}）`} aria-label="搜索工具与聊天" onClick={() => setCommandOpen(true)}><Search size={17} /><span>搜索工具与聊天</span><kbd>{formatShortcut(shortcutBindings.commandPalette)}</kbd></button>
         <nav className="workbench-primary-nav shell-secondary-entry" aria-label="工作台功能">{NAVIGATION.filter((item) => ['tasks', 'plugins', 'skills', 'tools'].includes(item.id)).map(({ id, label, icon: Icon }) => <button key={id} className={'nav-item ' + (activeView === id ? 'active' : '')} title={label} aria-label={label} aria-current={activeView === id ? 'page' : undefined} onClick={() => navigateView(id)}><Icon size={18} /><span>{label}</span></button>)}</nav>
         <div className="rail-section-head project-section-heading"><span>项目</span><button className="icon-button small" aria-label="创建项目" title="创建项目" disabled={draftSubmitting} onClick={() => openProjectDialog()}><Plus size={15} /></button></div>
         <div className="recent-list project-list" aria-label="项目列表">
@@ -2984,7 +3107,7 @@ function App() {
             <span className={`top-status ${apiState === 'connected' ? 'is-online' : apiState === 'unavailable' ? 'is-warning' : ''}`}><span className="status-dot" />{appState?.localModelActive && appState.localModelAvailable ? '本地模型' : apiStateLabel(apiState, appState?.hasCredential)}</span>
             <span className={`history-save-state ${historyStatus === 'error' ? 'error' : ''}`} role="status">{historyStatus === 'saved' ? '已保存到本机' : historyStatus === 'error' ? '对话保存异常' : historyStatus === 'saving' ? '正在保存…' : '正在读取…'}</span>
             {activeView === 'assistant' && currentChat && !chatDraft && <>
-
+              {taskResults && <button type="button" className="icon-button task-results-toggle" aria-label="查看任务结果" title="查看任务结果" aria-controls="browser-tab-content" onClick={openTaskResults}><Files size={15} aria-hidden="true" />结果</button>}
               <button type="button" className="icon-button" aria-label="聊天选项" title="聊天选项" aria-haspopup="menu" aria-expanded={contextTarget?.variant === 'header'} disabled={storageBusy || attachmentLoading} onClick={event => openContextMenu(event, 'chat', currentChat.id, 'header')} onKeyDown={event => { if (event.key === 'ArrowDown') openContextMenu(event, 'chat', currentChat.id, 'header'); }}><Ellipsis size={15} aria-hidden="true" /></button>
               <ChatSummaryPanel key={currentChat.id} conversationId={currentChat.id} messages={messages} open={summaryOpen} pinned={summaryPinned} onToggle={previewChatSummary} onDismiss={dismissChatSummary} onLocate={(id) => messageTimelineRef.current?.locateMessage(id)} canAddSource={canShareContext && !sending && !attachmentLoading && !storageBusy} onAddSource={() => attachmentInputRef.current?.click()} canCreateOutput={canCreateSummaryOutput} onCreateOutput={createSummaryOutput} />
             </>}
@@ -3021,6 +3144,7 @@ function App() {
                       onImplementPlan={implementablePlanId === message.id ? () => implementPlan(message.id).catch(error => showNotice(readableError(error))) : undefined}
                       canExecute={canShareContext}
                       actionsDisabled={sending || storageBusy || attachmentLoading || workflowBusy}
+                      onTaskChangesUndo={refreshTaskResults}
                       onApplyCode={applyCodeToEditor}
                       onApproval={(id, allowed) => window.scodex.approveAgentCommand(id, allowed)}
                       onAnswerQuestion={(questionId, answers) => window.scodex.answerQuestion({ requestId: message.id, conversationId: currentChat.id, questionId, answers })}
@@ -3199,7 +3323,13 @@ function App() {
           </section>
         )}
 
-        {activeView === 'recent' && <RecentPanel conversations={showArchivedChats ? (library?.conversations || []).filter(c=>c.archivedAt&&(!c.projectId||c.projectId===appState?.activeProjectId)) : recentConversations} archived={showArchivedChats} onToggleArchived={()=>setShowArchivedChats(v=>!v)} onContextMenu={(event,id)=>openContextMenu(event,'chat',id)} onContextKey={(event,id)=>contextKeys(event,'chat',id)} activeId={library?.activeId} busy={attachmentLoading || storageBusy} runningIds={liveRequests.map((request) => request.conversationId)} onSelect={showArchivedChats ? id => openTargetWindow('chat', id).catch(error => showNotice(readableError(error))) : selectConversation} onNew={newConversation} projectName={currentProjectName} />}
+        {activeView === 'recent' && <RecentPanel conversations={library?.conversations || []} projects={appState?.projects || []}
+          activeProjectId={appState?.activeProjectId || ''} activeId={library?.activeId} busy={attachmentLoading || storageBusy || recentOpening}
+          requests={liveRequests} filters={recentFilters} onFilters={update => setRecentFilters(current => ({ ...current, ...update }))}
+          archived={showArchivedChats} onToggleArchived={() => setShowArchivedChats(value => !value)}
+          onManage={manageRecentChats} historyError={appState?.historyError}
+          onContextMenu={(event, id) => openContextMenu(event, 'chat', id)} onContextKey={(event, id) => contextKeys(event, 'chat', id)}
+          onSelect={openRecentConversation} onResult={id => openRecentConversation(id, undefined, 'results')} onNew={newConversation} projectName={currentProjectName} />}
 
         {activeView === 'files' && (
           <section className="tool-view file-view">
@@ -3280,8 +3410,9 @@ function App() {
       </main>
       {officeDocument && <DocumentPreview document={officeDocument} onClose={() => setOfficeDocument(null)} />}
       {modelDialogOpen && <ModelConnectionDialog connection={appState?.cloudConnection || appState?.connection} onSaved={modelConnectionSaved} busy={storageBusy} onClose={() => setModelDialogOpen(false)} />}
-      <BrowserPanel requestedTool={panelRequest} summaryPage={summaryPage} environmentRun={environmentRun} panelWidth={panelWidth ?? preferences.browserPanelWidth ?? 400} onWidthChange={setPanelWidth} onWidthCommit={(width) => { setPanelWidth(null); savePreferences({ browserPanelWidth: width }); }} preferences={preferences} onAiOpen={() => runToolAction('browser')} suspended={Boolean(officeDocument) || storageBusy || settingsDialogOpen || modelDialogOpen || commandOpen || projectDialogOpen || Boolean(collaborationSource) || Boolean(library?.conversations.some((chat) => chat.messages.some((message) => message.approval)))} desktopMenuOpen={desktopMenuOpen || contextTarget?.variant === 'header'} open={browserOpen} expanded={browserExpanded} workspaceRoot={workspaceRoot} model={appState?.model || ''} reasoningOptions={(browserEfforts.length ? ['', ...browserEfforts] : []).map((effort) => ({ value: effort, label: REASONING_EFFORT_LABELS[effort] || effort }))} defaultReasoningEffort={compatibleEffort(reasoningEffort, browserCapability)} contextAccess={preferences.contextAccess} onContextPermission={changeContextPermission} screenshotDraft={screenshotDraft} onAttachScreenshot={async (file, target) => { const attached = await attachChatFiles([file], target); if (attached && target.isCurrent()) navigateView('assistant'); return attached; }} onOpenFile={openWorkspaceFile} onReveal={revealWorkspace} onToggle={toggleBrowser} onExpand={() => savePreferences({ browserPanelExpanded: !browserExpanded })} onView={navigateView} onTerminal={openTerminal} onError={(error) => showNotice(readableError(error))} />
-      {commandOpen && <CommandPalette shortcuts={shortcutBindings} onAction={runToolAction} onClose={() => setCommandOpen(false)} />}
+      <BrowserPanel requestedTool={panelRequest} summaryPage={summaryPage} taskResults={taskResults} environmentRun={environmentRun} panelWidth={panelWidth ?? preferences.browserPanelWidth ?? 400} onWidthChange={setPanelWidth} onWidthCommit={(width) => { setPanelWidth(null); savePreferences({ browserPanelWidth: width }); }} preferences={preferences} onAiOpen={() => runToolAction('browser')} suspended={Boolean(officeDocument) || storageBusy || settingsDialogOpen || modelDialogOpen || commandOpen || projectDialogOpen || Boolean(collaborationSource) || Boolean(library?.conversations.some((chat) => chat.messages.some((message) => message.approval)))} desktopMenuOpen={desktopMenuOpen || contextTarget?.variant === 'header'} open={browserOpen} expanded={browserExpanded} workspaceRoot={workspaceRoot} model={appState?.model || ''} reasoningOptions={(browserEfforts.length ? ['', ...browserEfforts] : []).map((effort) => ({ value: effort, label: REASONING_EFFORT_LABELS[effort] || effort }))} defaultReasoningEffort={compatibleEffort(reasoningEffort, browserCapability)} contextAccess={preferences.contextAccess} onContextPermission={changeContextPermission} screenshotDraft={screenshotDraft} onAttachScreenshot={async (file, target) => { const attached = await attachChatFiles([file], target); if (attached && target.isCurrent()) navigateView('assistant'); return attached; }} onOpenFile={openWorkspaceFile} onReveal={revealWorkspace} onToggle={toggleBrowser} onExpand={() => savePreferences({ browserPanelExpanded: !browserExpanded })} onView={navigateView} onTerminal={openTerminal} onError={(error) => showNotice(readableError(error))} />
+      {commandOpen && <CommandPalette shortcuts={shortcutBindings} conversations={library?.conversations || []} projects={appState?.projects || []}
+        onAction={runToolAction} onSelectChat={openPaletteChat} onClose={() => setCommandOpen(false)} />}
       {collaborationSource && library && <TaskCollaborationDialog library={library} projects={appState?.projects || []} runningIds={liveRequests.map(r => r.conversationId)} sourceId={collaborationSource} canExecute={canShareContext} onClose={() => setCollaborationSource('')}
         onSubmit={input => collaborationActionRef.current({ action: 'send', input: { ...input, sourceId: collaborationSource } })}
         onReference={target => {
@@ -3435,7 +3566,7 @@ function AnswerActions({ children }) {
   </details>;
 }
 
-export function MessageBubble({ message, dayMarker, conversationId, copied, onCopy, onFork, onReply, onRetry, onContinue, onApplyCode, onApproval, onAnswerQuestion, onOpenFile, onMessagePath, onBrowser, onServices, onVisualizationState, onVisualizationFollowUp, onEdit, onImplementPlan, canExecute = false, editRequest, onEditCancel, onEditSubmit, actionsDisabled, steeringEntry, onWithdrawSteering }) {
+export function MessageBubble({ message, dayMarker, conversationId, copied, onCopy, onFork, onReply, onRetry, onContinue, onApplyCode, onApproval, onAnswerQuestion, onOpenFile, onMessagePath, onBrowser, onServices, onVisualizationState, onVisualizationFollowUp, onEdit, onImplementPlan, canExecute = false, editRequest, onEditCancel, onEditSubmit, actionsDisabled, steeringEntry, onWithdrawSteering, onTaskChangesUndo }) {
   if (message.role === 'user') return <>
     {dayMarker && <div className="message-day-marker"><time dateTime={dayMarker.dateTime}>{dayMarker.label}</time></div>}
     <article data-message-id={message.id} className={'user-message' + (dayMarker ? ' user-message-day-start' : '') + (message.images?.length ? ' user-message-with-images' : '') + (editRequest ? ' user-message-editing' : '')}>
@@ -3463,7 +3594,7 @@ export function MessageBubble({ message, dayMarker, conversationId, copied, onCo
       renderResult={(operation) => ['visualize_render', 'takeover_visualize_render'].includes(operation.name) && operation.status === 'succeeded' && operation.visualization && <VisualizationFrame visualization={operation.visualization}
         onStateChange={(id, widgetState) => onVisualizationState?.(message.id, id, widgetState)}
         onFollowUp={(text) => onVisualizationFollowUp?.(text, conversationId)} />} />
-    {!message.pending && message.fileChanges && <TaskFileChanges record={message.fileChanges} conversationId={conversationId} disabled={actionsDisabled} />}
+    {!message.pending && message.fileChanges && <TaskFileChanges record={message.fileChanges} conversationId={conversationId} disabled={actionsDisabled} onUndo={onTaskChangesUndo} />}
     {message.error && !(message.contextAction && message.operations?.some(item => item.name === 'context_compaction' && item.status === 'failed'))
       && <div className="message-error"><CircleAlert size={16} /><span>{message.error}</span></div>}
     {message.cancelled && <div className="cancelled-label">已停止生成。{onContinue && ' 可以接续此任务。'}</div>}

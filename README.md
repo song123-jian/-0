@@ -4,11 +4,21 @@ A Windows desktop workbench built with Electron, React, and Vite. Start a conver
 
 ## Source and release status
 
-The `main` branch contains source version **1.3.170**. The Windows download and its acceptance details below are for **v1.3.66**.
+This checkout contains source version **1.3.178**. The Windows download below is for **v1.3.66**.
+
+Open **结果** (Results) at the top of a conversation to see files written by that task and review changes from each reply. Preview text and images beside the chat, open Office and spreadsheet files with the existing viewers, or select **全部文件** (All files) to browse the workspace. Select files in the list or add one from its preview with **加入当前对话** (Add to current conversation). Scodex prepares them in the current draft and submits them when you send the message.
+
+Version 1.3.174 displays a Windows ProcessContainer diagnostic in the command card when the host cannot start restricted commands. The diagnostic remains in the saved conversation.
+
+Version 1.3.173 bundles the Microsoft MXC 1.1.0 x64 command runner and its MIT license. Read-only and workspace-write commands use this runner and require Windows ProcessContainer (PSEC). Scodex refuses restricted commands if PSEC is unavailable.
+
+Version 1.3.172 searches tools and saved conversations from the command palette (`Ctrl+Shift+P`). Chat results show the project and archive status. Body matches in active conversations open the matching message.
+
+Version 1.3.171 highlights matches in Recent search. Opening an active conversation from a body match takes you to the matching message.
 
 Version 1.3.170 adds independent controls for output verbosity and model-provided reasoning summaries. Automatic routing uses the task type, available model slots, and benchmark results. You can switch models and execution routes during a task, with completed tool results retained. Settings and the chat permission menu share Read only, Request approval, and Full access presets. Remote model coverage uses a loopback test service. Response controls depend on provider support.
 
-This source sync excludes generated installers, local model weights, encoder-decoder model files, and local model/sandbox runtime payloads. Building a complete offline client requires those assets separately. The workspace-tools archives are included.
+This source sync excludes generated installers, local model weights, encoder-decoder model files, and the local model runtime. Building a complete offline client requires those assets separately. The workspace-tools archives are included. Windows x64 packaging restores and verifies the command sandbox resources.
 
 Automatic model handoff now saves an enable switch and capability levels for three modes. Two consecutive same-class tool failures or an explicit assistance request can select a configured stronger model, then return to mode one to verify, refine, and continue the same task. Manual selection takes priority and cancellation stops the relay. Settings default to off/unranked; model names are not used to guess capability.
 
@@ -35,12 +45,33 @@ During desktop automation, a non-activating status bar lets you stop the current
 - Windows 10 or later, x64
 - Node.js 24.x and npm for source development; the downloaded application includes its workspace runtimes
 
+### Windows command sandbox
+
+Read-only and workspace-write commands require Windows ProcessContainer (PSEC). For Windows 11 25H2 x64, the bundled MXC 1.1.0 runner requires OS build `26200.9278` or later. Use `winver` to check the build. On earlier builds, use Windows Update and complete any requested restart. [Microsoft MXC 1.1.0 Windows support table](https://github.com/microsoft/mxc/blob/v1.1.0/docs/backends/process-container/os-version-support.md)
+
+From the extracted folder containing `Scodex工作台.exe`, run the bundled probe in PowerShell.
+
+```powershell
+& '.\resources\windows-command-sandbox\wxc-exec.exe' --probe
+```
+
+Check the JSON for `probes.baseContainerApiPresent: true` and a healthy ProcessContainer status before testing restricted commands. The probe can exit with code `0` even when it reports `PSEC is not enabled`. In that state Scodex refuses restricted commands. [Native acceptance steps](docs/TEST_HANDOFF.md#原生沙箱复测)
+
 ## Development
 
 ```powershell
 npm ci
+npm run prepare:windows-sandbox
 npm run dev
 ```
+
+Windows x64 packaging checks the pinned MXC runner and MIT license in the source tree and in the packaged application. It downloads verified copies from the npm registry when files are missing. For an offline build, supply the pinned `@microsoft/mxc-sdk@1.1.0` npm archive locally.
+
+```powershell
+npm run prepare:windows-sandbox -- 'D:\packages\mxc-sdk-1.1.0.tgz'
+```
+
+If a local resource fails verification, move the reported file aside and rerun the command. Already verified files are reused. The generated resources go under `resources/windows-command-sandbox/`.
 
 Run the automated tests and build the renderer with:
 

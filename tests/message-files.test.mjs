@@ -37,6 +37,10 @@ test('message directory grants enforce scope, expiry, permissions and UTF-8 prev
   assert.equal((await service.preview(grant.id, file)).kind, 'markdown');
   assert.equal((await service.preview(grant.id, path.join(folder, 'binary.txt'))).kind, 'unsupported');
   const listing = await service.list(grant.id, folder); assert.equal(listing.items.some(item => item.name === 'link'), false);
+  const scoped = await service.locate(file, false, folder);
+  assert.equal(scoped.selectedPath, grant.selectedPath);
+  await assert.rejects(service.locate(outside, false, folder), /当前项目/);
+  await assert.rejects(service.locate(path.join(folder, 'link'), false, folder), /链接/);
   await assert.rejects(service.list(grant.id, outside), /本次点击/);
   await assert.rejects(service.list(grant.id, path.join(folder, 'link')), /链接/);
   denied = true; await assert.rejects(service.preview(grant.id, file), /denied/); denied = false;
@@ -111,6 +115,51 @@ test('source reference preview reads exact in-project lines without external ope
   await assert.rejects(service.reference({ path: file, line: 1 }, root), /denied/);
 });
 
+test('result attachment reads full bytes inside the project and checks limits and live scope', async t => {
+  const dir = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-result-attachment-')));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const root = path.join(dir, 'project');
+  await fs.mkdir(root);
+  const file = path.join(root, '本轮 结果.md');
+  const outside = path.join(dir, 'out.md');
+  const bytes = Buffer.from('本轮产物\n' + '行\n'.repeat(130_000));
+  await fs.writeFile(file, bytes);
+  await fs.writeFile(outside, 'outside');
+  await fs.symlink(dir, path.join(root, 'other'), 'junction');
+  let allowed = true;
+  let scopeCurrent = true;
+  let switchOnAuthorize = false;
+  const service = createMessageFiles({
+    authorize: async (operation, input) => {
+      assert.equal(operation, 'file-read');
+      assert.ok(input.path.startsWith(root + path.sep));
+      if (!allowed) throw Error('denied');
+      if (switchOnAuthorize) scopeCurrent = false;
+    },
+    openDirectory: assert.fail, revealFile: assert.fail, openFile: assert.fail,
+  });
+  const assertCurrent = () => { if (!scopeCurrent) throw Error('stale project'); };
+  const read = target => service.readAttachment(target, root, assertCurrent);
+  assert.deepEqual(await read(file), { path: file, content: bytes });
+  await assert.rejects(read(outside), /当前项目/);
+  await assert.rejects(read(path.join(root, 'other', 'out.md')), /链接/);
+  await assert.rejects(read(path.join(root, 'missing.md')), /不存在/);
+  const folder = path.join(root, 'subfolder');
+  await fs.mkdir(folder);
+  await assert.rejects(read(folder), /请选择文件/);
+  for (const [name, limit] of [['too-big.txt', 8], ['too-big.png', 24]]) {
+    const oversized = path.join(root, name);
+    await fs.writeFile(oversized, '');
+    await fs.truncate(oversized, limit * 1024 * 1024 + 1);
+    await assert.rejects(read(oversized), new RegExp(`${limit} MB`));
+  }
+  allowed = false;
+  await assert.rejects(read(file), /denied/);
+  allowed = true;
+  switchOnAuthorize = true;
+  await assert.rejects(read(file), /stale project/);
+});
+
 test('reference import only exposes compatible public settings, never credentials', async t => {
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-reference-unit-'));
   t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -126,4 +175,47 @@ test('reference import only exposes compatible public settings, never credential
   assert.ok(!JSON.stringify(result).includes('private-test-value'));
   await fs.writeFile(path.join(root, 'computer-use/config.json'), '{');
   await assert.rejects(readReferenceSettings(root), /有效 JSON/);
+});
+
+test('saving a result copy respects the project, grant, destination authorization and exclusive creation', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-result-copy-unit-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const root = await fs.realpath(directory);
+  const project = path.join(root, 'project'), other = path.join(root, 'other');
+  await Promise.all([fs.mkdir(project), fs.mkdir(other)]);
+  const source = path.join(project, '成果.png'), destination = path.join(other, '交付副本.png');
+  const bytes = Buffer.from([0, 12, 34, 255]);
+  await fs.writeFile(source, bytes);
+  let current = true, denyWrite = false;
+  const writes = [];
+  const service = createMessageFiles({ authorize: async (operation, input) => {
+    if (operation !== 'file-write') return;
+    writes.push(input.path);
+    if (denyWrite) throw Error('write denied');
+  } });
+  const grant = await service.locate(source, false, project);
+  const guard = () => { if (!current) throw Error('workspace changed'); };
+  const save = (chooser, workspace = project) => service.saveCopy(grant.id, source, workspace, guard, chooser);
+  const choose = async () => destination;
+  assert.equal(await save(async () => null), null);
+  assert.deepEqual(writes, []);
+  await assert.rejects(save(choose, other), /当前项目/);
+  await assert.rejects(save(async () => { current = false; return destination; }), /workspace changed/);
+  current = true;
+  denyWrite = true;
+  await assert.rejects(save(choose), /write denied/);
+  await assert.rejects(fs.access(destination), { code: 'ENOENT' });
+  denyWrite = false;
+  assert.deepEqual(await save(choose), { path: destination });
+  assert.deepEqual(await fs.readFile(destination), bytes);
+  assert.deepEqual(await fs.readFile(source), bytes);
+  await assert.rejects(save(choose), /目标文件已存在/);
+  assert.deepEqual(await fs.readFile(destination), bytes);
+  await assert.rejects(save(async () => {
+    await fs.writeFile(source, Buffer.from([43, 70]));
+    return path.join(other, 'changed.png');
+  }), /已变化/);
+  await assert.rejects(fs.access(path.join(other, 'changed.png')), { code: 'ENOENT' });
+  await assert.rejects(save(async () => { service.clear(); return path.join(other, 'expired.png'); }), /授权已过期/);
+  await assert.rejects(fs.access(path.join(other, 'expired.png')), { code: 'ENOENT' });
 });
