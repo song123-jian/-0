@@ -24,13 +24,14 @@ const pendingMcpImports = new Map();
 const { createPluginMarketplace } = require('./plugin-marketplace.cjs');
 const path = require('node:path');
 const { readLaunchOptions, quoteWindowsArgument, createInProcessBackground, createScheduledBackground } = require('./scheduled-background.cjs');
-const { prepareDeviceProfile, prepareProfileTemp, readLocalProfile } = require('./device-profile.cjs');
+const { prepareDeviceProfile, prepareProfileDirectory, prepareProfileTemp, readLocalProfile } = require('./device-profile.cjs');
 const launchOptions = readLaunchOptions(process.argv);
 const standaloneDistribution = require('../package.json').scodexOffline === true;
 // Keep the startup notification compatible with existing background launchers.
 const appServerEngine = true;
 let deviceProfile;
 let configuredProfile;
+let managedExports;
 try {
   const managedWindowsInstall = process.platform === 'win32' && app.isPackaged;
   configuredProfile = launchOptions.profile || (managedWindowsInstall ? readLocalProfile(app.getPath('exe')) : '');
@@ -39,6 +40,8 @@ try {
   if (process.platform === 'win32' && configuredProfile) {
     app.setPath('sessionData', profile.profile);
     const directory = prepareProfileTemp(profile.profile);
+    app.setPath('downloads', prepareProfileDirectory(profile.profile, 'downloads'));
+    managedExports = prepareProfileDirectory(profile.profile, 'exports');
     app.setPath('temp', directory);
     process.env.TEMP = directory;
     process.env.TMP = directory;
@@ -56,6 +59,8 @@ const { createWorkbenchHelp } = require('./workbench-help.cjs');
 const workbenchHelp = createWorkbenchHelp({ app, net, shell, contentTracing });
 const { normalizeLibrary } = require('./conversations.cjs');
 const { createCollaborationBridge, createCollaborationTools } = require('./task-collaboration.cjs');
+const { createDesktopTeam } = require('./team-desktop.cjs');
+let desktopTeam;
 const { createWorkspaceWindows } = require('./workspace-windows.cjs');
 const { createMiniShortcutRegistration } = require('./mini-shortcut.mjs');
 const { exportConversation } = require('./conversation-actions.cjs');
@@ -70,6 +75,8 @@ const { createNativeCheckpoint, createResponsesCheckpoint, restoreCheckpoint, hi
 const { readModelContext, resolveStandaloneModelContext } = require('./app-server-model-context.cjs');
 const { createAgentTools, sensitive: sensitiveTaskPath } = require('./agent-tools.cjs');
 const { createTaskFileChanges } = require('./task-file-changes.cjs');
+const { createMoveRecovery } = require('./project-file-moves.cjs');
+const { moveJournalEncryption } = require('./move-journal-encryption.cjs');
 const { createTaskContinuationStore, restoreContinuationMessages } = require('./task-continuation.cjs');
 const { normalizeContextCycle } = require('./context-cycle.cjs');
 const { messagePayloadTokens } = require('./context-compression.cjs');
@@ -221,12 +228,28 @@ let modelCapabilities;
 let supabaseSync;
 let learningMemory;
 let taskFileChanges;
+let moveRecovery;
+let startupMoveRecovery;
 const resumableReviews = new Map();
 const modelWorkPool = createModelWorkPool();
 const sessionStartHooks = new Map();
 // Preserve the source chosen by the first meaningful request, including read-only openings.
 const sessionStartSources = new Map();
 function taskChangeProtectedPaths() { return [app.getPath('userData'), ...(codexRoot ? ['config.toml','codex-settings.json','Dpapi.ps1','bin','secrets','runtime'].map(part => path.join(codexRoot, part)) : [])]; }
+function modelFileProtectedPaths() {
+  return [...taskChangeProtectedPaths(), ...(codexRoot ? [path.join(codexRoot, 'default.config.toml')] : [])];
+}
+async function resolveFileMoveRecoveryScope(projectId, expectedRoot) {
+  if (preferences.contextAccess === 'chat-only') throw Error('仅对话模式不访问本机文件。');
+  const root = await draftWorkspacePath(projectId);
+  if (projectPathKey(root) !== projectPathKey(expectedRoot)) throw Error('文件移动所属项目路径已变化。');
+  const settings = await createAgentSettingsStore(codexRoot).load(root);
+  if (settings.agentSettingsError) throw Error('无法核对此项目的权限配置。');
+  await checkPermission('file-write', { path: root }, { workspaceRoot: root,
+    permissionSettings: settings.agentSettings, interactive: false, source: '恢复中断的批量移动' });
+  const files = createAgentTools({ workspaceRoot: root, protectedPaths: modelFileProtectedPaths() });
+  return relative => files.projectFiles.resolveMovePath(relative, true);
+}
 function taskChanges() { return taskFileChanges ||= createTaskFileChanges(path.join(app.getPath('userData'), 'task-file-changes'), { encryption: safeStorage, sensitive: sensitiveTaskPath, protectedPaths: taskChangeProtectedPaths() }); }
 let taskContinuations;
 function continuationStore() { return taskContinuations ||= createTaskContinuationStore(path.join(app.getPath('userData'), 'task-continuations'), { encryption: safeStorage }); }
@@ -578,12 +601,25 @@ async function loadConversationLibrary() {
 
 function getConversationDirectory() { return preferences.conversationDirectory || app.getPath('userData'); }
 
-function saveConversationLibrary(library) {
+function saveConversationLibrary(library, teamDraftId) {
   if (!historyWritable) throw new Error('历史记录读取异常，已暂停自动保存以保护原文件。');
   if (library?.version !== 2 || !Array.isArray(library.conversations)) throw new Error('对话记录格式无效。');
   appServer.assertRetained(library);
   const safe = normalizeLibrary(library);
-  const operation = historyWriteQueue.then(() => writeConversationLibrary(getConversationDirectory(), safe, { compressed: preferences.compressHistory, removeAlternate: true }));
+  const operation = historyWriteQueue.then(async () => {
+    if (teamDraftId !== undefined) {
+      const draft = safe.conversations.find(chat => chat.id === teamDraftId);
+      if (!draft?.teamTask || !draft.projectId || draft.archivedAt) throw new Error('请为团队任务选择可用的本地项目。');
+      await draftWorkspacePath(draft.projectId);
+      const saved = await loadConversationLibrary();
+      const identity = JSON.stringify(draft.teamTask);
+      if (saved.conversations.some(chat => chat.id !== draft.id && JSON.stringify(chat.teamTask) === identity)) {
+        throw new Error('此任务已有团队聊天，请从任务详情打开。');
+      }
+      desktopTeam.bindExecution(draft.teamTask);
+    }
+    return writeConversationLibrary(getConversationDirectory(), safe, { compressed: preferences.compressHistory, removeAlternate: true });
+  });
   historyWriteQueue = operation.catch(() => {});
   return operation;
 }
@@ -601,10 +637,13 @@ async function resolveChatRequestScope(payload = {}, selectedProjectId = activeP
     conversation = library.conversations.find((item) => item.id === conversationId);
     if (conversation?.archivedAt) throw new Error('聊天已归档，请先恢复。');
   }
+  const teamTask = conversation?.teamTask;
+  if (payload.teamTaskChat === true && !teamTask) throw new Error('团队聊天关联尚未保存，请重新打开任务。');
   const project = resolveChatProject(projects, payload, conversation, selectedProjectId);
+  if (teamTask && !project) throw new Error('团队聊天需要一个可用的本地项目。');
   const root = project ? await fs.realpath(project.path) : await conversationWorkspace();
   if (!(await fs.stat(root)).isDirectory()) throw new Error('聊天所属项目文件夹不可用。');
-  return { projectId: project?.id || '', projectName: project?.name || '', workspaceRoot: root,
+  return { projectId: project?.id || '', projectName: project?.name || '', workspaceRoot: root, teamTask,
     hasPriorTurn: Boolean(conversation?.messages.some(message => message.role === 'assistant' && message.id !== payload.requestId && !message.pending && !message.contextAction)),
     storedChat: Boolean(conversation), usedMemoryTool: preferences.learnFromChats && conversation?.messages.some(message => message.operations?.some(operation => isMemoryTool(operation.name))) };
 }
@@ -745,6 +784,7 @@ async function executeChatTurn(turn, payload) {
   const switchedConnections = [];
   let ownershipRegistry, ownershipGate, takeoverRole = null;
   let runtimeCycle;
+  let teamAccessTimer, teamAccessError;
   let continuationBinding, restoredCheckpoint, architectureRoute, runtimeContext = [], partialText = '', currentRulesFingerprint = '', checkpointWarning = false;
   const saveContinuation = async () => {
     if (!continuationBinding || !currentRulesFingerprint || !runtimeContext.length && !stageProgress) return;
@@ -767,6 +807,24 @@ async function executeChatTurn(turn, payload) {
     usedMemoryTool = requestScope.usedMemoryTool === true;
     turn.scope = requestScope;
     requestWorkspace = requestScope.workspaceRoot;
+    if (requestScope.teamTask) {
+      const assertCurrent = desktopTeam.bindExecution(requestScope.teamTask);
+      turn.assertTeamAccess = () => {
+        controller.signal.throwIfAborted();
+        try { assertCurrent(); }
+        catch (error) {
+          teamAccessError = error;
+          controller.abort(error);
+          throw error;
+        }
+      };
+      // The CLI can update the same task while a model or approval is waiting.
+      teamAccessTimer = setInterval(() => {
+        if (controller.signal.aborted) return;
+        try { turn.assertTeamAccess(); } catch { clearInterval(teamAccessTimer); }
+      }, 500);
+      teamAccessTimer.unref();
+    }
     await agentSettingsWriteQueue;
     const projectSettings = await createAgentSettingsStore(codexRoot).load(requestWorkspace);
     if (projectSettings.agentSettingsError) throw new Error('无法核对此项目的权限配置，请在设置中修正后重试。');
@@ -936,9 +994,7 @@ async function executeChatTurn(turn, payload) {
       && !attachments.length && !images.length && !fileContext) promptForMemory = userPrompt;
     if (!prompt) throw new Error('请输入要处理的内容。');
     if (payload.requestKind === 'scheduled') assertContextAccess(preferences, { attachments, images });
-    const modelProtection = { managed: false, paths: [
-      ...taskChangeProtectedPaths(), ...(codexRoot ? [path.join(codexRoot, 'default.config.toml')] : []),
-    ] };
+    const modelProtection = { managed: false, paths: modelFileProtectedPaths() };
     const managedWorkspace = Boolean(modelProtection?.managed);
     const resumedOwnChanges = resuming && continuation.interrupted.fileChanges?.id === requestId;
     if (execution && !toolsReadOnly && workMode !== 'plan' && !['scheduled','subagent'].includes(payload.requestKind)) {
@@ -956,6 +1012,7 @@ async function executeChatTurn(turn, payload) {
     const assertRequestCurrent = async () => {
       if (managedWorkspace && !await worktreeService.isManagedWorkspace(requestWorkspace)) throw new Error('工作树路径或登记已变化，任务已停止。');
       if (controller.signal.aborted) throw new Error('任务已停止。');
+      turn.assertTeamAccess?.();
       const registered = projects.find((item) => item.id === requestScope.projectId);
       if (requestScope.projectId && (!registered || registered.archivedAt || projectPathKey(registered.path) !== projectPathKey(requestWorkspace))) throw new Error('任务所属项目已变化，操作已停止。');
       if (requestPreferences.contextAccess !== 'chat-only' && preferences.contextAccess === 'chat-only') throw new Error('已切换为仅对话，本机工具访问已停止。');
@@ -1297,6 +1354,7 @@ async function executeChatTurn(turn, payload) {
       referenceHome: codexRoot,
       instructionsPreloaded: instructionContext?.entries || [],
       commandCapture: (action, context) => captureAgentCommand(action, context),
+      beginMoveRecovery: moves => moveRecovery.begin(requestScope.projectId, moves),
       isDirty: (target) => editorDirtyPaths.has(path.resolve(target).toLowerCase()),
       protectedPaths: modelProtection.paths,
       environment: () => requestAgentSettings.workspaceDependencies && workspaceTools ? workspaceTools.environment() : Promise.resolve(process.env),
@@ -2054,12 +2112,14 @@ async function executeChatTurn(turn, payload) {
          },
       });
     controller.signal.throwIfAborted();
+    turn.assertTeamAccess?.();
     terminalEvent = { type: 'complete', text: result.text, finalContentOffset: result.finalContentOffset, omittedContentRanges: result.omittedContentRanges, operations: result.operations, rounds: result.rounds, usage: result.usage, goalStatus: result.goalStatus, goalSummary: result.goalSummary };
   } catch (error) {
-    const message = controller.signal.aborted ? '任务已停止；已完成的文件修改仍然保留，请查看操作记录。' : String(error?.message || '请求失败。').slice(0, 1000);
+    const message = teamAccessError?.message || (controller.signal.aborted ? '任务已停止；已完成的文件修改仍然保留，请查看操作记录。' : String(error?.message || '请求失败。').slice(0, 1000));
     terminalEvent = { type: controller.signal.aborted ? 'cancelled' : 'error', message,
       ...(!controller.signal.aborted && continuationBinding && error?.resumable === true && { resumable: true }) };
   } finally {
+    clearInterval(teamAccessTimer);
     turn.finishing = true;
     autoHandoff?.close(terminalEvent?.type);
     const executorControl = turn.executor;
@@ -2367,6 +2427,30 @@ function installHandlers() {
   localHandle('visualization:release', (url) => visualizationDocuments.release(url));
   localHandle('collaboration:claim', (id) => collaborationBridge.claim(id));
   localHandle('collaboration:complete', (value) => collaborationBridge.complete(value));
+  desktopTeam = createDesktopTeam({
+    rootDirectory: () => {
+      if (launchOptions.profile) return app.getPath('userData');
+      if (!app.isPackaged) return path.resolve(__dirname, '..', '..');
+      const installation = path.dirname(app.getPath('exe'));
+      return path.basename(installation).toLowerCase() === 'app-offline' ? path.dirname(installation) : app.getPath('userData');
+    },
+    chooseUpload: async () => {
+      const result = await dialog.showOpenDialog(mainWindow, { title: '选择成果文件', defaultPath: workspaceRoot, properties: ['openFile', 'dontAddToRecent'] });
+      return result.canceled ? null : result.filePaths[0];
+    },
+    chooseDownload: async name => {
+      const directory = managedExports || prepareProfileDirectory(app.getPath('userData'), 'exports');
+      const result = await dialog.showSaveDialog(mainWindow, { title: '另存产物副本', defaultPath: path.join(directory, name), properties: ['dontAddToRecent'] });
+      return result.canceled ? null : result.filePath;
+    },
+    authorizeFile: async (operation, target) => {
+      if (sensitiveTaskPath(target)) throw new Error('团队成果操作无法访问凭据或受保护文件。');
+      const exporting = operation === 'file-write';
+      const root = exporting && managedExports && path.dirname(target) === managedExports ? managedExports : workspaceRoot;
+      await checkPermission(operation, { path: target }, { source: exporting ? '团队成果下载' : '团队成果提交', workspaceRoot: root });
+    },
+  });
+  localHandle('team:request', (action, input) => desktopTeam.request(action, input));
   localHandle('collaboration:settings', async (id) => {
     await historyWriteQueue;
     const chat = (await loadConversationLibrary()).conversations.find(c => c.id === id);
@@ -2911,7 +2995,7 @@ function installHandlers() {
       connection, cloudConnection: cloud, localModelActive: local, localModelAvailable,
       supabaseSync: sync,
       learningMemory: memory,
-      library, historyError, preferences, windowBackdropSupported: WINDOW_BACKDROP_SUPPORTED, integrationConfig, desktopApps: await detectDesktopApps(),
+      library, historyError, startupMoveRecovery, preferences, windowBackdropSupported: WINDOW_BACKDROP_SUPPORTED, integrationConfig, desktopApps: await detectDesktopApps(),
       agentSettings,
       agentSettingsError,
       agentSettingsScopes: agentSettingsStore.snapshot().agentSettingsScopes,
@@ -3400,7 +3484,7 @@ function installHandlers() {
     return { ...result, openRequested: input.openAfter === true };
   });
   localHandle('chat:choose-export-directory', async () => {
-    const result = await dialog.showOpenDialog(mainWindow, { title: '选择导出文件夹', defaultPath: app.getPath('documents'), properties: ['openDirectory','createDirectory'] });
+    const result = await dialog.showOpenDialog(mainWindow, { title: '选择导出文件夹', defaultPath: managedExports || app.getPath('documents'), properties: ['openDirectory','createDirectory'] });
     return result.canceled ? null : result.filePaths[0] || null;
   });
 
@@ -3685,10 +3769,10 @@ function installHandlers() {
     return Array.isArray(id) ? taskChanges().undoMany(id, options) : taskChanges().undo(id, options);
   });
 
-  localHandle('chat:save-history', async (library) => {
+  localHandle('chat:save-history', async (library, teamDraftId) => {
     if (projectChanging) throw new Error('项目正在更新，请稍候保存聊天。');
     if (storageUpdatePending) throw new Error('聊天存储正在更新，请稍候。');
-    await saveConversationLibrary(library);
+    await saveConversationLibrary(library, teamDraftId);
     return true;
   });
 
@@ -3747,6 +3831,7 @@ function installHandlers() {
     const pending = inputQuestions.get(input?.questionId);
     if (!pending || pending.webContents !== event.sender || pending.requestId !== input.requestId
       || pending.conversationId !== input.conversationId || pending.controller.signal.aborted) throw Error('此提问已结束或不属于当前聊天。');
+    appServer.ownedTurn(event.sender, input.requestId)?.assertTeamAccess?.();
     pending.finish(normalizeQuestionAnswers(pending.questions, input.answers));
     return true;
   });
@@ -3764,6 +3849,7 @@ function installHandlers() {
     const turn = requestId ? appServer.ownedTurn(event.sender, requestId) : null;
     if (!turn) return { requestId, queued: false };
     if (!payload.conversationId || payload.conversationId !== turn.conversationId) throw Error('补充需求的目标聊天不匹配。');
+    turn.assertTeamAccess?.();
     assertContextAccess(preferences, payload);
     const steeringId = typeof payload.steeringId === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(payload.steeringId) ? payload.steeringId : crypto.randomUUID();
     turn.steering.enqueue({ id: steeringId, text: payload.text, images: payload.images, attachments: payload.attachments, fileContext: payload.fileContext });
@@ -3788,6 +3874,7 @@ function installHandlers() {
     if (payload.conversationId !== turn.conversationId) throw Error('执行模型切换的目标聊天不匹配。');
     if (!MODEL_MODES.some(mode => mode.id === payload.modelMode)) throw Error('执行模型无效。');
     if (payload.modelArchitecture && !isArchitectureRoute(payload.modelArchitecture)) throw Error('任务执行路线无效。');
+    turn.assertTeamAccess?.();
     const attempt = ++entry.attempt;
     const selected = await entry.prepare(payload);
     if (entry.closed || attempt !== entry.attempt || turn.controller.signal.aborted) {
@@ -3897,7 +3984,7 @@ function createWindow() {
     if (!visualizationDocuments.allowsNavigation({ url: event.url, isMainFrame: event.isMainFrame,
       fromMainFrame: event.initiator === mainWindow.webContents.mainFrame })) event.preventDefault();
   });
-  mainWindow.webContents.on('did-navigate', () => visualizationDocuments.clear());
+  mainWindow.webContents.on('did-navigate', () => { visualizationDocuments.clear(); desktopTeam?.forget(); });
   panelBrowser = installPanelBrowser({ window: mainWindow, ipcMain, getPreferences: () => preferences, shell, dialog, app, agentUrlAllowed: browserUrlAllowed });
   panelBrowser.setWorkspaceRoot(workspaceRoot);
   mainWindow.on('close', (event) => {
@@ -3906,9 +3993,9 @@ function createWindow() {
     requestWindowClose();
   });
   const ownerContents = mainWindow.webContents;
-  ownerContents.on('render-process-gone', () => { appServer.interruptWindow(ownerContents); visualizationDocuments.clear(); collaborationBridge.close(); });
+  ownerContents.on('render-process-gone', () => { appServer.interruptWindow(ownerContents); visualizationDocuments.clear(); collaborationBridge.close(); desktopTeam?.close(); });
   ownerContents.once('destroyed', () => appServer.interruptWindow(ownerContents));
-  mainWindow.on('closed', () => { visualizationDocuments.clear(); collaborationBridge.close(); workspaceWindows?.closeAll(); terminalSessions.closeAll(); mainWindow = null; });
+  mainWindow.on('closed', () => { visualizationDocuments.clear(); collaborationBridge.close(); desktopTeam?.close(); workspaceWindows?.closeAll(); terminalSessions.closeAll(); mainWindow = null; });
   mainWindow.on('minimize', () => { if (preferences.minimizeToTray && desktopTray?.status().available) requestClose('hide'); });
   mainWindow.webContents.on('did-finish-load', () => { if (pendingAppCommand) { const action = pendingAppCommand; pendingAppCommand = null; dispatchAppCommand(action); } });
   if (!app.isPackaged) mainWindow.loadURL('http://127.0.0.1:4178');
@@ -3989,6 +4076,8 @@ app.whenReady().then(async () => {
   }
   await loadAgentSettings();
   permissionAudit = createPermissionAudit(path.join(app.getPath('userData'), 'permission-audit.jsonl'));
+  moveRecovery = createMoveRecovery(path.join(app.getPath('userData'), 'task-file-changes', 'pending-moves'), moveJournalEncryption(safeStorage));
+  startupMoveRecovery = await moveRecovery.recover(resolveFileMoveRecoveryScope);
   securityContext = await readWindowsSecurityContext();
   workspaceTools = createWorkspaceTools(codexRoot, (progress) => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('codex:tools-progress', progress);

@@ -155,6 +155,94 @@ test('user changes occurring during permission approval remain intact', async (t
   assert.equal(await fs.readFile(path.join(root, 'a.txt'), 'utf8'), 'concurrent');
 });
 
+test('move previews preserve the original state and execute in a later toolbox', async t => {
+  const { root, tools } = await fixture(t, { readOnly: true, fullAccess: true });
+  await fs.mkdir(path.join(root, '归档'));
+  const content = Buffer.from([0x00, 0xff, 0x20]);
+  await fs.writeFile(path.join(root, '材料.bin'), content);
+  const paths = [{ from: '材料.bin', to: '归档/已归档.bin' }];
+  const preview = await tools.execute('preview_file_moves', { moves: paths });
+  assert.equal(preview.total_bytes, content.length);
+  assert.deepEqual(await fs.readFile(path.join(root, '材料.bin')), content);
+  await assert.rejects(fs.lstat(path.join(root, paths[0].to)), { code: 'ENOENT' });
+  assert.ok(!tools.definitions.some(item => item.function.name === 'move_files'));
+  await assert.rejects(tools.execute('move_files', { moves: preview.moves }), /只读/);
+  const writer = createAgentTools({ workspaceRoot: root });
+  assert.equal((await writer.execute('move_files', { moves: preview.moves })).ok, true);
+  await assert.rejects(fs.lstat(path.join(root, '材料.bin')), { code: 'ENOENT' });
+  assert.deepEqual(await fs.readFile(path.join(root, paths[0].to)), content);
+});
+
+test('file move validation and authorization finish before any path changes', async t => {
+  let denied = false, dirty = false;
+  const { root, tools } = await fixture(t, {
+    isDirty: target => dirty && path.basename(target) === 'second.txt',
+    authorize(operation, input) {
+      if (denied && operation === 'file-write' && path.basename(input.path) === 'second.txt') throw Error('操作被拒绝');
+    },
+    fullAccess: true,
+  });
+  const move = (from, to) => ({ from, to });
+  const moves = [move('first.txt', 'one.txt'), move('second.txt', 'two.txt')];
+  const first = path.join(root, 'first.txt'), second = path.join(root, 'second.txt'), destination = path.join(root, 'two.txt');
+  await fs.writeFile(first, 'one');
+  await fs.writeFile(second, 'two');
+  await assert.rejects(tools.execute('preview_file_moves', { moves: [moves[0], move('second.txt', 'one.txt')] }), /重复/);
+  await assert.rejects(tools.execute('preview_file_moves', { moves: [move('first.txt', '../outside.txt')] }), /相对文件路径/);
+  await fs.mkdir(path.join(root, 'real'));
+  await fs.symlink(path.join(root, 'real'), path.join(root, 'linked'), process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(tools.execute('preview_file_moves', { moves: [move('first.txt', 'linked/one.txt')] }), /目录联接/);
+  const preview = await tools.execute('preview_file_moves', { moves });
+  denied = true;
+  await assert.rejects(tools.execute('move_files', { moves: preview.moves }), /被拒绝/);
+  denied = false;
+  dirty = true;
+  await assert.rejects(tools.execute('move_files', { moves: preview.moves }), /未保存编辑/);
+  dirty = false;
+  await fs.writeFile(destination, 'later user content');
+  await assert.rejects(tools.execute('move_files', { moves: preview.moves }), /名称已占用/);
+  assert.equal(await fs.readFile(destination, 'utf8'), 'later user content');
+  await fs.unlink(destination);
+  await fs.writeFile(second, 'updated after preview');
+  await assert.rejects(tools.execute('move_files', { moves: preview.moves }), /源文件已变化/);
+  assert.equal(await fs.readFile(first, 'utf8'), 'one');
+  assert.equal(await fs.readFile(second, 'utf8'), 'updated after preview');
+  await assert.rejects(fs.lstat(path.join(root, 'one.txt')), { code: 'ENOENT' });
+});
+
+test('cancellation after the first source is removed restores both files and allows a retry', async t => {
+  let first, stopDuringMove = false;
+  const controller = new AbortController();
+  const { root, tools } = await fixture(t, {
+    async guard() {
+      if (!stopDuringMove) return;
+      try { await fs.lstat(first); }
+      catch (error) {
+        if (error.code !== 'ENOENT') throw error;
+        controller.abort();
+      }
+    },
+  });
+  first = path.join(root, 'a.txt');
+  await fs.writeFile(first, 'first');
+  await fs.writeFile(path.join(root, 'b.txt'), 'second');
+  const preview = await tools.execute('preview_file_moves', { moves: [
+    { from: 'a.txt', to: 'one.txt' }, { from: 'b.txt', to: 'two.txt' },
+  ] });
+  stopDuringMove = true;
+  const stopped = await tools.execute('move_files', { moves: preview.moves }, { signal: controller.signal });
+  assert.equal(stopped.ok, false);
+  assert.match(stopped.error, /已停止/);
+  assert.deepEqual(stopped.rollback, { complete: true, staged: 2, removed: 1, unresolved: [] });
+  assert.equal(await fs.readFile(first, 'utf8'), 'first');
+  assert.equal(await fs.readFile(path.join(root, 'b.txt'), 'utf8'), 'second');
+  for (const name of ['one.txt', 'two.txt']) await assert.rejects(fs.lstat(path.join(root, name)), { code: 'ENOENT' });
+  stopDuringMove = false;
+  assert.equal((await tools.execute('move_files', { moves: preview.moves })).count, 2);
+  assert.equal(await fs.readFile(path.join(root, 'one.txt'), 'utf8'), 'first');
+  assert.equal(await fs.readFile(path.join(root, 'two.txt'), 'utf8'), 'second');
+});
+
 test('full access includes ancestor instructions for an outside target', async t => {
   const { tools } = await fixture(t, { fullAccess: true });
   const outside = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-outside-rules-'));

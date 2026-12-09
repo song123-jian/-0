@@ -239,6 +239,77 @@ test('preflight rejects later changes before restoring any files', async t => {
   await tracker.run(async () => { await withFileCommit(a, () => fs.writeFile(a, 'task a')); await withFileCommit(b, () => fs.writeFile(b, 'task b')); }); const summary = await tracker.finish(); await fs.writeFile(b, 'later user edit');
   await assert.rejects(() => service.undo(summary.id, { conversationId: 'chat', validate: async () => {}, withCommit: withFileCommit }), /后续修改/); assert.equal(await fs.readFile(a, 'utf8'), 'task a'); assert.equal(await fs.readFile(b, 'utf8'), 'later user edit');
 });
+test('interrupted undo retries a saved replacement and deletion across a reverse chain', async t => {
+  const { workspace, directory, service } = await fixture(t);
+  const updated = path.join(workspace, 'existing.txt');
+  const added = path.join(workspace, 'new.txt');
+  const options = { conversationId: 'chat', validate: async () => {}, withCommit: withFileCommit };
+  await fs.writeFile(updated, 'original');
+  const original = service.begin(crypto.randomUUID(), workspace, 'chat');
+  await original.run(() => withFileCommit(updated, () => fs.writeFile(updated, 'first task')));
+  const first = await original.finish();
+  const followup = service.begin(crypto.randomUUID(), workspace, 'chat');
+  await followup.run(async () => {
+    await withFileCommit(updated, () => fs.writeFile(updated, 'second task'));
+    await withFileCommit(added, () => fs.writeFile(added, 'addition'));
+  });
+  const second = await followup.finish();
+  const ids = [second.id, first.id];
+  const interruptAfterSavingIntent = path => createTaskFileChanges(directory, { encryption: {
+    ...encryption,
+    encryptString(text) {
+      const value = JSON.parse(text);
+      if (value.id === second.id && value.files.some(item => item.target === path && item.restored)) {
+        throw Error('interrupted before undo progress save');
+      }
+      return encryption.encryptString(text);
+    },
+  } });
+  await assert.rejects(interruptAfterSavingIntent(updated).undoMany(ids, options), /interrupted/);
+  assert.equal(await fs.readFile(updated, 'utf8'), 'first task');
+  assert.equal(await fs.readFile(added, 'utf8'), 'addition');
+  assert.equal((await service.details(second.id, 'chat')).undoPending, true);
+  await assert.rejects(service.resumeReview(second.id, 'chat', workspace), /已执行撤销/);
+
+  await assert.rejects(interruptAfterSavingIntent(added).undoMany(ids, options), /interrupted/);
+  await assert.rejects(fs.lstat(added), { code: 'ENOENT' });
+  await fs.writeFile(added, 'user created a new file');
+  await assert.rejects(service.undoMany(ids, options), /后续修改/);
+  assert.equal(await fs.readFile(updated, 'utf8'), 'first task');
+  assert.equal(await fs.readFile(added, 'utf8'), 'user created a new file');
+  await fs.unlink(added);
+  const results = await service.undoMany(ids, options);
+  assert(results.every(record => record.undone && !record.undoPending));
+  assert.equal(await fs.readFile(updated, 'utf8'), 'original');
+  assert.deepEqual(await fs.readdir(workspace), ['existing.txt']);
+  assert((await service.undoMany(ids, options)).every(record => record.undone));
+});
+
+test('retry detects a different replacement file even when its bytes equal the undo baseline', async t => {
+  const { workspace, directory, service } = await fixture(t);
+  const file = path.join(workspace, 'existing.txt');
+  const shadow = path.join(workspace, 'keep-restored.txt');
+  await fs.writeFile(file, 'original');
+  const tracker = service.begin(crypto.randomUUID(), workspace, 'chat');
+  await tracker.run(() => withFileCommit(file, () => fs.writeFile(file, 'changed')));
+  const record = await tracker.finish();
+  const interrupted = createTaskFileChanges(directory, { encryption: {
+    ...encryption,
+    encryptString(text) {
+      if (JSON.parse(text).files[0].restored) throw Error('interrupted');
+      return encryption.encryptString(text);
+    },
+  } });
+  const options = { conversationId: 'chat', validate: async () => {}, withCommit: withFileCommit };
+  await assert.rejects(interrupted.undo(record.id, options), /interrupted/);
+  await fs.rename(file, shadow);
+  await fs.writeFile(file, 'original');
+  await assert.rejects(service.undo(record.id, options), /后续修改/);
+  assert.equal(await fs.readFile(file, 'utf8'), 'original');
+  assert.equal(await fs.readFile(shadow, 'utf8'), 'original');
+  assert.equal((await service.details(record.id, 'chat')).undoPending, true);
+});
+
 test('real command disk snapshots capture additions and deletions, exclude dependencies', async t => {
   const { workspace, service } = await fixture(t), old = path.join(workspace, 'old.txt'); await fs.writeFile(old, 'old\n'); await fs.mkdir(path.join(workspace, 'node_modules')); const tracker = service.begin(crypto.randomUUID(), workspace, 'chat');
   await tracker.run(() => tracker.command(async () => { await fs.unlink(old); await fs.writeFile(path.join(workspace, 'new.txt'), 'new\n'); await fs.writeFile(path.join(workspace, 'node_modules', 'ignored'), 'dependency'); })); const summary = await tracker.finish(); assert.equal(summary.files.length, 2); assert.deepEqual(summary.files.map(f => f.kind).sort(), ['added', 'deleted']);

@@ -6,8 +6,8 @@ const MIN_REPEAT = 6;
 const MAX_PERIOD = 4;
 const HISTORY_LIMIT = MIN_REPEAT * MAX_PERIOD;
 const CACHE_LIMIT = 128;
-const FILE_CHANGES = new Set(['write_file', 'edit_file', 'spreadsheet_edit', 'image_edit', 'artifact_write', 'artifact_image']);
-const READ_ONLY = new Set(['read_file', 'list_directory', 'search_text', 'subagent_list', 'subagent_read', 'subagent_wait', 'skill_search', 'skill_open', 'skill_list', 'skill_read',
+const FILE_CHANGES = new Set(['write_file', 'edit_file', 'move_files', 'spreadsheet_edit', 'image_edit', 'artifact_write', 'artifact_image']);
+const READ_ONLY = new Set(['read_file', 'list_directory', 'preview_file_moves', 'search_text', 'subagent_list', 'subagent_read', 'subagent_wait', 'skill_search', 'skill_open', 'skill_list', 'skill_read',
   'image_read', 'spreadsheet_read', 'artifact_read', 'browser_snapshot', 'browser_screenshot', 'external_browser_screenshot',
   'desktop_list_windows', 'desktop_inspect', 'desktop_screenshot', 'update_plan', 'goal_finish', 'request_model_assistance', 'request_user_input']);
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
@@ -35,6 +35,11 @@ function completedEffectKey(name, args, workspaceRoot) {
   if (name === 'image_edit' && typeof args.path === 'string' && typeof args.output_path === 'string' && Array.isArray(args.operations)) {
     return digest({ name, path: resolve(args.path), target: resolve(args.output_path), expectedHash: args.expected_hash,
       targetHash: args.output_expected_hash, operations: args.operations });
+  }
+  if (name === 'move_files' && Array.isArray(args.moves)
+    && args.moves.every(move => typeof move?.from === 'string' && typeof move?.to === 'string')) {
+    const moves = args.moves.map(({ from, to, expected_hash }) => [resolve(from), resolve(to), expected_hash]);
+    return digest({ name, moves });
   }
   if (!['write_file', 'edit_file'].includes(name) || typeof args.path !== 'string') return null;
   const changes = name === 'write_file' ? { content: args.content } : { old: args.old_text, new: args.new_text };

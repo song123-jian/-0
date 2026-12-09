@@ -1,14 +1,15 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { Check, CircleX, FolderClosed, Laptop, Plus, Search, X } from 'lucide-react';
 
-export function ChatDraftScope({ projects, projectId, disabled, onProject, onCreate }) {
+export function ChatDraftScope({ projects, projectId, requireProject, disabled, onProject, onCreate }) {
   const [menu, setMenu] = useState('');
   const [query, setQuery] = useState('');
   const root = useRef(null), popup = useRef(null), search = useRef(null);
   const projectButton = useRef(null), locationButton = useRef(null);
   const available = projects.filter(project => !project.archivedAt);
   const project = available.find(item => item.id === projectId);
-  const projectLabel = project ? '更改此聊天的项目' : '选择项目';
+  const chooseLabel = requireProject ? '选择本地项目' : '选择项目';
+  const projectLabel = project ? '更改此聊天的项目' : chooseLabel;
   const needle = query.trim().toLocaleLowerCase();
   const matches = available.filter(item => item.name.toLocaleLowerCase().includes(needle));
   const items = () => [...(popup.current?.querySelectorAll('button:not(:disabled)') || [])];
@@ -75,14 +76,14 @@ export function ChatDraftScope({ projects, projectId, disabled, onProject, onCre
     <div className="draft-scope-anchor draft-project-anchor" data-assigned={Boolean(project)}>
       <button ref={projectButton} type="button" className="draft-scope-chip draft-project-trigger" disabled={disabled} aria-label={projectLabel}
         aria-haspopup="dialog" aria-expanded={menu === 'project'} aria-controls={menu === 'project' ? 'draft-project-picker' : undefined}
-        onClick={() => toggle('project')}><FolderClosed size={15} aria-hidden="true" /><span>{project?.name || '选择项目'}</span></button>
+        onClick={() => toggle('project')}><FolderClosed size={15} aria-hidden="true" /><span>{project?.name || chooseLabel}</span></button>
       {project && <button type="button" className="draft-clear-project" aria-label="不在项目中工作" disabled={disabled} onClick={clear}>
         <CircleX size={14} aria-hidden="true" />
       </button>}
       {project && !menu && <><span className="draft-scope-tooltip draft-project-tooltip" aria-hidden="true">更改此聊天的项目</span>
         <span className="draft-scope-tooltip draft-clear-tooltip" aria-hidden="true">不在项目中工作</span></>}
     </div>
-    {menu === 'project' && <div ref={popup} className="draft-scope-popup draft-project-popup" id="draft-project-picker" role="dialog" aria-label="选择项目">
+    {menu === 'project' && <div ref={popup} className="draft-scope-popup draft-project-popup" id="draft-project-picker" role="dialog" aria-label={chooseLabel}>
         {searchField('搜索项目')}
         <div className="draft-project-results" role="group" aria-label="项目">
           {matches.map(item => <button type="button" key={item.id} aria-current={item.id === projectId || undefined} title={item.name} disabled={disabled}

@@ -56,9 +56,16 @@ function prepareDeviceProfile(directory, { machineId = readDeviceId() } = {}) {
 }
 
 function readLocalProfile(executable) {
-  const file = path.join(path.dirname(executable), 'scodex-local-profile.json');
+  const installation = path.dirname(executable);
+  const filename = 'scodex-local-profile.json';
+  const localFile = path.join(installation, filename);
+  const defaultFile = path.basename(installation).toLowerCase() === 'app-offline'
+    ? path.join(path.dirname(installation), 'data', filename)
+    : localFile;
   try {
-    const info = fs.lstatSync(file, { throwIfNoEntry: false });
+    const localInfo = fs.lstatSync(localFile, { throwIfNoEntry: false });
+    const file = localInfo ? localFile : defaultFile;
+    const info = localInfo || fs.lstatSync(file, { throwIfNoEntry: false });
     if (!info) return '';
     if (!info.isFile() || info.size > 4096) throw new Error('Invalid profile file');
     const { schema, userDataDir } = JSON.parse(fs.readFileSync(file, 'utf8'));
@@ -67,17 +74,22 @@ function readLocalProfile(executable) {
     }
     return path.win32.normalize(userDataDir);
   } catch (error) {
-    throw new Error('无法读取本机资料配置，请检查程序旁的 scodex-local-profile.json。', { cause: error });
+    throw new Error('无法读取本机资料配置，请检查 scodex-local-profile.json。', { cause: error });
   }
 }
 
-function prepareProfileTemp(profile) {
-  const directory = path.join(fs.realpathSync(profile), 'runtime-temp');
+function prepareProfileDirectory(profile, name) {
+  if (!['runtime-temp', 'downloads', 'exports'].includes(name)) throw Error('无效的应用资料目录。');
+  const directory = path.join(fs.realpathSync(profile), name);
   try { fs.mkdirSync(directory, { mode: 0o700 }); }
   catch (error) { if (error.code !== 'EEXIST') throw error; }
   const info = fs.lstatSync(directory);
-  if (!info.isDirectory() || info.isSymbolicLink()) throw Error('应用临时目录必须是资料目录下的普通文件夹。');
+  if (!info.isDirectory() || info.isSymbolicLink()) throw Error('应用目录必须是资料目录下的普通文件夹。');
   return directory;
 }
 
-module.exports = { prepareDeviceProfile, prepareProfileTemp, readDeviceId, readLocalProfile };
+function prepareProfileTemp(profile) {
+  return prepareProfileDirectory(profile, 'runtime-temp');
+}
+
+module.exports = { prepareDeviceProfile, prepareProfileDirectory, prepareProfileTemp, readDeviceId, readLocalProfile };

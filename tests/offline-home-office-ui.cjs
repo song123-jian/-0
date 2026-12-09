@@ -140,9 +140,15 @@ async function run() {
     const parsed = await readOffice(bytes, document);
     assert.equal(parsed.editable, true);
     for (const value of [/QX-2719/u, /37/u, /待复核/u]) assert.match(parsed.text, value);
-    for (const citation of [/notes\.md.*?第\s*2\s*行/u, /stock\.csv.*?第\s*2\s*(?:至|[-–到])\s*3\s*行/u]) {
-      if (withCitations) assert.match(parsed.text, citation);
-      else assert.doesNotMatch(parsed.text, citation);
+    const notesCitation = /notes\.md.*?第[ \t]*2[ \t]*行/u.test(parsed.text);
+    const stockRange = /stock\.csv.*?第[ \t]*2[ \t]*(?:至|[-–到])[ \t]*3[ \t]*行/u.test(parsed.text);
+    const stockLine2 = /stock\.csv.*?第[ \t]*2[ \t]*行/u.test(parsed.text);
+    const stockLine3 = /stock\.csv.*?第[ \t]*3[ \t]*行/u.test(parsed.text);
+    assert.equal(notesCitation, withCitations, 'The document citation refers to notes.md line 2');
+    if (withCitations) {
+      assert.ok(stockRange || (stockLine2 && stockLine3), 'The document cites both data rows in stock.csv');
+    } else {
+      assert.equal(stockRange || stockLine2 || stockLine3, false, 'The first draft has no stock.csv citations');
     }
     for (const [name, text] of fixtures) assert.equal(await fs.readFile(path.join(project, name), 'utf8'), text);
     return { text: parsed.text, output: { path: document, sha256: digest(bytes), bytes: bytes.length, editable: true } };

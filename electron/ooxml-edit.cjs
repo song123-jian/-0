@@ -2,6 +2,7 @@ const JSZip = require('jszip');
 const path = require('node:path');
 const { SaxesParser } = require('saxes');
 const { archive } = require('./document-text.cjs');
+const textSegments = new Intl.Segmenter(undefined, { granularity: 'grapheme' });
 const escapeXml = text => String(text).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&apos;' })[c]);
 function validateXml(xml) { if (/<!DOCTYPE|<!ENTITY/i.test(xml)) throw Error('不支持含DTD的办公XML。'); const parser = new SaxesParser(); parser.on('error', error => { throw error; }); parser.write(xml).close(); }
 function textXml(xml) { let result = ''; const parser = new SaxesParser(); parser.on('text', text => { result += text; }); parser.write('<root>' + xml + '</root>').close(); return result; }
@@ -36,7 +37,22 @@ async function patchOffice(bytes, type, replacements) {
           let last = first; while (last + 1 < values.length && offsets[last + 1] < end) last++;
           if (first < 0) throw Error('模板文字定位不完整。');
           if (first === last) values[first] = values[first].slice(0, start - offsets[first]) + item.new_text + values[first].slice(end - offsets[first]);
-          else { const suffix = values[last].slice(end - offsets[last]); values[first] = values[first].slice(0, start - offsets[first]) + item.new_text; for (let i = first + 1; i < last; i++) values[i] = ''; values[last] = suffix; }
+          else {
+            const replacement = Array.from(textSegments.segment(item.new_text), part => part.segment);
+            let consumed = 0;
+            for (let i = first; i <= last; i++) {
+              const value = values[i];
+              const left = i === first ? start - offsets[i] : 0;
+              const right = i === last ? end - offsets[i] : value.length;
+              // Keep each run's formatting. Any extra replacement text belongs to the last run.
+              const capacity = i === last
+                ? replacement.length - consumed
+                : Array.from(textSegments.segment(value.slice(left, right))).length;
+              const written = replacement.slice(consumed, consumed + capacity);
+              values[i] = value.slice(0, left) + written.join('') + value.slice(right);
+              consumed += written.length;
+            }
+          }
         }
       }
       let result = paragraph;

@@ -239,6 +239,31 @@ async function main() {
     await wait(() => visible(homeInput), 'Alt+1 returns to the selected chat');
     await expectChat(first);
   });
+  await check('帮助菜单的四段工作指南可在窄视口用键盘展开', async () => {
+    await viewport(1080, 720);
+    await click('.app-menu-bar button[data-app-menu-id="help"]');
+    await click('.app-menu-popover button[role="menuitem"]:first-child');
+    await wait(() => visible('dialog.workbench-help-dialog[open]'), 'Help guide opened');
+    const guide = 'dialog.workbench-help-dialog .workbench-help-guide';
+    const headings = await evaluate(`[...document.querySelectorAll(${json(guide + ' summary')})].map(item => item.textContent)`);
+    assert.deepEqual(headings.slice(0, 4), ['创建任务', '管理任务', '推进对话', '检查和交付结果']);
+    const phrases = ['添加文件', '任务状态', '聊天摘要', '全部文件'];
+    for (let index = 0; index < phrases.length; index++) {
+      const disclosure = guide + ' details:nth-child(' + (index + 1) + ')';
+      if (index > 0) {
+        await evaluate(`document.querySelector(${json(disclosure + ' summary')}).focus()`);
+        for (const type of ['keyDown', 'keyUp']) await page.command('Input.dispatchKeyEvent', {
+          type, key: 'Enter', code: 'Enter', text: type === 'keyDown' ? '\r' : '', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13,
+        });
+        await wait(() => visible(disclosure + '[open] ol'), 'Guide section opened');
+      }
+      assert.ok((await text(disclosure + '[open] ol')).includes(phrases[index]));
+    }
+    assert.equal(await evaluate(`document.querySelector('dialog.workbench-help-dialog').getBoundingClientRect().width <= innerWidth`), true);
+    await click('dialog.workbench-help-dialog header button');
+    await wait(async () => !(await visible('dialog.workbench-help-dialog')), 'Help guide closed');
+    await viewport(1440, 900);
+  });
   await check('两个项目同时运行，列表按项目和状态筛选并显示待发送数量', async () => {
     await submit(first.prompt);
     await waitHold(first);

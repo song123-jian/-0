@@ -4,7 +4,9 @@ A Windows desktop workbench built with Electron, React, and Vite. Start a conver
 
 ## Source and release status
 
-This checkout contains source version **1.3.178**. The Windows download below is for **v1.3.66**.
+This checkout contains source version **1.3.188**. The Windows download below is for **v1.3.66**.
+
+Version 1.3.188 updates the in-app workflow guide with task creation, task management, continued conversation, and result delivery. The guide also documents that reassignment stops the previous task execution before it writes files.
 
 Open **结果** (Results) at the top of a conversation to see files written by that task and review changes from each reply. Preview text and images beside the chat, open Office and spreadsheet files with the existing viewers, or select **全部文件** (All files) to browse the workspace. Select files in the list or add one from its preview with **加入当前对话** (Add to current conversation). Scodex prepares them in the current draft and submits them when you send the message.
 

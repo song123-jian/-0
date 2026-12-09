@@ -37,6 +37,7 @@ function subscribeChatEvents(listener, legacy = false) {
 }
 
 contextBridge.exposeInMainWorld('scodex', {
+  teamRequest: (action, input) => ipcRenderer.invoke('team:request', action, input),
   claimCollaboration: id => ipcRenderer.invoke('collaboration:claim', id),
   getCollaborationSettings: id => ipcRenderer.invoke('collaboration:settings', id),
   completeCollaboration: value => ipcRenderer.invoke('collaboration:complete', value),
@@ -307,7 +308,7 @@ contextBridge.exposeInMainWorld('scodex', {
   removeScheduledTask: (id) => ipcRenderer.invoke('scheduled-tasks:remove', id),
   enableScheduledTask: (id, enabled) => ipcRenderer.invoke('scheduled-tasks:enable', id, enabled),
   runScheduledTask: (id) => ipcRenderer.invoke('scheduled-tasks:run', id),
-  saveHistory: (library) => ipcRenderer.invoke('chat:save-history', library),
+  saveHistory: (library, teamDraftId) => ipcRenderer.invoke('chat:save-history', library, teamDraftId),
   updateDirtyPaths: (paths) => ipcRenderer.invoke('workspace:dirty-paths', paths),
   approveAgentCommand: (id, allowed) => ipcRenderer.invoke('agent:approve', id, allowed),
   taskChangeDetails: (id, conversationId, options) => ipcRenderer.invoke('task-changes:details', id, conversationId, { summaryOnly: options?.summaryOnly === true, workspaceRoot: options?.workspaceRoot }),

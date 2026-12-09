@@ -313,7 +313,7 @@ function presentedResult(text, offset, preservedPrefix = 0) {
 }
 
 const NON_IMPLEMENTATION_TOOLS = new Set([
-  'list_directory', 'read_file', 'read_files', 'search_text', 'update_plan', 'skill_search', 'skill_open', 'skill_list', 'skill_read',
+  'list_directory', 'read_file', 'read_files', 'preview_file_moves', 'search_text', 'update_plan', 'skill_search', 'skill_open', 'skill_list', 'skill_read',
   'artifact_read', 'spreadsheet_read', 'image_read', 'desktop_list_windows', 'desktop_inspect', 'desktop_screenshot',
   'browser_tabs', 'browser_open', 'browser_search', 'browser_snapshot', 'browser_scroll', 'browser_screenshot', 'browser_close', 'browser_cdp_events', 'browser_webmcp_tools',
   'external_browser_tabs', 'external_browser_snapshot', 'external_browser_screenshot',

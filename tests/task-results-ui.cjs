@@ -21,8 +21,10 @@ const verifiedExecutable = executableIn('-verified');
 const executable = path.resolve(process.env.SCODEX_RESULTS_EXE || (existsSync(verifiedExecutable) ? verifiedExecutable : executableIn('')));
 const output = path.resolve(process.argv[2] || path.join(os.tmpdir(), 'scodex-results-evidence-' + randomUUID()));
 const compactOnly = process.env.SCODEX_RESULTS_SCOPE === 'compact';
+const officeEditOnly = process.env.SCODEX_RESULTS_SCOPE === 'office-edit';
+const officeTemplate = process.env.SCODEX_RESULTS_SCOPE === 'office-template' ? require('./office-template-results-fixture.cjs') : null;
 const checkLocalProfile = process.env.SCODEX_RESULTS_LOCAL_PROFILE === '1';
-const report = { status: 'running', version, executable, scope: compactOnly ? 'compact' : 'results', checks: [], modelService: 'controlled loopback' };
+const report = { status: 'running', version, executable, scope: officeTemplate ? 'office-template' : officeEditOnly ? 'office-edit' : compactOnly ? 'compact' : 'results', checks: [], modelService: 'controlled loopback' };
 const json = JSON.stringify;
 const composer = 'textarea[aria-label="输入工作内容"]';
 const panel = '.task-results';
@@ -61,6 +63,7 @@ const plans = new Map([
   [followPrompt, [write(files.next, '继续当前任务后的交付。\n'), read('read_file', files.next)]],
   [otherPrompt, [write(files.other, '乙项目独立结果。\n'), read('read_file', files.other)]],
 ]);
+if (officeTemplate) plans.set(officeTemplate.prompt, officeTemplate.plan);
 
 function fixturePng() {
   function chunk(name, data) {
@@ -111,7 +114,7 @@ async function click(selector, label) {
 }
 
 async function operateSaveDialog(mode, destination = '') {
-  const args = ['-NoProfile', '-NonInteractive', '-File', path.join(__dirname, 'task-result-save-dialog.ps1'), '-TargetPid', String(child.pid), '-Action', mode];
+  const args = ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned', '-File', path.join(__dirname, 'task-result-save-dialog.ps1'), '-TargetPid', String(child.pid), '-Action', mode];
   if (destination) args.push('-Destination', destination);
   const automation = spawn('powershell.exe', args, { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
   let output = '';
@@ -198,7 +201,14 @@ async function model(request, response) {
   toolCounts.set(prompt, returns.length);
   const next = plan[returns.length];
   if (next) assert.ok(tools?.some(item => item.function?.name === next[0]), 'Missing tool ' + next[0]);
-  const delta = next ? { tool_calls: [{ index: 0, id: 'call_' + randomUUID().replaceAll('-', ''), type: 'function', function: { name: next[0], arguments: json(next[1]) } }] } : { content: replyText };
+  let args = next?.[1];
+  if (next?.[0] === 'artifact_patch') {
+    const previous = returns.at(-1);
+    assert.equal(previous.path, args.path);
+    assert.match(previous.hash, /^[0-9a-f]{64}$/);
+    args = { ...args, expected_hash: previous.hash };
+  }
+  const delta = next ? { tool_calls: [{ index: 0, id: 'call_' + randomUUID().replaceAll('-', ''), type: 'function', function: { name: next[0], arguments: json(args) } }] } : { content: replyText };
   response.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
   response.end(`data: ${json({ choices: [{ delta }] })}\n\ndata: ${json({ choices: [{ delta: {}, finish_reason: next ? 'tool_calls' : 'stop' }] })}\n\ndata: [DONE]\n\n`);
 }
@@ -245,11 +255,12 @@ async function expectFiles(expected) {
 async function pick(file) { await click(`${list} button[title="${file}"]`); }
 async function back() { await click('.task-result-back'); }
 const switchTo = change => click('.task-results-view:' + (change ? 'nth-child(2)' : 'first-child'));
-async function previewOffice(name) {
+async function previewOffice(name, verify = async () => {}, expectedText = body) {
   await pick(name);
   await click(detail + ' .task-result-actions button', '预览文档');
   await wait(() => visible('.document-preview-dialog[open]'), 'Office preview ' + name);
-  assert.ok((await cdp.evaluate('document.querySelector(".document-preview-dialog iframe").srcdoc')).includes(body));
+  assert.ok((await cdp.evaluate('document.querySelector(".document-preview-dialog iframe").srcdoc')).includes(expectedText));
+  await verify();
   await click('[aria-label="关闭文档预览"]');
   await wait(() => cdp.evaluate('!document.querySelector(".document-preview-dialog")'), 'Closed Office preview ' + name);
   await back();
@@ -320,6 +331,30 @@ async function main() {
     report.executableSha256 = await sha(executable);
     report.asarSha256 = await sha(path.join(path.dirname(executable), 'resources', 'app.asar'));
   });
+  if (officeTemplate) {
+    await officeTemplate.seed(a.path, output, fixturePng());
+    await check('对话中替换 Word 和 PowerPoint 模板的指定文字', async () => {
+      const answer = await send(primary, officeTemplate.prompt);
+      assert.ok(answer.fileChanges?.id);
+      const operations = answer.operations.filter(operation => /^artifact_(read|patch)$/.test(operation.name));
+      assert.deepEqual(operations.map(operation => operation.name), officeTemplate.plan.map(([tool]) => tool));
+      assert.ok(operations.every(operation => operation.status === 'succeeded'));
+      await expectFiles(officeTemplate.templates.map(template => template.name));
+      return { operations: operations.map(operation => operation.name) };
+    });
+    for (const template of officeTemplate.templates) {
+      await check('预览新文案并核对原始组件 ' + template.name, async () => {
+        await previewOffice(template.name, async () => {
+          const html = await cdp.evaluate('document.querySelector(".document-preview-dialog iframe").srcdoc');
+          assert.ok(!html.includes(officeTemplate.oldText));
+          assert.ok(!await visible('.document-content-editor'));
+        }, officeTemplate.newText);
+        return officeTemplate.verify(a.path, output, template);
+      });
+    }
+    report.status = 'passed';
+    return;
+  }
   const expected = compactOnly ? [files.xlsx] : [files.md, files.docx, files.pptx, files.xlsx, files.png, files.cmd];
   let baseAnswer;
   await check('执行写入工具并从任务记录列出交付文件', async () => {
@@ -339,6 +374,38 @@ async function main() {
     }
     return { files: await listed() };
   });
+  if (officeEditOnly) {
+    for (const name of [files.docx, files.pptx]) {
+      await check('从任务结果编辑、保存并重开 ' + name, async () => {
+        const saved = path.join(a.path, name);
+        const originalSha256 = await sha(saved);
+        const change = '人工复核：本地办公文件编辑已保存。';
+        const section = '.document-content-editor textarea[aria-label="章节正文 1"]';
+        await previewOffice(name, async () => {
+          await cdp.evaluate(`(() => {
+            const input = document.querySelector(${json(section)});
+            const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set;
+            setter.call(input, input.value + '\\n\\n' + ${json(change)});
+            input.dispatchEvent(new Event('input', { bubbles: true }));
+          })()`);
+          await click('.document-preview-dialog footer button', '保存文档');
+          await wait(async () => await sha(saved) !== originalSha256
+            && await cdp.evaluate(`document.querySelector('.document-preview-dialog iframe').srcdoc.includes(${json(change)})`),
+          'Saved and refreshed Office file ' + name);
+        });
+        await previewOffice(name, async () => {
+          const content = await cdp.evaluate(`document.querySelector(${json(section)}).value`);
+          assert.ok(content.includes(body) && content.includes(change));
+        });
+        const parsed = await readOffice(await fs.readFile(saved), name);
+        assert.equal(parsed.editable, true);
+        assert.ok(parsed.text.includes(body) && parsed.text.includes(change));
+        return { contentSaved: true, reopened: true, sha256: await sha(saved) };
+      });
+    }
+    report.status = 'passed';
+    return;
+  }
   if (!compactOnly) {
     await check('预览 Markdown、解码 PNG、打开 DOCX、PPTX 和 XLSX', async () => {
       await pick(files.md);

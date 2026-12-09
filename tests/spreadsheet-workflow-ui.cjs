@@ -31,7 +31,7 @@ async function insert(label, value) {
 async function tool(id) {
   const search = await evaluate('document.querySelector(\'[aria-label="搜索工具与聊天"]\') ? "搜索工具与聊天" : "工具命令搜索"');
   await click(search);
-  const selector = "#command-" + id;
+  const selector = "#command-tool-" + id;
   await wait(() => evaluate("Boolean(document.querySelector(" + json(selector) + "))"), id);
   await evaluate("document.querySelector(" + json(selector) + ").click()");
 }

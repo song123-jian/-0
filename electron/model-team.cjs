@@ -8,7 +8,7 @@ const { executionValue, stopReason, abortable, createModelWatchdog, modelTimeout
 const { createModelQualityMonitor } = require('./model-quality.cjs');
 
 const STAGES = { plan: '计划确认', 'repeated-error': '重复错误诊断', completion: '完成前核验' };
-const MUTATIONS = new Set(['write_file', 'edit_file', 'run_command', 'spreadsheet_edit', 'image_edit', 'artifact_write', 'artifact_image', 'service_start', 'task_send', 'desktop_click', 'desktop_type', 'desktop_key', 'desktop_scroll']);
+const MUTATIONS = new Set(['write_file', 'edit_file', 'move_files', 'run_command', 'spreadsheet_edit', 'image_edit', 'artifact_write', 'artifact_image', 'service_start', 'task_send', 'desktop_click', 'desktop_type', 'desktop_key', 'desktop_scroll']);
 const DEBATE_ROLES = MODEL_MODES.map(mode => mode.role);
 const DEBATE_ROLE_LABELS = Object.fromEntries(MODEL_MODES.map(mode => [mode.role, mode.label]));
 const DEBATE_CONNECTION_KINDS = Object.fromEntries(MODEL_MODES.map(mode => [mode.role, mode.channel]));
@@ -457,8 +457,8 @@ function createModelTeam({ enabled = false, skipPlanReview = false, executorRole
   };
 }
 
-const INDEPENDENT_READ_TOOLS = new Set(['list_directory', 'read_file', 'search_text', 'skill_search', 'skill_open', 'skill_list', 'skill_read', 'artifact_read', 'spreadsheet_read', 'image_read']);
-const INDEPENDENT_TOOL_LABELS = { list_directory: '查看目录', read_file: '读取文件', search_text: '搜索文本', skill_search: '搜索技能', skill_open: '打开技能', skill_list: '查看技能', skill_read: '读取技能', artifact_read: '读取文档', spreadsheet_read: '读取表格', image_read: '查看图片' };
+const INDEPENDENT_READ_TOOLS = new Set(['list_directory', 'read_file', 'preview_file_moves', 'search_text', 'skill_search', 'skill_open', 'skill_list', 'skill_read', 'artifact_read', 'spreadsheet_read', 'image_read']);
+const INDEPENDENT_TOOL_LABELS = { list_directory: '查看目录', read_file: '读取文件', preview_file_moves: '预览批量移动', search_text: '搜索文本', skill_search: '搜索技能', skill_open: '打开技能', skill_list: '查看技能', skill_read: '读取技能', artifact_read: '读取文档', spreadsheet_read: '读取表格', image_read: '查看图片' };
 function independentModelTools(tools = []) {
   return tools.filter(tool => INDEPENDENT_READ_TOOLS.has(tool?.function?.name));
 }

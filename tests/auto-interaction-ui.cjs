@@ -8,17 +8,18 @@ const { spawn } = require('node:child_process');
 const { connect, wait, freePort } = require('./agent-workflow-ui.cjs');
 const { png, decodePng } = require('./image-fixtures.cjs');
 const ExcelJS = require('exceljs');
+const { openTeamStore } = require('../team-service/store.cjs');
 const root = path.resolve(__dirname, '..');
 const output = path.resolve(process.env.SCODEX_AUTO_OUTPUT || path.join(root, 'release/auto-interaction-20261031/red'));
 const executable = path.resolve(process.env.SCODEX_AUTO_EXE || path.join(root, 'release/git-discard-reset-20261030/final/Scodex-Workbench-1.3.20-x64.exe'));
 const version = process.env.SCODEX_AUTO_VERSION || '1.3.21';
 const phase = process.env.SCODEX_AUTO_PHASE || 'red';
 const scope = process.env.SCODEX_AUTO_SCOPE || 'full';
-const temporary = path.join(process.env.SystemRoot || 'C:\\Windows', 'Temp', 'scodex-auto-' + crypto.randomUUID());
+const temporary = path.resolve(process.env.SCODEX_AUTO_TEMP || path.join(root, 'tmp', 'scodex-auto-' + crypto.randomUUID()));
 const workspace = path.join(temporary, 'project'), profile = path.join(temporary, 'profile'), fakeRoot = path.join(temporary, 'scodex');
 const report = { status: 'running', phase, scope, executable, version, temporary, environment: { platform: process.platform, node: process.version }, checks: [], requests: [], approvals: [], limitations: ['Only the model is substituted by deterministic loopback responses. No public-model intent recognition is claimed.'] };
 const json = JSON.stringify;
-let child, socket, cdp, modelServer, endpoint, activeId, currentPrompt, debugPort;
+let child, socket, cdp, modelServer, endpoint, activeId, currentPrompt, debugPort, heldTeamResponse;
 async function insert(selector, value, client = cdp) {
   await client.evaluate(`(()=>{const e=document.querySelector(${json(selector)});if(!e)throw Error('Missing input');e.focus();const p=e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(p,'value').set.call(e,${json(value)});e.dispatchEvent(new Event('input',{bubbles:true}));return true})()`);
 }
@@ -65,6 +66,19 @@ async function modelResponse(body, res) {
   const completed = body.messages.slice(latest + 1).filter(m => m.role === 'tool').map(m => JSON.parse(m.content));
   const tools = (body.tools || []).map(t => t.function.name), step = completed.length;
   report.requests.push({ prompt, step, tools, system: body.messages[0]?.content, results: completed.map(({ ok, error, hash, exitCode, width, height }) => ({ ok, error, hash, exitCode, width, height })) });
+  if (prompt.includes('团队任务授权执行')) {
+    if (prompt.includes('暂停验收') && step === 0) {
+      heldTeamResponse = res;
+      res.on('close', () => { report.teamModelResponseClosed = true; });
+      return;
+    }
+    const actions = [
+      () => call('write_file', { path: 'team-result.txt', expected_hash: 'new', content: '已由指派成员处理' }),
+      () => call('read_file', { path: 'team-result.txt' }),
+      () => ({ content: '团队任务已处理并交付。' }),
+    ];
+    return sendModel(res, actions[Math.min(step, actions.length - 1)]());
+  }
   if (prompt.includes('创建计算程序')) {
     if (!tools.includes('write_file')) return sendModel(res, { content: '当前没有文件工具，无法创建程序。' });
     const actions = [
@@ -94,7 +108,9 @@ async function modelResponse(body, res) {
 async function launch() {
   const port = await freePort();
   debugPort = port;
-  child = spawn(executable, ['--remote-debugging-port=' + port, '--user-data-dir=' + profile, '--disable-gpu'], { cwd: path.dirname(executable), windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, SCODEX_HOME: fakeRoot, SCODEX_REFERENCE_HOME: path.join(temporary, 'reference'), SCODEX_REFERENCE_AGENTS_HOME: path.join(temporary, 'agents') } });
+  const systemTemp = path.join(temporary, 'os-temp');
+  await fs.mkdir(systemTemp, { recursive: true });
+  child = spawn(executable, ['--remote-debugging-port=' + port, '--user-data-dir=' + profile, '--disable-gpu'], { cwd: path.dirname(executable), windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'], env: { ...process.env, TEMP: systemTemp, TMP: systemTemp, SCODEX_HOME: fakeRoot, SCODEX_REFERENCE_HOME: path.join(temporary, 'reference'), SCODEX_REFERENCE_AGENTS_HOME: path.join(temporary, 'agents') } });
   let stderr = ''; child.stderr.on('data', d => { stderr = (stderr + d).slice(-3000); });
   const target = await wait(async () => {
     if (child.exitCode !== null) throw Error('EXE exited: ' + stderr);
@@ -255,6 +271,103 @@ async function collaborationChecks() {
   const screenshot = await cdp.command('Page.captureScreenshot', { format: 'png' });
   await fs.writeFile(path.join(output, 'actual-workbench.png'), Buffer.from(screenshot.data, 'base64'));
 }
+async function teamTaskExecutionChecks() {
+  const projectState = await cdp.evaluate('window.scodex.getAppState().then(state => state.projects.find(project => project.id === state.activeProjectId))');
+  assert.ok(projectState);
+  assert.equal(path.resolve(projectState.path).toLowerCase(), workspace.toLowerCase());
+  const localProjectName = projectState.name;
+
+  const store = openTeamStore(undefined, { rootDirectory: profile });
+  const lead = 'fixture-lead';
+  const analyst = 'fixture-analyst';
+  const replacement = 'fixture-backup';
+  const leadToken = store.issue(lead);
+  const analystToken = store.issue(analyst);
+  store.issue(replacement);
+  const projectId = crypto.randomUUID();
+  const taskId = crypto.randomUUID();
+  store.createProject(leadToken, { projectId }, { name: '团队执行授权验收' });
+  store.addMember(leadToken, { projectId, member: analyst });
+  store.addMember(leadToken, { projectId, member: replacement });
+  store.createTask(leadToken, { projectId, taskId }, {
+    title: '回写授权验收文件',
+    instructions: '仅在当前指派有效时写入团队任务结果。',
+    assignee: analyst,
+  });
+
+  try {
+    await click('.activity-rail [aria-label="团队任务"]');
+    await wait(() => cdp.evaluate('Boolean(document.querySelector(".team-login input[name=token]"))'), 'Team sign-in form');
+    await insert('.team-login input[name="token"]', analystToken);
+    await click('.team-login button[type="submit"]', '登录');
+    await wait(() => cdp.evaluate('document.querySelector(".team-identity")?.textContent.includes("fixture-analyst")'), 'Assigned member sign-in');
+    await wait(() => cdp.evaluate('document.querySelector(".team-layout")?.getAttribute("aria-busy") === "false"'), 'Team workspace ready');
+    await click('.team-panel [aria-label="团队项目"] .team-row');
+    await click('.team-panel [aria-label="任务列表"] .team-row');
+    await wait(() => cdp.evaluate('document.querySelector(".team-panel [aria-label=任务详情] h2")?.textContent === "回写授权验收文件"'), 'Assigned task detail');
+    await click('.team-panel [aria-label="任务详情"] button', '在聊天中处理');
+    await wait(() => cdp.evaluate('Boolean(document.querySelector(".draft-scope [aria-label=选择本地项目]"))'), 'Team draft project selection');
+    await click('.draft-scope [aria-label="选择本地项目"]');
+    await click('.draft-project-popup button[title="' + localProjectName + '"]', localProjectName);
+    await wait(() => cdp.evaluate('document.querySelector(".draft-project-trigger")?.textContent.includes("' + localProjectName + '")'), 'Team draft project selected');
+
+    activeId = null;
+    const writePrompt = '自动衔接验收：团队任务授权执行';
+    await submit(writePrompt);
+    await finish(writePrompt);
+    const savedResponse = await wait(async () => {
+      const historySaved = await cdp.evaluate('document.querySelector(".history-save-state")?.textContent === "已保存到本机"');
+      if (!historySaved) return false;
+      const chat = await chatRecord();
+      const responseIndex = chat?.messages?.findLastIndex(message => message.role === 'user' && message.content === writePrompt);
+      const response = responseIndex >= 0 ? chat.messages[responseIndex + 1] : null;
+      return response && !response.pending && !response.cancelled ? response : false;
+    }, 'Team task result was not saved', 15000);
+    const resultFile = path.join(workspace, 'team-result.txt');
+    await check('assigned member can execute a team task in its local project', async () => {
+      const contents = await fs.readFile(resultFile, 'utf8');
+      assert.equal(contents, '已由指派成员处理');
+      const taskRequests = report.requests.filter(request => request.prompt === writePrompt);
+      const verifiedRequest = taskRequests.find(request => request.step === 2);
+      assert.ok(taskRequests.some(request => request.step === 0 && request.tools.includes('write_file') && request.tools.includes('read_file')));
+      assert.ok(verifiedRequest);
+      assert.equal(verifiedRequest.results.length, 2);
+      assert.ok(verifiedRequest.results.every(result => result.ok));
+      assert.equal(verifiedRequest.results[0].hash, verifiedRequest.results[1].hash);
+      assert.ok(savedResponse.operations.some(operation => operation.name === 'write_file' && operation.status === 'succeeded'));
+      assert.ok(savedResponse.operations.some(operation => operation.name === 'read_file' && operation.status === 'succeeded'));
+      assert.match(savedResponse.content, /团队任务已处理并交付/);
+      assert.equal(store.task(leadToken, { projectId, taskId }, Number.MAX_SAFE_INTEGER).version, 1);
+      return { project: localProjectName, taskId, contents, postWriteReadHash: verifiedRequest.results[1].hash,
+        response: savedResponse.content, operations: savedResponse.operations };
+    });
+
+    const pausedPrompt = '自动衔接验收：团队任务授权执行，暂停验收';
+    heldTeamResponse = null;
+    await submit(pausedPrompt);
+    await wait(() => Promise.resolve(Boolean(heldTeamResponse)), 'Model response paused after team request');
+    const current = store.task(leadToken, { projectId, taskId }, Number.MAX_SAFE_INTEGER);
+    const reassigned = store.updateTask(leadToken, { projectId, taskId }, {
+      action: 'reassign', version: current.version, assignee: replacement,
+    });
+    const cancelled = await finish(pausedPrompt);
+    await check('reassignment revokes an in-flight team task before a file write', async () => {
+      const contents = await fs.readFile(resultFile, 'utf8');
+      assert.equal(reassigned.assignee, replacement);
+      assert.equal(reassigned.version, current.version + 1);
+      assert.equal(contents, '已由指派成员处理');
+      assert.equal(report.teamModelResponseClosed, true);
+      assert.equal(cancelled.response.operations?.some(operation => operation.name === 'write_file'), false);
+      assert.ok(cancelled.response.cancelled || cancelled.response.error || cancelled.response.content.includes('已指派'));
+      assert.ok(report.requests.some(request => request.prompt === pausedPrompt && request.tools.includes('write_file')));
+      return { reassignedTo: replacement, taskVersion: reassigned.version, resultUnchanged: true,
+        cancelled: Boolean(cancelled.response.cancelled), responseClosed: report.teamModelResponseClosed === true };
+    });
+    heldTeamResponse = null;
+  } finally {
+    store.close();
+  }
+}
 async function main() {
   await fs.mkdir(output, { recursive: true });
   try {
@@ -283,6 +396,7 @@ async function main() {
     });
     if (phase === 'green') {
       if (scope === 'collaboration') await collaborationChecks();
+      else if (scope === 'team-task-execution') await teamTaskExecutionChecks();
       else await greenChecks();
     }
     report.status = 'passed';
@@ -295,7 +409,10 @@ async function main() {
     if (modelServer) await new Promise(resolve => modelServer.close(resolve));
     if (report.processExited) {
       const resolved = path.resolve(temporary);
-      assert.equal(path.dirname(resolved).toLowerCase(), path.resolve(process.env.SystemRoot || 'C:\\Windows', 'Temp').toLowerCase());
+      const tempRoot = await fs.realpath(path.join(root, 'tmp'));
+      const realTemporary = await fs.realpath(resolved);
+      assert.equal(path.dirname(realTemporary).toLowerCase(), tempRoot.toLowerCase());
+      assert.match(path.basename(realTemporary), /^scodex-auto-[0-9a-f-]{36}$/i);
       try { await fs.rm(resolved, { recursive: true }); report.fixtureRemoved = true; }
       catch (e) { report.fixtureRemoved = false; report.fixtureCleanupError = e.message; }
     }

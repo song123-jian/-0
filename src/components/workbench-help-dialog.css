@@ -17,4 +17,11 @@
 .workbench-help-dialog dt { font-weight: 650; margin-top: 12px; }
 .workbench-help-dialog dd { margin: 2px 0 12px; }
 .workbench-help-dialog ul { padding-inline-start: 24px; }
+.workbench-help-guide { margin-top: 12px; }
+.workbench-help-guide details { border-top: 1px solid var(--line); padding: 10px 2px; }
+.workbench-help-guide summary { cursor: pointer; font-weight: 650; }
+.workbench-help-guide summary:focus-visible { outline: 2px solid currentColor; outline-offset: 3px; }
+.workbench-help-guide ol { margin: 8px 0 2px; padding-inline-start: 24px; }
+.workbench-help-guide li + li { margin-top: 6px; }
+.workbench-help-guide p { margin: 8px 0 2px; }
 .workbench-help-actions { display: flex; flex-wrap: wrap; gap: 8px; }

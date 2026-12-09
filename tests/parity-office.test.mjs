@@ -20,9 +20,16 @@ test('external Word template text patch spans runs and preserves styles, images 
   const read = await f.artifacts.execute('artifact_read', { path: 'template.docx' });
   await f.artifacts.execute('artifact_patch', { path: 'template.docx', expected_hash: read.hash, replacements: [{ old_text: '原始内容', new_text: '正式替换结果', expected_count: 1 }] });
   const actual = await JSZip.loadAsync(await fs.readFile(path.join(f.root, 'template.docx')));
-  assert.match((await f.artifacts.execute('artifact_read', { path: 'template.docx' })).text, /正式替换结果/);
-  assert.match(await actual.file('word/document.xml').async('string'), /<w:b\/>/);
+  const updated = await f.artifacts.execute('artifact_read', { path: 'template.docx' });
+  assert.match(updated.text, /正式替换结果/);
+  assert.match(await actual.file('word/document.xml').async('string'), /<w:t[^>]*>正式<\/w:t><\/w:r><w:r><w:rPr><w:b\/><\/w:rPr><w:t[^>]*>替换结果<\/w:t>/);
   for (const name of Object.keys(zip.files).filter(n => !zip.files[n].dir && n !== 'word/document.xml')) assert.deepEqual(await actual.file(name).async('nodebuffer'), await zip.file(name).async('nodebuffer'));
+  await f.artifacts.execute('artifact_patch', {
+    path: 'template.docx', expected_hash: updated.hash,
+    replacements: [{ old_text: '正式替换结果', new_text: 'a\u0301👩‍💻蓝', expected_count: 1 }],
+  });
+  const combined = await JSZip.loadAsync(await fs.readFile(path.join(f.root, 'template.docx')));
+  assert.match(await combined.file('word/document.xml').async('string'), /<w:t[^>]*>a\u0301👩‍💻<\/w:t><\/w:r><w:r><w:rPr><w:b\/><\/w:rPr><w:t[^>]*>蓝<\/w:t>/);
 });
 test('Office patch occurrence mismatch and changed hashes preserve the original', async t => {
   const f = await fixture(t), bytes = await buildOffice({ title: '演示模板', sections: [{ heading: '标题', paragraphs: ['模板占位'] }] }, 'pptx');

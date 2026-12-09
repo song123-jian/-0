@@ -9,6 +9,7 @@ const { MODEL_MODES } = require('./model-modes.cjs');
 const { normalizeConversationGoal } = require('./conversation-goals.cjs');
 const { cloneHistoricalMessages } = require('./conversation-turns.cjs');
 const { isLegacyRecoverableNetworkMessage } = require('./model-network-errors.cjs');
+const { ACCOUNT, RESOURCE_ID } = require('../team-service/store.cjs');
 
 const MODES = ['answer', 'plan', 'code', 'office'];
 const CHAT_OUTPUT_KINDS = ['document', 'presentation', 'spreadsheet', 'site'];
@@ -193,6 +194,16 @@ function normalizeQueuedMessages(value, now) {
   return queued;
 }
 
+const teamResourceId = new RegExp(`^${RESOURCE_ID}$`);
+const teamAccount = new RegExp(`^${ACCOUNT}$`);
+
+function normalizeTeamTask(value) {
+  if (typeof value?.projectId !== 'string' || !teamResourceId.test(value.projectId)
+    || typeof value.taskId !== 'string' || !teamResourceId.test(value.taskId)
+    || typeof value.account !== 'string' || !teamAccount.test(value.account)) return undefined;
+  return { projectId: value.projectId, taskId: value.taskId, account: value.account };
+}
+
 function normalizeLibrary(value, now = new Date().toISOString()) {
   const legacy = Array.isArray(value);
   const input = legacy && value.length ? [{ ...createConversation('answer', now), title: '导入的历史对话', messages: value }] : value?.conversations;
@@ -204,6 +215,7 @@ function normalizeLibrary(value, now = new Date().toISOString()) {
     seen.add(id);
     const messages = (Array.isArray(entry.messages) ? entry.messages : []).map(normalizeMessage).filter(Boolean);
     const queuedMessages = normalizeQueuedMessages(entry.queuedMessages, now);
+    const teamTask = normalizeTeamTask(entry.teamTask);
     return {
       id, title: String(entry.title || messages.find((item) => item.role === 'user')?.content || '新对话').replace(/[\r\n]+/g, ' ').slice(0, 100),
       createdAt: Number.isFinite(Date.parse(entry.createdAt)) ? entry.createdAt : now,
@@ -224,6 +236,7 @@ function normalizeLibrary(value, now = new Date().toISOString()) {
       ...(entry.modelSelections && typeof entry.modelSelections === 'object' ? { modelSelections: normalizeModelSelections(entry.modelSelections) } : {}),
       ...(validModel(entry.model) ? { model: validModel(entry.model) } : {}),
       ...(validProjectId(entry.projectId) ? { projectId: entry.projectId } : {}),
+      ...(teamTask && { teamTask }),
       ...(validProjectId(entry.parentId) && entry.parentId !== id ? { parentId: entry.parentId } : {}),
       pinned: Boolean(entry.pinned), unreadResult: entry.unreadResult === true, messages,
       archivedAt: Number.isFinite(Date.parse(entry.archivedAt)) ? entry.archivedAt : null,
@@ -257,6 +270,7 @@ function normalizeLibrary(value, now = new Date().toISOString()) {
   const composerDraft = typeof draft?.text === 'string' && draft.text.trim() ? {
     text: draft.text,
     projectId: validProjectId(draft.projectId),
+    ...(normalizeTeamTask(draft.teamTask) && { teamTask: normalizeTeamTask(draft.teamTask) }),
     mode: validMode(draft.mode),
     ...(validEffort(draft.reasoningEffort) ? { reasoningEffort: draft.reasoningEffort } : {}),
     modelMode: validModelMode(draft.modelMode),

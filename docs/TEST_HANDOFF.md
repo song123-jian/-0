@@ -1,5 +1,23 @@
 # 测试交接
 
+<a id="scodex-1-3-188-desktop-candidate"></a>
+## Scodex 1.3.188 desktop candidate acceptance (2026-12-09)
+
+Target: Scodex Windows x64 candidate 1.3.188, built with Electron 45.0.0 and Electron Builder 26.15.3 on Windows 11 x64 build 26300. Executable: `E:\GDP\Scodex\Scodex-source-app-server-1.3.115\release\offline-installer-1.3.188\win-unpacked\Scodex.exe`. SHA-256: `f1139026ccb91e2d4a44e5d619097c6f1b28748b3b14510af707bdbde533aeb0`. The UI run used an isolated profile and synthetic project. The installed local entry remains 1.3.187.0.
+
+| Scenario | Operation | Result and evidence | Status |
+| --- | --- | --- | --- |
+| Candidate build | Ran npm run dist:offline-installer in the maintained source tree. | Build log ends with EXIT 0 at E:\GDP\Scodex\Scodex-source-app-server-1.3.115\release\offline-installer-1.3.188\package-build.log. | Successful |
+| Startup, sign-in, and guide | Started the candidate, signed in by keyboard, and opened the help menu. | Login and guide checks passed. The guide includes task creation, management, conversation, results, team collaboration, permissions, and shortcuts. | Successful |
+| Members, assignment, and drafts | Added members, assigned and reopened a task, and checked unsent-draft preservation and editing of a team task draft. | Both checks passed. | Successful |
+| File submission and approval | Cancelled native file selection, submitted two workbook versions, returned the first, approved the second, and saved it through the native dialog. | Both checks passed. Saved hash matched the selected version and the workbook total read back as 25. | Successful |
+| Restart, revocation, and layout | Restarted the candidate, reread task and approval history, removed member access, and checked 1440 px and 870 px viewports. | SQLite integrity was ok, horizontal overflow was absent, and wide/narrow layouts used two/one columns. | Successful |
+| Aggregate | Read the candidate report and controlled process results. | 7/7 checks passed, 0 failed, both processes exited 0. The local report, excluded from this source-only repository, is at E:\GDP\Scodex\tests\regression\team-collaboration\scodex-1.3.188-help-guides\run-20261209\candidate-team-desktop-3\team-desktop-ui.json. | Successful |
+
+The desktop scenario can be rerun from the maintained source root with node tests/team-desktop-ui.cjs "<candidate executable path>" "<evidence directory>".
+
+Public model services, cross-device sign-in, organization isolation and capacity, validation after installing 1.3.188, and physical cleanup of retired C-drive copies were outside this run. This candidate result does not certify a full migration or formal release.
+
 ## 1.3.180 最近任务批量归档与恢复
 
 目标程序为 Scodex 1.3.180 Windows x64，PE 1.3.180.0。实测环境为 Windows 11 专业版 25H2 x64（26200.8655）、Electron 45.0.0、D 盘 Node 24.17.0，使用 D 盘隔离资料和受控回环模型。EXE 与 ASAR 的 SHA-256、版本和 88 个随包组件载于包清单。[测试程序](../release/Scodex-Workbench-1.3.180-verified/win-unpacked/Scodex工作台.exe) · [包清单](../release/workbench-1.3.180/package-verification.json)

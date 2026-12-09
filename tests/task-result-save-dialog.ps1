@@ -1,7 +1,8 @@
 param(
     [Parameter(Mandatory)][int]$TargetPid,
-    [Parameter(Mandatory)][ValidateSet('Cancel','Save','Overwrite')][string]$Action,
-    [string]$Destination
+    [Parameter(Mandatory)][ValidateSet('Cancel','Open','Save','Overwrite')][string]$Action,
+    [string]$Destination,
+    [string]$DialogTitle
 )
 $ErrorActionPreference = 'Stop'
 [Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
@@ -56,9 +57,9 @@ public static class ScodexSaveWindows {
         GetWindowText(window, text, text.Capacity);
         return text.ToString();
     }
-    public static IntPtr FilenameEdit(IntPtr parent) {
+    public static IntPtr FilenameEdit(IntPtr parent, int controlId) {
         foreach (var control in Controls(parent)) {
-            if (ClassName(control) == "Edit" && GetDlgCtrlID(control) == 1001) return control;
+            if (ClassName(control) == "Edit" && GetDlgCtrlID(control) == controlId) return control;
         }
         return IntPtr.Zero;
     }
@@ -102,7 +103,7 @@ public static class ScodexSaveWindows {
     }
 }
 '@
-$dialogName = [string]::Concat([char[]]@(0x53e6,0x5b58,0x4ea7,0x7269,0x526f,0x672c))
+$dialogName = if ($DialogTitle) { $DialogTitle } else { [string]::Concat([char[]]@(0x53e6,0x5b58,0x4ea7,0x7269,0x526f,0x672c)) }
 $confirmName = [string]::Concat([char[]]@(0x786e,0x8ba4,0x53e6,0x5b58))
 
 function Wait-Handle([scriptblock]$Find, [string]$Label) {
@@ -122,17 +123,18 @@ $dialog = Wait-Handle {
     foreach ($handle in [ScodexSaveWindows]::Dialogs($TargetPid)) {
         if ([ScodexSaveWindows]::Title($handle) -eq $dialogName) { return $handle }
     }
-} 'Scodex native save dialog'
+} 'Scodex native file dialog'
 if ($Action -eq 'Cancel') {
     if (-not [ScodexSaveWindows]::Close($dialog)) { throw 'Native dialog could not be closed.' }
     return
 }
+$controlId = if ($Action -eq 'Open') { 1148 } else { 1001 }
 $filename = Wait-Handle {
-    $edit = [ScodexSaveWindows]::FilenameEdit($dialog)
+    $edit = [ScodexSaveWindows]::FilenameEdit($dialog, $controlId)
     if ($edit -ne [IntPtr]::Zero) { return $edit }
 } 'Filename edit control'
 if (-not [ScodexSaveWindows]::SetFilename($filename, $Destination)) { throw 'Native dialog rejected the test filename.' }
-if (-not [ScodexSaveWindows]::Press($dialog, 1)) { throw 'Could not activate the native Save button.' }
+if (-not [ScodexSaveWindows]::Press($dialog, 1)) { throw 'Could not activate the native file dialog confirmation.' }
 if ($Action -eq 'Overwrite') {
     $confirm = Wait-Handle {
         foreach ($handle in [ScodexSaveWindows]::Dialogs($TargetPid)) {

@@ -130,9 +130,24 @@ test('a Windows directory build can select its local profile beside the executab
   assert.throws(() => readLocalProfile(executable), /本机资料配置/);
 });
 
+test('App-Offline reads the profile beside the replaceable installation and supports a local override', async t => {
+  const directory = await fixture(t);
+  const installation = path.join(directory, 'App-Offline');
+  const data = path.join(directory, 'data');
+  await fs.mkdir(installation);
+  await fs.mkdir(data);
+  const executable = path.join(installation, 'Scodex.exe');
+  const { readLocalProfile } = deviceModule();
+  await fs.writeFile(path.join(data, 'scodex-local-profile.json'), JSON.stringify({ schema: 1, userDataDir: 'E:/Scodex/data/desktop' }));
+  assert.equal(readLocalProfile(executable), 'E:\\Scodex\\data\\desktop');
+  assert.equal(readLocalProfile(path.join(directory, 'AnotherApp', 'Scodex.exe')), '');
+  await fs.writeFile(path.join(installation, 'scodex-local-profile.json'), JSON.stringify({ schema: 1, userDataDir: 'E:/Override' }));
+  assert.equal(readLocalProfile(executable), 'E:\\Override');
+});
+
 test('explicit profiles keep temporary files in a regular directory under the effective profile', async t => {
   const directory = await fixture(t);
-  const { prepareDeviceProfile, prepareProfileTemp } = deviceModule();
+  const { prepareDeviceProfile, prepareProfileDirectory, prepareProfileTemp } = deviceModule();
   const original = prepareDeviceProfile(path.join(directory, 'profile'), { machineId: 'computer-A' });
   const migrated = prepareDeviceProfile(original.profile, { machineId: 'computer-B' });
   const temp = prepareProfileTemp(migrated.profile);
@@ -144,5 +159,10 @@ test('explicit profiles keep temporary files in a regular directory under the ef
   await fs.mkdir(outside);
   await fs.symlink(outside, path.join(original.profile, 'runtime-temp'), 'junction');
   assert.throws(() => prepareProfileTemp(original.profile), /普通文件夹/);
+  const downloads = prepareProfileDirectory(migrated.profile, 'downloads');
+  const exports = prepareProfileDirectory(migrated.profile, 'exports');
+  assert.equal(downloads, path.join(await fs.realpath(migrated.profile), 'downloads'));
+  assert.equal(exports, path.join(await fs.realpath(migrated.profile), 'exports'));
+  assert.throws(() => prepareProfileDirectory(migrated.profile, '../outside'), /无效的应用资料目录/);
   assert.deepEqual(await fs.readdir(outside), []);
 });

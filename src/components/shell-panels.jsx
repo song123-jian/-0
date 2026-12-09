@@ -31,10 +31,11 @@ export function ActivityRail({ onCommand, activeView, onView, browserOpen, onBro
     <button type="button" className={'activity-button ' + (activeView === 'assistant' ? 'active' : '')} aria-label="主页" title="主页" aria-current={activeView === 'assistant' ? 'page' : undefined} onClick={() => view('assistant')}><House size={19} fill={activeView === 'assistant' ? 'currentColor' : 'none'}/></button>
     <button type="button" className={'activity-button ' + (activeView === 'recent' ? 'active' : '')} aria-label="最近" title="最近" aria-current={activeView === 'recent' ? 'page' : undefined} onClick={() => view('recent')}><Clock3 size={18}/></button>
     <button type="button" className={'activity-button ' + (activeView === 'tasks' ? 'active' : '')} aria-label="定时任务" title="定时任务" aria-current={activeView === 'tasks' ? 'page' : undefined} onClick={() => view('tasks')}><AlarmClock size={18}/></button>
+    {entries.filter(item => item.id === 'team').map(({ id, label, icon: Icon }) => <button key={id} type="button" className={'activity-button ' + (activeView === id ? 'active' : '')} aria-label={label} title={label} aria-current={activeView === id ? 'page' : undefined} onClick={() => view(id)}><Icon size={18}/></button>)}
     <div className="activity-more" ref={menuRef}>
       <button ref={moreButton} type="button" className={'activity-button ' + (moreOpen ? 'active' : '')} aria-label="更多" title="更多" aria-expanded={moreOpen} aria-controls="activity-more-menu" onClick={() => setMoreOpen(value => !value)}><Ellipsis size={20}/></button>
       {moreOpen && <nav id="activity-more-menu" className="activity-menu" aria-label="更多工作台功能">
-        {entries.filter(item => !['assistant', 'recent', 'tasks'].includes(item.id)).map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-current={activeView === id ? 'page' : undefined} onClick={() => view(id)}><Icon size={17}/>{label}</button>)}
+        {entries.filter(item => !['assistant', 'recent', 'tasks', 'team'].includes(item.id)).map(({ id, label, icon: Icon }) => <button key={id} type="button" aria-current={activeView === id ? 'page' : undefined} onClick={() => view(id)}><Icon size={17}/>{label}</button>)}
         <button type="button" onClick={() => { setMoreOpen(false); onCommand(); }}><Search size={17}/>搜索工具与聊天</button>
         <button type="button" onClick={() => { setMoreOpen(false); onBrowser(); }}><Globe size={17}/>{browserOpen ? '关闭标签工作台' : '标签工作台'}</button>
         <button type="button" onClick={() => { setMoreOpen(false); onReveal(); }}><FolderOpen size={17}/>打开项目文件夹</button>

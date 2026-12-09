@@ -17,7 +17,7 @@ import {
   FileImage, FilePlus2, FileSpreadsheet, Files, FolderOpen, Image as ImageIcon, Library,
   GitBranch, Pin, Archive, CalendarClock, ListPlus, LoaderCircle, MessageSquare, MessageSquarePlus, Paperclip, Paintbrush, Reply,
   PanelBottom, PanelRight, FolderClosed, Pause, Play, Plus, RotateCcw, RotateCw, Save, Search, Send, Sheet,
-  Sparkles, StopCircle, Sun, Table2, Target, Type, X, Puzzle, Clock3, Ellipsis,
+  Sparkles, StopCircle, Sun, Table2, Target, Type, X, Puzzle, Clock3, Ellipsis, UsersRound,
 } from 'lucide-react';
 import { parseCsv, stringifyCsv } from './lib/csv.js';
 import { WORK_MODES, workMode } from './lib/modes.js';
@@ -27,6 +27,7 @@ import { sameLocation, recordLocation, findLocation } from './lib/navigation.js'
 import { Dashboard, ModeIcon, RecentPanel } from './components/workbench-panels.jsx';
 import { canManageRecentTask } from './lib/recent-tasks.js';
 import { PluginCenterPanel, ScheduledTasksPanel } from './components/task-panels.jsx';
+import { TeamPanel } from './components/team-panel.jsx';
 import { SettingsPanel } from './components/settings-panel.jsx';
 import { ModelConnectionDialog } from './components/model-connection-dialog.jsx';
 import { MessageTimeline } from './components/message-timeline.jsx';
@@ -78,6 +79,7 @@ const NAVIGATION = [
   { id: 'assistant', label: '项目', icon: FolderOpen },
   { id: 'recent', label: '最近', icon: Clock3 },
   { id: 'tasks', label: '定时任务', icon: CalendarClock },
+  { id: 'team', label: '团队任务', icon: UsersRound },
   { id: 'plugins', label: '插件', icon: Puzzle },
   { id: 'skills', label: '技能', icon: BookOpen },
   { id: 'tools', label: '工具与操作', icon: Braces },
@@ -569,7 +571,8 @@ function App() {
       const composerDraft = unsent?.draft?.trim()
         ? { text: unsent.draft, projectId: unsent.projectId, mode: unsent.mode, planMode: unsent.planMode,
           reasoningEffort: unsent.reasoningEffort, model: unsent.model, modelMode: unsent.modelMode,
-          modelSelection: unsent.modelSelection, modelArchitecture: unsent.modelArchitecture, draftOutputKind: unsent.draftOutputKind }
+          modelSelection: unsent.modelSelection, modelArchitecture: unsent.modelArchitecture, draftOutputKind: unsent.draftOutputKind,
+          teamTask: unsent.teamTask }
         : undefined;
       return window.scodex.completeClose({ final, unsavedFiles: closeSnapshotRef.current.unsavedFiles,
         library: library && { ...library, composerDraft } });
@@ -612,6 +615,11 @@ function App() {
       setPreferences(state.preferences);
       setAgentSettings(state.agentSettings || DEFAULT_AGENT_SETTINGS);
       if (state.historyError) { setHistoryStatus('error'); showNotice(state.historyError); }
+      else if (state.startupMoveRecovery?.blocked) {
+        showNotice('有 ' + state.startupMoveRecovery.blocked + ' 批中断的文件移动待核对。请检查原任务与项目权限后重开。');
+      } else if (state.startupMoveRecovery?.restored) {
+        showNotice('已恢复 ' + state.startupMoveRecovery.restored + ' 批中断的文件移动。');
+      }
       setApiState(state.hasCredential ? 'configured' : 'missing');
     }).catch((error) => showNotice(readableError(error)));
     Promise.all([window.scodex.listSkills(), window.scodex.listPlugins(), window.scodex.getLocalCapabilities()]).then(([items, pluginItems, capabilityItems]) => {
@@ -773,7 +781,7 @@ function App() {
     if (!library || !appState || appState.historyError || storageBusy) return;
     let current = true;
     setHistoryStatus('saving');
-    const timer = window.setTimeout(() => { if (storageBusyRef.current) return; window.scodex.saveHistory(library)
+    const timer = window.setTimeout(() => { if (storageBusyRef.current) return; window.scodex.saveHistory(libraryRef.current)
       .then(() => { if (current) setHistoryStatus('saved'); })
       .catch((error) => { if (current) { setHistoryStatus('error'); showNotice(readableError(error)); } }); }, anySending ? 450 : 100);
     return () => { current = false; window.clearTimeout(timer); };
@@ -1206,9 +1214,10 @@ function App() {
     .then(() => showNotice(`已在当前工作区打开 ${preferences.terminalShell === 'cmd' ? '命令提示符' : 'PowerShell'}`))
     .catch((error) => showNotice(readableError(error)));
 
-  const openChatDraft = (projectId = sidebarProjectId || '') => {
+  const openChatDraft = (projectId = sidebarProjectId || '', draft = '', teamTask) => {
     if (attachmentReading.current || storageBusyRef.current || submittingDraft.current || !libraryRef.current) return false;
-    setChatDraft({ ...newChatRecord(projectId, preferences.defaultMode), reasoningEffort: agentSettings.defaultReasoningEffort });
+    setChatDraft({ ...newChatRecord(projectId, preferences.defaultMode), draft, reasoningEffort: agentSettings.defaultReasoningEffort,
+      ...(teamTask && { teamTask }) });
     setActiveView('assistant');
     if (preferences.defaultFullView) savePreferences({ browserPanelOpen: false, railCollapsed: true });
     requestAnimationFrame(() => composerInputRef.current?.focus());
@@ -1216,6 +1225,30 @@ function App() {
   };
   const newConversation = () => openChatDraft();
   const newProjectlessConversation = () => openChatDraft('');
+  const continueTeamTask = async (task, projectName, account) => {
+    const teamTask = { projectId: task.projectId, taskId: task.id, account };
+    const matchesTask = link => link?.taskId === teamTask.taskId && link.projectId === teamTask.projectId && link.account === account;
+    const pending = chatDraftRef.current;
+    if (matchesTask(pending?.teamTask)) {
+      setActiveView('assistant');
+      requestAnimationFrame(() => composerInputRef.current?.focus());
+      return;
+    }
+    const buffer = composerSnapshotRef.current?.value;
+    if (pending && (pending.draft?.trim() || buffer?.attachments.length || buffer?.imageAttachments.length || buffer?.fileContext || buffer?.activeSkill)) {
+      showNotice('请先处理现有的新聊天草稿，再带入团队任务。');
+      return;
+    }
+    const saved = libraryRef.current?.conversations.find(chat => matchesTask(chat.teamTask));
+    if (saved) {
+      if (saved.archivedAt) showNotice('此团队聊天已归档，请在全部聊天中取消归档后继续。');
+      else await selectConversation(saved.id);
+      return;
+    }
+    const returned = task.history.find(event => event.action === 'returned');
+    const draft = [`团队项目：${projectName}\n任务：${task.title}`, task.instructions, returned?.note && `退回意见：${returned.note}`].filter(Boolean).join('\n\n');
+    if (!openChatDraft('', draft, teamTask)) showNotice('当前无法打开新聊天，请在操作结束后重试。');
+  };
 
   const selectConversation = async (id, messageId, recentDestination) => {
     if (attachmentReading.current || storageBusyRef.current || submittingDraft.current) return;
@@ -2353,6 +2386,7 @@ function App() {
       mode: requestMode, executionEnabled, modelMode: requestModelMode, model: requestModel, modelArchitecture: requestArchitecture, runtimeNarrative: true };
     if (compactOnly) { userEntry.contextAction = true; assistantEntry.contextAction = true; }
     const requestProjectId = targetChat.projectId || '';
+    if (targetChat.teamTask && !requestProjectId) throw Error('请先选择此团队任务使用的本地项目。');
     let requestWorkspace = workspaceRoot;
     if (newDraft) {
       if (appState?.historyError) throw Error(appState.historyError);
@@ -2379,8 +2413,27 @@ function App() {
       const entries = [userEntry, assistantEntry];
       const record = { ...newDraft, title: firstMessageTitle(entries), mode: requestMode, createdAt: userEntry.createdAt,
         updatedAt: userEntry.createdAt, draft: '', draftOutputKind: undefined, messages: entries };
-      setLibrary(current => ({ ...current, activeId: record.id, conversations: [record, ...current.conversations] }));
-      setChatDraft(null);
+      const addRecord = current => ({ ...current, activeId: record.id, conversations: [record, ...current.conversations] });
+      if (record.teamTask) {
+        submittingDraft.current = newDraft.id;
+        setDraftSubmitting(true);
+        storageBusyRef.current = true;
+        const save = window.scodex.saveHistory(addRecord(libraryRef.current), record.id);
+        storageOperationRef.current = save;
+        try {
+          await save;
+          setLibrary(addRecord);
+          setChatDraft(null);
+        } finally {
+          if (storageOperationRef.current === save) storageOperationRef.current = null;
+          storageBusyRef.current = false;
+          submittingDraft.current = null;
+          setDraftSubmitting(false);
+        }
+      } else {
+        setLibrary(addRecord);
+        setChatDraft(null);
+      }
     } else if (replay) updateChat(chat => ({ messages: [...targetMessages, userEntry, assistantEntry], queuePaused: true,
       ...(chat.replyTo && !targetMessages.some(item => item.id === chat.replyTo.messageId) ? { replyTo: undefined } : {}) }), targetChat.id);
     else if (resuming) setMessages(current => current.map(item => item.id === requestId ? assistantEntry : item), targetChat.id);
@@ -2406,6 +2459,7 @@ function App() {
         requestId,
         conversationId: targetChat.id,
         projectId: requestProjectId,
+        ...(targetChat.teamTask && { teamTaskChat: true }),
         executionEnabled,
         ...(handoff ? { requestKind: 'collaboration' } : replayAction ? { requestKind: 'revision' } : {}),
         mode: requestMode,
@@ -3168,7 +3222,7 @@ function App() {
               {currentRequest?.handoffDetail && <p className="composer-handoff-status" role="status" data-state={currentRequest.handoffState}>{currentRequest.handoffDetail}</p>}
               {composerMode === 'plan' && <p className="composer-handoff-status" role="status">计划模式 · 只读，输入 /plan 退出</p>}
               {chatDraft && <ChatDraftScope key={chatDraft.id} projects={sortedProjects} projectId={composerProjectId}
-                disabled={draftSubmitting || storageBusy || attachmentLoading} onProject={chooseDraftProject}
+                requireProject={Boolean(chatDraft.teamTask)} disabled={draftSubmitting || storageBusy || attachmentLoading} onProject={chooseDraftProject}
                 onCreate={trigger => openProjectDialog(chatDraft.id, trigger)} />}
               <div className="composer-status-row">
                 {currentRequest?.pendingModel ? <span className="executor-switch-status" role="status">{currentRequest.paused ? '恢复后接续' : '待接续'} · {currentRequest.pendingModel} · {architectureRouting.ARCHITECTURE_NAMES[currentRequest.pendingArchitecture]}</span>
@@ -3396,6 +3450,7 @@ function App() {
         {activeView === 'git' && <GitPanel workspaceRoot={workspaceRoot} blocked={anySending || storageBusy || fileDirty || tableDirty || imageDirty} branchPrefix={preferences.gitBranchPrefix} draftPullRequest={preferences.gitDraftPullRequest} mergeMethod={preferences.gitMergeMethod} forcePushEnabled={preferences.gitForcePush} onOpenFile={openWorkspaceFile} onOpenWorktree={openManagedWorktree} />}
         {activeView === 'tools' && <ToolsPanel inventory={inventory} shortcuts={shortcutBindings} loading={inventoryBusy} error={inventoryError} onRefresh={refreshSkills} onAction={runToolAction} onRevealSource={(id) => window.scodex.revealCapabilitySource(id).catch((error) => showNotice(readableError(error)))} />}
         {activeView === 'tasks' && <ScheduledTasksPanel state={scheduledState} projects={appState?.projects || []} activeProjectId={appState?.activeProjectId || ''} backgroundBusy={scheduledBackgroundBusy} onBackground={setScheduledBackgroundEnabled} onRefresh={refreshScheduledTasks} onCreate={(input) => saveScheduledTask(input)} onUpdate={(id, input) => saveScheduledTask(input, id)} onRemove={removeScheduledTask} onEnable={setScheduledTaskEnabled} onRun={runScheduledTask} />}
+        {activeView === 'team' && <TeamPanel onContinue={continueTeamTask} />}
         {['plugins', 'skills', 'mcp'].includes(activeView) && <PluginCenterPanel key={activeView === 'mcp' ? 'mcp' : 'extensions'} section={activeView} skills={skills} plugins={plugins} preferences={preferences} selectedSkill={selectedSkill} activeSkill={activeSkill} onSelectSkill={setSelectedSkill} onToggleSkill={toggleSkill} onRefresh={refreshSkills} onInstallSkill={() => window.scodex.installSkill().then((installed) => installed && refreshSkills()).catch((error) => showNotice(readableError(error)))} onOpenConfig={() => window.scodex.openPluginConfig().catch((error) => showNotice(readableError(error)))} onUseSkill={selectSkill} onUseMcpContext={useMcpContext} />}
         {activeView === 'settings' && <SettingsPanel onPreviewConfetti={previewConfetti} onAppSync={synchronizeApp} onImportClaude={importClaudeChats} onSyncClaude={syncClaudeChats} claudeSyncState={claudeSyncState} onOpenWorktree={openManagedWorktree} onOpenMini={() => openTargetWindow('chat', library?.activeId, 'mini')} onEnvironmentSaved={() => setEnvironmentRefreshKey(value => value + 1)} initialCategory={settingsSection} onModelConnectionSaved={modelConnectionSaved} onSupabaseSyncSaved={supabaseSyncSaved} onModalChange={setSettingsDialogOpen} library={library} chatBusy={anySending || storageBusy} onManageChats={manageStoredChats} appState={appState} workspaceRoot={workspaceRoot} preferences={preferences} resolvedTheme={resolvedTheme} agentSettings={agentSettings} onPreference={savePreferences} onAgentSetting={saveAgentSettings} onPermissionMode={(mode) => changePermissionMode(mode, null)} onIntegrationUpdate={saveIntegrationConfig} onPluginEnabled={setCodexPluginEnabled} onConfigureConversationStorage={configureChatStorage} onOpenCodexConfig={(scope) => window.scodex.openCodexConfig(scope).catch((error) => showNotice(readableError(error)))} onDiagnoseCodex={() => window.scodex.diagnoseCodex()} onOpenCodexDiagnostic={() => window.scodex.openCodexDiagnostic().catch((error) => showNotice(readableError(error)))} onUpdateCodex={() => window.scodex.updateCodex()} onReinstallTools={() => window.scodex.reinstallWorkspaceTools()} onChooseWorkspace={handleChooseWorkspace} onReveal={revealWorkspace} onCopyPath={() => navigator.clipboard.writeText(workspaceRoot).then(() => showNotice('工作区路径已复制')).catch(() => showNotice('复制失败'))} onRefreshSkills={refreshSkills} skills={skills} inventory={inventory} connectionLabel={apiStateLabel(apiState, appState?.hasCredential)} onView={navigateView} />}
         {(bottomDock.open || bottomDock.terminal) && <section className="workbench-bottom-dock" aria-label="底部面板" hidden={!bottomDock.open || activeView === 'settings'}>

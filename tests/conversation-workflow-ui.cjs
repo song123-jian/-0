@@ -2,6 +2,7 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const os = require('node:os');
 const crypto = require('node:crypto');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
@@ -13,7 +14,7 @@ const root = path.resolve(__dirname, '..'), version = process.env.SCODEX_WORKFLO
 if (!['full', 'remaining', 'final', 'layout', 'storage', 'recovery', 'editor-settings', 'follow-up', 'composer-layout'].includes(scope)) throw Error('Unknown workflow verification scope');
 const executable = path.resolve(process.env.SCODEX_WORKFLOW_EXE || path.join(root, `release/Scodex-Workbench-${version}/win-unpacked/Scodex工作台.exe`));
 const output = path.resolve(process.env.SCODEX_WORKFLOW_OUTPUT || path.join(root, `release/workflow-session-${version}/candidate-ui`));
-const tempRoot = path.resolve(process.env.SystemRoot || 'C:\\Windows', 'Temp');
+const tempRoot = os.tmpdir();
 const fixture = path.join(tempRoot, 'scodex-workflow-' + crypto.randomUUID());
 const profile = path.join(fixture, 'profile'), home = path.join(fixture, 'home'), workspace = path.join(fixture, 'project');
 const secondWorkspace = path.join(fixture, 'second-project');

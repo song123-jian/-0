@@ -1,10 +1,21 @@
 # 项目交接
 
+<a id="scodex-1-3-188-source-candidate"></a>
+## Scodex 1.3.188 source candidate handoff (2026-12-09)
+
+| Requirement | State and changes | Evidence and continuation | Status |
+| --- | --- | --- | --- |
+| Source update | Synchronized 55 application, test, and guide files from the 1.3.180 `main` baseline `431c804a141f1bf8b48b60ec2ade99546968edf4`. The source delta adds 4,685 lines and removes 159 lines before handoff records. | Adds previewed and recoverable project file moves, resumable task-file undo, managed storage defaults, office file changes, and team desktop/CLI workflows. | Successful |
+| Team workflow | Adds member sign-in, project membership, task assignment and status filters, chat continuation, file submissions, version history, approval, and downloads. Updates the in-app guide. | See `TEST_HANDOFF.md#scodex-1-3-188-desktop-candidate`. | Successful |
+| Publication | Source-only update for GitHub `song123-jian/-0`, branch `main`. Installer, model weights, bundled runtime, and local test fixtures are excluded. | Final commit and remote `main` verification will be recorded after push. | Pending remote verification |
+| Installed program | Local installed entry remains 1.3.187.0. Version 1.3.188 is the tested candidate and was not installed over the local program. | Local entry SHA-256 `BF533D9C64F90DE5CEEAB32BE5FB4ADCB8BCA451242821D1459B039EDEF827F7`. | Successful |
+| Remaining validation | Physical cleanup, automation first-run evidence, cross-device identity, organization isolation, and capacity are not covered by this handoff. | Continue from the local migration plan. | Not tested |
+
 ## 1.3.180 最近任务批量归档与恢复
 
-Scodex 1.3.180 Windows x64 目录版是本机当前入口。「最近 → 批量管理」可勾选当前范围内的对话并归档。「已归档聊天 → 批量管理」可恢复选中项。「项目范围」设为「所有项目及普通对话」时可跨项目操作。正式资料位于 `D:\cx\Scodex\Local\scodex-workbench`。[D 盘快捷方式](../../Scodex工作台.lnk) · [正式程序](../release/Scodex-Workbench-1.3.180-verified/win-unpacked/Scodex工作台.exe)
+本节记录 2026-12-08 验收的 Scodex 1.3.180 Windows x64 目录版及当时的入口状态。「最近 → 批量管理」可勾选当前范围内的对话并归档。「已归档聊天 → 批量管理」可恢复选中项。「项目范围」设为「所有项目及普通对话」时可跨项目操作。正式资料位于 `D:\cx\Scodex\Local\scodex-workbench`。[D 盘快捷方式](../../Scodex工作台.lnk) · [正式程序](../release/Scodex-Workbench-1.3.180-verified/win-unpacked/Scodex工作台.exe)
 
-| 范围 | 当前状态与证据 |
+| 范围 | 验收状态与证据 |
 | --- | --- |
 | 批量任务管理 | 筛选、搜索、归档视图切换清空勾选。运行中和含待发队列的对话无法归档，有任务运行时暂停批量提交。持久化成功后更新列表，写入失败时保留当前选择。对话、项目归属及产物保留。[任务列表](../src/components/workbench-panels.jsx) · [聊天存储操作](../src/workbench.jsx) |
 | 构建与入口 | 按项目补丁版本规则由 1.3.179 升至 1.3.180，PE 版本 1.3.180.0。使用 D 盘 Node 24.17.0、Electron 45.0.0 和 Electron Builder 26.15.3 构建 Windows x64 目录包。D 盘快捷方式切换到新版，已指向新版的开始菜单入口经回读核对。两条入口经隔离 Shell 启动均进入 1.3.180。[构建日志](../release/workbench-1.3.180/packaging.log) · [启动与回退记录](../release/workbench-1.3.180/launch-switch.json) |

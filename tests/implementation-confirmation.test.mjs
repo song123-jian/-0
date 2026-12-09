@@ -42,6 +42,18 @@ test('explicit prohibition of all edits remains read-only', () => {
   }
 });
 
+test('a preview-only move remains read-only while an explicit move can run', () => {
+  for (const prompt of ['只预览将计划.txt移动到项目上一级目录的计划.txt。', '请仅预览移动项目文件的清单。']) {
+    const mode = inferWorkMode(prompt);
+    assert.equal(isImplementationRequest(prompt), false);
+    assert.equal(isClearlyReadOnlyRequest(prompt, mode), true);
+    assert.equal(requiresToolExecution(prompt, mode), false);
+  }
+  const approval = '先预览，再执行项目文件的批量移动。';
+  assert.equal(isImplementationRequest(approval), true);
+  assert.equal(isClearlyReadOnlyRequest(approval, 'code'), false);
+});
+
 const history = [
   { id: 'original', role: 'user', mode: 'plan', content: '修复 src/calculator.cjs 加法并运行测试，保留原有中文。' },
   { id: 'proposal', role: 'assistant', mode: 'plan', content: '推荐第一版：把 a-b 改为 a+b；运行 node tests/check.cjs。' },

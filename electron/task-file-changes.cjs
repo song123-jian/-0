@@ -22,6 +22,52 @@ async function read(target) {
   } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
   finally { await handle?.close(); }
 }
+const decode = value => value === null ? null : Buffer.from(value, 'base64');
+const identity = info => info ? info.dev + ':' + info.ino : null;
+const undoPending = record => !record.undone && record.files.some(item => item.restored || item.undoStep);
+const undoConflict = item => Error('文件已被后续修改，撤销已停止：' + item.relative);
+const stagingConflict = target => Error('撤销暂存文件需要核对：' + target);
+
+async function undoFileState(target) {
+  const stat = () => fs.lstat(target, { bigint: true }).catch(error => {
+    if (error.code === 'ENOENT') return null;
+    throw error;
+  });
+  await validateSnapshotParent(target);
+  const initial = await stat();
+  if (!initial) return null;
+  const content = await read(target);
+  const named = await stat();
+  if (content === null || !named || identity(named) !== identity(initial) ||
+      named.mtimeNs !== initial.mtimeNs || named.ctimeNs !== initial.ctimeNs || named.size !== initial.size) {
+    throw Error('核对撤销状态时文件发生变化：' + target);
+  }
+  return { identity: identity(named), hash: hash(content) };
+}
+
+function undoStagingPath(item) {
+  if (!item.undoStep.stagingId) return null;
+  if (!/^[0-9a-f-]{36}$/i.test(item.undoStep.stagingId)) throw Error('撤销暂存记录格式无效。');
+  return path.join(path.dirname(item.target), '.scodex-undo-' + item.undoStep.stagingId + '.tmp');
+}
+
+async function inspectUndoStep(item, current) {
+  const { original, replacement } = item.undoStep;
+  const before = hash(decode(item.before));
+  const applied = before === null
+    ? current === null
+    : replacement != null && current?.identity === replacement && current.hash === before;
+  if (!applied && ((current?.identity ?? null) !== original || (current?.hash ?? null) !== hash(decode(item.after)))) {
+    throw undoConflict(item);
+  }
+  const staging = undoStagingPath(item);
+  const staged = staging && await undoFileState(staging);
+  if (staged && (staged.identity !== replacement || staged.hash !== before) || staging && !applied && replacement && !staged) {
+    throw stagingConflict(staging);
+  }
+  return { applied, staging: staged ? staging : null };
+}
+
 function lines(buffer) { if (buffer === null || !buffer.length) return []; const text = new TextDecoder('utf-8', { fatal: true }).decode(buffer); if (text.includes('\0')) throw Error('binary'); const result = text.replace(/\r\n/g, '\n').split('\n'); if (result.at(-1) === '') result.pop(); return result; }
 function lineCount(buffer) { try { return lines(buffer).length; } catch { return null; } }
 function difference(before, after) {
@@ -52,12 +98,24 @@ async function observeCommit(target, commit) {
   let before; try { before = await read(target); } catch { tracker.warn('部分大文件未记录，不能撤销未记录的文件。'); return commit(); }
   try { return await commit(); } finally { try { tracker.record(target, before, await read(target)); } catch { tracker.warn('部分文件无法记录，不能撤销未记录的文件。'); } }
 }
+function recordCommittedFiles(files, warning) {
+  const tracker = context.getStore();
+  if (!tracker) return;
+  if (warning) tracker.warn(warning);
+  for (const { target, before, after } of files) tracker.record(target, before, after);
+}
 function createTaskFileChanges(directory, { encryption, sensitive = () => false, protectedPaths = [], scanLimits = {} } = {}) {
   const busy = new Set();
   function file(id) { if (!/^[0-9a-f-]{36}$/i.test(id || '')) throw Error('无效的任务修改记录'); return path.join(directory, id + '.bin'); }
-  async function save(record) { if (!encryption?.isEncryptionAvailable()) throw Error('系统加密不可用，未保存撤销记录'); await fs.mkdir(directory, { recursive: true }); const destination = file(record.id), temporary = destination + '.tmp'; await fs.writeFile(temporary, encryption.encryptString(JSON.stringify(record))); await fs.rename(temporary, destination); }
+  async function save(record) {
+    if (!encryption?.isEncryptionAvailable()) throw Error('系统加密不可用，未保存撤销记录');
+    await fs.mkdir(directory, { recursive: true });
+    const destination = file(record.id), temporary = destination + '.tmp';
+    await fs.writeFile(temporary, encryption.encryptString(JSON.stringify(record)), { flush: true });
+    await fs.rename(temporary, destination);
+  }
   async function load(id) { const target = file(id); if ((await fs.stat(target)).size > 48 * 1024 * 1024) throw Error('文件修改记录超过读取限制'); return JSON.parse(encryption.decryptString(await fs.readFile(target))); }
-  function summary(record) { return { id: record.id, undone: !!record.undone, warning: record.warning || '', ...(record.coverage ? { coverage: record.coverage } : {}), files: record.files.map(item => ({ path: item.relative, ...(item.counts || difference(item.before === null ? null : Buffer.from(item.before, 'base64'), item.after === null ? null : Buffer.from(item.after, 'base64'))), kind: item.before === null ? 'added' : item.after === null ? 'deleted' : 'modified' })).map(({ diff, ...item }) => item) }; }
+  function summary(record) { return { id: record.id, undone: !!record.undone, undoPending: undoPending(record), warning: record.warning || '', ...(record.coverage ? { coverage: record.coverage } : {}), files: record.files.map(item => ({ path: item.relative, ...(item.counts || difference(decode(item.before), decode(item.after))), kind: item.before === null ? 'added' : item.after === null ? 'deleted' : 'modified' })).map(({ diff, ...item }) => item) }; }
   function begin(id, workspaceRoot, conversationId, seed = null) {
     const changes = new Map(), warnings = new Set();
     let total = 0, warning = '', reviewWarning = '';
@@ -66,12 +124,13 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
     const commandSnapshots = createCommandSnapshot({ root: workspaceRoot, directory: path.join(directory, 'scan-' + id),
       encryption, read, sensitive, protectedPaths, warn, warnReview, limits: scanLimits });
     const record = (target, before, after) => {
-      if (hash(before) === hash(after)) return; const prior = changes.get(target);
+      if (hash(before) === hash(after)) return;
+      const key = fileKey(target), prior = changes.get(key);
       if (prior && hash(prior.after) !== hash(before)) { warnReview('文件在任务期间被其他操作修改；撤销已停用，请查看差异。'); prior.conflict = true; }
       const size = ((prior ? prior.before : before)?.length || 0) + (after?.length || 0);
       const previousSize = prior ? (prior.before?.length || 0) + (prior.after?.length || 0) : 0;
       if (total - previousSize + size > MAX_TOTAL || changes.size >= 100 && !prior) { warnReview('修改记录达到容量限制，未记录的文件不能撤销。'); return; }
-      total = total - previousSize + size; changes.set(target, { before: prior ? prior.before : before, after, conflict: prior?.conflict || false });
+      total = total - previousSize + size; changes.set(key, { target: prior?.target || target, before: prior ? prior.before : before, after, conflict: prior?.conflict || false });
     };
     if (seed) {
       for (const item of seed.files) record(item.target, item.before === null ? null : Buffer.from(item.before, 'base64'), item.after === null ? null : Buffer.from(item.after, 'base64'));
@@ -82,7 +141,8 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
     const tracker = { record, warn: warnReview, async run(action) { return context.run(tracker, action); },
       async snapshot() {
         const files = [];
-        for (const [target, item] of changes) {
+        for (const item of changes.values()) {
+          const { target } = item;
           if (hash(item.before) === hash(item.after)) continue;
           let actual;
           try { actual = await read(target); } catch { warnReview('部分修改无法回读，实际差异尚未完整核验。'); continue; }
@@ -93,7 +153,7 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
           coverage: { ...commandSnapshots.coverage } };
       },
       async command(action, options = {}) {
-        const targets = [...new Set([...changes.keys(), ...(options.reviewPaths || []).map(relative => path.resolve(workspaceRoot, relative))])];
+        const targets = [...new Set([...changes.values()].map(item => item.target).concat((options.reviewPaths || []).map(relative => path.resolve(workspaceRoot, relative))))];
         const before = await commandSnapshots.snapshot({ ...options, targets });
         if (options.signal?.aborted) throw Error('任务已停止。');
         commandSnapshots.coverage.commands++;
@@ -103,7 +163,7 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
           await commandSnapshots.compare(before, after, record);
         }
       },
-      async finish() { try { const files = [...changes].filter(([, item]) => hash(item.before) !== hash(item.after)).map(([target, item]) => ({ target, relative: path.relative(workspaceRoot, target).replaceAll('\\', '/'), before: item.before === null ? null : item.before.toString('base64'), after: item.after === null ? null : item.after.toString('base64'), conflict: item.conflict, counts: (({ added, removed }) => ({ added, removed }))(difference(item.before, item.after)) })); if (!files.length && !warning) return null; const value = { id, workspaceRoot, conversationId, warning, reviewWarning, files, coverage: commandSnapshots.coverage }; try { await save(value); } catch { return { ...summary(value), unavailable: true, warning: '无法保存加密记录；撤销与完整差异不可用。' }; } return summary(value); } finally { await commandSnapshots.close(); } } }; return tracker;
+      async finish() { try { const files = [...changes.values()].filter(item => hash(item.before) !== hash(item.after)).map(({ target, ...item }) => ({ target, relative: path.relative(workspaceRoot, target).replaceAll('\\', '/'), before: item.before === null ? null : item.before.toString('base64'), after: item.after === null ? null : item.after.toString('base64'), conflict: item.conflict, counts: (({ added, removed }) => ({ added, removed }))(difference(item.before, item.after)) })); if (!files.length && !warning) return null; const value = { id, workspaceRoot, conversationId, warning, reviewWarning, files, coverage: commandSnapshots.coverage }; try { await save(value); } catch { return { ...summary(value), unavailable: true, warning: '无法保存加密记录；撤销与完整差异不可用。' }; } return summary(value); } finally { await commandSnapshots.close(); } } }; return tracker;
   }
   function savedReviewWarning(record) {
     if (typeof record.reviewWarning === 'string') return record.reviewWarning;
@@ -119,7 +179,7 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
     if (record.conversationId !== conversationId) throw Error('记录不属于此对话');
     if (expectedRoot && path.relative(expectedRoot, record.workspaceRoot)) throw Error('记录不属于当前工作区');
     if (summaryOnly) return summary(record);
-    return { id: record.id, undone: !!record.undone, warning: record.warning || '', coverage: record.coverage,
+    return { id: record.id, undone: !!record.undone, undoPending: undoPending(record), warning: record.warning || '', coverage: record.coverage,
       files: record.files.map(item => ({ path: item.relative, ...difference(item.before === null ? null : Buffer.from(item.before, 'base64'), item.after === null ? null : Buffer.from(item.after, 'base64')) })) };
   }
   async function resumeReview(id, conversationId, workspaceRoot) {
@@ -149,7 +209,7 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
     const root = path.resolve(workspaceRoot), previous = new Map();
     for (const record of records) {
       if (record.conversationId !== conversationId || fileKey(path.resolve(record.workspaceRoot)) !== fileKey(root)) throw Error('修改记录不属于当前对话或项目。');
-      if (record.undone || record.files.some(item => item.restored)) throw Error('上次修改记录已执行撤销，请核对当前文件后再接续。');
+      if (record.undone || undoPending(record)) throw Error('上次修改记录已执行撤销，请核对当前文件后再接续。');
       const conflict = record.files.find(item => item.conflict);
       if (conflict) throw Error('上次修改记录存在并发改动，请先核对：' + conflict.relative);
       for (const item of record.files) {
@@ -168,6 +228,63 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
     }
     return previous;
   }
+  async function restoreUndoItem(record, item, validate) {
+    const before = decode(item.before);
+    await validate(item.target, record.workspaceRoot);
+    const current = await undoFileState(item.target);
+    if (!item.undoStep) {
+      if ((current?.hash ?? null) !== hash(decode(item.after))) throw undoConflict(item);
+      item.undoStep = {
+        original: current?.identity ?? null,
+        stagingId: before === null ? null : crypto.randomUUID(),
+        replacement: null,
+      };
+      await save(record);
+    }
+    await inspectUndoStep(item, current);
+    if (before !== null && !item.undoStep.replacement) {
+      // The intended name is on disk before staging. Unknown or changed stages
+      // stay in place for inspection. Only a recorded identity can be published.
+      const staging = undoStagingPath(item);
+      await fs.mkdir(path.dirname(item.target), { recursive: true });
+      await validateSnapshotParent(staging);
+      const handle = await fs.open(staging, 'wx', 0o600);
+      let created;
+      try {
+        try {
+          created = identity(await handle.stat({ bigint: true }));
+          await handle.writeFile(before);
+          await handle.sync();
+        } finally { await handle.close(); }
+        item.undoStep.replacement = created;
+        await save(record);
+      } catch (error) {
+        // A normal error can release a stage we still own. A subsequent retry
+        // must also tolerate a failed save whose durable state is earlier.
+        if (!item.undoStep.replacement && created) {
+          await validateSnapshotParent(staging);
+          const named = await fs.lstat(staging, { bigint: true }).catch(() => null);
+          if (identity(named) === created) await fs.unlink(staging).catch(() => {});
+        }
+        throw error;
+      }
+    }
+    await validate(item.target, record.workspaceRoot);
+    const pending = await inspectUndoStep(item, await undoFileState(item.target));
+    if (!pending.applied) {
+      if (before === null) await fs.unlink(item.target);
+      else if (item.after === null) await fs.link(pending.staging, item.target);
+      else await fs.rename(pending.staging, item.target);
+    }
+    const updated = await undoFileState(item.target);
+    const confirmed = await inspectUndoStep(item, updated);
+    if (!confirmed.applied) throw Error('撤销后回读未通过：' + item.relative);
+    if (confirmed.staging) await fs.unlink(confirmed.staging);
+    delete item.undoStep;
+    item.restored = true;
+    await save(record);
+  }
+
   async function undoMany(ids, { conversationId, validate, withCommit }) {
     if (!Array.isArray(ids) || ids.some(id => typeof id !== 'string')) throw Error('无效的任务修改记录');
     const unique = [...new Set(ids)];
@@ -182,13 +299,9 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
         records.push(record);
       }
       const pending = records.filter(record => !record.undone);
-      const targets = [...new Set(pending.flatMap(record => record.files.filter(item => !item.restored).map(item => item.target)))].sort();
-      const decode = value => value === null ? null : Buffer.from(value, 'base64');
-      const key = target => process.platform === 'win32' ? path.resolve(target).toLowerCase() : path.resolve(target);
-      async function verify(item, record) {
-        await validate(item.target, record.workspaceRoot);
-        if (hash(await read(item.target)) !== hash(decode(item.after))) throw Error('文件已被后续修改，撤销已停止：' + item.relative);
-      }
+      const key = target => fileKey(path.resolve(target));
+      const targets = [...new Map(pending.flatMap(record => record.files.filter(item => !item.restored)
+        .map(item => [key(item.target), item.target]))).values()].sort();
       const lock = async index => {
         if (index < targets.length) return withCommit(targets[index], () => lock(index + 1));
         // Simulate the complete reverse chain before changing any file. Later
@@ -197,29 +310,17 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
         for (const record of pending) for (const item of record.files.filter(item => !item.restored)) {
           await validate(item.target, record.workspaceRoot);
           const target = key(item.target);
-          if (!expected.has(target)) expected.set(target, hash(await read(item.target)));
-          if (expected.get(target) !== hash(decode(item.after))) throw Error('文件已被后续修改，撤销已停止：' + item.relative);
+          if (item.undoStep) {
+            if (expected.has(target)) throw Error('请先继续该文件上一次未完成的撤销：' + item.relative);
+            await inspectUndoStep(item, await undoFileState(item.target));
+          } else {
+            const actual = expected.has(target) ? expected.get(target) : hash(await read(item.target));
+            if (actual !== hash(decode(item.after))) throw undoConflict(item);
+          }
           expected.set(target, hash(decode(item.before)));
         }
         for (const record of pending) {
-          for (const item of record.files.filter(item => !item.restored)) {
-            await verify(item, record);
-            if (item.before === null) await fs.unlink(item.target);
-            else {
-              await fs.mkdir(path.dirname(item.target), { recursive: true });
-              await verify(item, record);
-              const temporary = item.target + '.scodex-undo-' + crypto.randomUUID() + '.tmp';
-              try {
-                await fs.writeFile(temporary, decode(item.before), { flag: 'wx' });
-                await verify(item, record);
-                if (item.after === null) { await fs.link(temporary, item.target); await fs.unlink(temporary); }
-                else await fs.rename(temporary, item.target);
-              } finally { await fs.rm(temporary, { force: true }); }
-            }
-            if (hash(await read(item.target)) !== hash(decode(item.before))) throw Error('撤销后回读未通过：' + item.relative);
-            item.restored = true;
-            await save(record);
-          }
+          for (const item of record.files.filter(item => !item.restored)) await restoreUndoItem(record, item, validate);
           record.undone = true;
           await save(record);
         }
@@ -231,4 +332,4 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
   async function undo(id, options) { return (await undoMany([id], options))[0]; }
   return { begin, resume, details, resumeReview, undo, undoMany, isBusy: () => busy.size > 0 };
 }
-module.exports = { createTaskFileChanges, observeCommit, difference };
+module.exports = { createTaskFileChanges, observeCommit, recordCommittedFiles, difference, MAX_FILE, MAX_TOTAL };

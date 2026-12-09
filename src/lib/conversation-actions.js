@@ -6,6 +6,7 @@ export function newChatRecord(projectId = '', mode = 'answer', now = new Date().
 }
 
 function createFork(source, messages, projectId, now) {
+  if (source.teamTask) throw Error('请在原团队聊天中继续任务。');
   const id = crypto.randomUUID();
   return { id, title: `${(source.title || '新对话').slice(0, 95)} · 分支`, projectId, parentId: source.id,
     createdAt: now, updatedAt: now, pinned: false, unreadResult: false, archivedAt: null, draft: '', queuePaused: true,
@@ -41,8 +42,10 @@ export function applyConversationAction(library, action, { runningIds = [], proj
   else if (['move', 'fork'].includes(action.type)) {
     const projectId = action.value || '';
     if (projectId && !projects.some(p => p.id === projectId && !p.archivedAt)) throw Error('目标项目不可用。');
-    if (action.type === 'move') patch({ projectId });
-    else { created = forkChatRecord(source, projectId, now); conversations = [created, ...conversations]; }
+    if (action.type === 'move') {
+      if (source.teamTask) throw Error('团队聊天保留首次选择的本地项目。');
+      patch({ projectId });
+    } else { created = forkChatRecord(source, projectId, now); conversations = [created, ...conversations]; }
   } else if (action.type === 'archive') patch({ archivedAt: now });
   else if (action.type === 'restore') patch({ archivedAt: null });
   else if (action.type === 'delete') conversations = conversations.filter(c => c.id !== source.id);

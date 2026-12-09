@@ -29,7 +29,7 @@ function isTextOnlyIntent(value) {
 function isReadOnlyIntent(value) {
   const text = String(value || '').trim();
   return isTextOnlyIntent(text) || waitsForImplementationApproval(text) || isPlanDraftRequest(text)
-    || /^(?:请)?(?:只|仅)(?:做)?(?:解释|说明|分析|评审|审查|总结|给出|提供|列出|制定|规划|查看)/u.test(text)
+    || /^(?:请\s*)?(?:只|仅)(?:做)?(?:解释|说明|分析|评审|审查|总结|给出|提供|列出|制定|规划|查看|预览)/u.test(text)
     || /(?:不要|无需|不需要|暂不|暂时不|先不|不许|别)\s*(?:(?:实施|执行|动手)(?:任何(?:操作|任务)?|(?:本|该|这个)?(?:方案|计划|任务|操作))?|(?:做)?(?:任何)?(?:修改|写入|运行)(?:任何)?(?:(?:项目|程序)?(?:文件|代码|源码)|项目|程序)?)\s*(?=[，,。.!！?？；;：:]|$)/u.test(text)
     || /^(?:请\s*)?(?:不要|别|暂不|暂时不|不用|不必|无需|不需要)\s*(?:再\s*)?(?:按(?:照)?|采用|采纳)/u.test(text)
     || /(?:吗|么|可以|行不行|可行|如何)[？?]\s*$/u.test(text)
@@ -63,7 +63,7 @@ function isImplementationRequest(value) {
 
 const shortAgreement = /^(?:好(?:的)?|可以|行|同意|确认|没问题|是的?|ok)[。.!！\s]*$/iu;
 const refinement = /(?:补充|补上|补全|完善|细化|调整|改一下|加上).{0,28}(?:方案|计划|步骤|验收标准)|(?:方案|计划|步骤|验收标准).{0,24}(?:补充|补全|完善|细化|调整)|(?:补上|补测|补充).{0,16}(?:的验收|验收条件)|^(?:(?:这个|该)?方向|(?:这版)?方案)(?:可以|可行|没问题)(?:[，,。！!]|$)/u;
-const hasExecuted = operation => operation?.status === 'succeeded' && ['write_file', 'edit_file', 'run_command'].includes(operation.name);
+const hasExecuted = operation => operation?.status === 'succeeded' && ['write_file', 'edit_file', 'move_files', 'run_command'].includes(operation.name);
 
 function planHistory(messages) {
   return (Array.isArray(messages) ? messages : []).filter(item => ['user', 'assistant'].includes(item?.role) && !item.contextAction && !item.steering);

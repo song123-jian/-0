@@ -76,6 +76,7 @@ function createScodexAppServer({ execute, onApprovalState = () => {} }) {
         throw approvalError('当前没有可用的审批窗口，操作未执行。');
       }
       if (turn.finishing || ended) throw new Error('回合已结束，操作未执行。');
+      turn.assertTeamAccess?.();
       const approvalSignal = toolSignal === signal ? signal : AbortSignal.any([signal, toolSignal]);
       approvalSignal.throwIfAborted();
       const approvalId = randomUUID();
@@ -138,6 +139,7 @@ function createScodexAppServer({ execute, onApprovalState = () => {} }) {
   function setPaused(receiver, requestId, paused) {
     const turn = ownedTurn(receiver, requestId);
     if (!turn) return false;
+    if (!paused) turn.assertTeamAccess?.();
     if (turn.pauseGate.setPaused(paused)) turn.emit({ type: paused ? 'paused' : 'resumed' });
     return true;
   }
@@ -146,6 +148,7 @@ function createScodexAppServer({ execute, onApprovalState = () => {} }) {
     for (const turn of runs.values()) {
       const pending = turn.approvals.values().next().value;
       if (turn.receiver === receiver && pending?.prompt.id === id && !turn.finishing && !turn.controller.signal.aborted) {
+        turn.assertTeamAccess?.();
         pending.finish(allowed);
         return true;
       }
