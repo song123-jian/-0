@@ -406,8 +406,9 @@ async function runAppServerSegment({ executable, tempRoot = os.tmpdir(), connect
         const endedAt = new Date().toISOString();
         const effectKey = status === 'succeeded' && data.ok === true ? completedEffectKey(name, args, workspaceRoot) : null;
         if (!replay && status === 'succeeded' && data.ok !== false && (!NON_IMPLEMENTATION_TOOLS.has(name) || isImplementationEvidence(name, data))) implementationActions++;
-        if (status === 'succeeded' && data.ok === true || name === 'run_command' && status === 'failed') {
-          verification?.record(name, activity?.path || data.path || args.path, data.exitCode ?? activity?.exitCode, status, endedAt, args.command);
+        if (!replay && (name === 'edit_files' || status === 'succeeded' && data.ok === true || name === 'run_command' && status === 'failed')) {
+          verification?.recordOperation({ name, path: activity?.path || data.path || args.path, changedPaths: activity?.changedPaths,
+            exitCode: data.exitCode ?? activity?.exitCode, status, endedAt, command: args.command });
         }
         const loopRecovery = loopGuard?.observe(name, args, data, status, Boolean(replay));
         if (!loopRecovery && !replay) autoHandoff?.afterTool(name, args, data, status);

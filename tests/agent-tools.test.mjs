@@ -137,7 +137,8 @@ test('path guidance is consistent for missing files and invalid command director
 
   await assert.rejects(tools.execute('read_file', { path: 'work/missing.txt' }), error => {
     assert.match(error.message, /目标路径不存在/);
-    assert.match(error.message, /list_directory/);
+    assert.ok(error.message.includes('list_directory，参数为 {"path":"."}'));
+    assert.equal(error.code, 'ENOENT');
     assert.doesNotMatch(error.message, /ENOENT/);
     return true;
   });
@@ -361,4 +362,86 @@ test('small review index lists only authorized project metadata without loading 
   assert.ok(bounded.truncated && bounded.items.length <= 24);
   const forbidden = createAgentTools({ workspaceRoot:root, authorize: () => { throw new Error('denied'); } });
   await assert.rejects(forbidden.reviewDirectory(), /denied/);
+});
+
+const textEdit = (path, old_text, new_text) => ({ path, old_text, new_text });
+
+test('batch text preview is read-only, applies exact replacements across turns and cannot replay', async t => {
+  const changes = [], checked = [], editPreviewScope = 'batch-test-chat';
+  const { root, tools } = await fixture(t, { readOnly: true, editPreviewScope,
+    authorize: async (operation, { path }) => checked.push([operation, path]) });
+  const second = path.join(root, 'nested'); await fs.mkdir(second);
+  const targets = [path.join(root, '计划.txt'), path.join(second, 'notes.md')];
+  const before = ['头\r\n词条\r\n旧文\n尾\r\n', '原内容\n其他资料\n'];
+  await Promise.all(targets.map((target, index) => fs.writeFile(target, before[index])));
+  const preview = await tools.execute('preview_file_edits', { edits: [
+    textEdit('计划.txt', '词条\n旧文', '词条\n新文'), textEdit('nested/notes.md', '原内容', '新内容'),
+  ] });
+  assert.deepEqual(await Promise.all(targets.map(p => fs.readFile(p, 'utf8'))), before);
+  assert.deepEqual(checked, targets.map(p => ['file-read', p]));
+  assert.match(preview.activity.diff, /-旧文\n\+新文/);
+  assert.match(preview.activity.diff, /-原内容\n\+新内容/);
+  assert(!tools.definitions.some(tool => tool.function.name === 'edit_files'));
+  await assert.rejects(tools.execute('edit_files', { preview_id: preview.preview_id }), /只读/);
+  const otherChat = createAgentTools({ workspaceRoot: root, editPreviewScope: 'other-chat' });
+  await assert.rejects(otherChat.execute('edit_files', { preview_id: preview.preview_id }), /当前对话没有/);
+  const nextTurn = createAgentTools({ workspaceRoot: root, editPreviewScope,
+    authorize: async (operation, { path }) => checked.push([operation, path]), onFileChanged: target => changes.push(target) });
+  const result = await nextTurn.execute('edit_files', { preview_id: preview.preview_id });
+  assert.deepEqual(await Promise.all(targets.map(p => fs.readFile(p, 'utf8'))), ['头\r\n词条\r\n新文\n尾\r\n', '新内容\n其他资料\n']);
+  assert.deepEqual(result.files, preview.files.map(file => ({ path: file.path, hash: file.after_hash, verified: true })));
+  assert.deepEqual(checked.slice(2), targets.map(p => ['file-write', p]));
+  assert.deepEqual(changes, targets);
+  await assert.rejects(nextTurn.execute('edit_files', { preview_id: preview.preview_id }), /当前对话没有/);
+});
+
+test('batch text edits reject a denied, dirty or stale second file before changing the first', async t => {
+  let denied = false, dirty = false;
+  const { root, tools } = await fixture(t, { authorize: async (operation, { path: target }) => {
+    if (denied && operation === 'file-write' && target.endsWith('second.txt')) throw Error('已拒绝');
+  }, isDirty: target => dirty && target.endsWith('second.txt') });
+  const first = path.join(root, 'first.txt'), second = path.join(root, 'second.txt');
+  await fs.writeFile(first, '旧值'); await fs.writeFile(second, '旧值');
+  const preview = await tools.execute('preview_file_edits', { edits: [textEdit('first.txt', '旧值', '新值'), textEdit('second.txt', '旧值', '新值')] });
+  const apply = () => tools.execute('edit_files', { preview_id: preview.preview_id });
+  denied = true; await assert.rejects(apply(), /已拒绝/);
+  denied = false; dirty = true; await assert.rejects(apply(), /未保存编辑/);
+  dirty = false; await fs.writeFile(second, '用户修改');
+  await assert.rejects(apply(), /预览后文件或目录已变化/);
+  assert.equal(await fs.readFile(first, 'utf8'), '旧值');
+  assert.equal(await fs.readFile(second, 'utf8'), '用户修改');
+  assert.deepEqual((await fs.readdir(root)).sort(), ['first.txt', 'second.txt']);
+});
+
+test('batch edit preview rejects ambiguous, binary, duplicate, linked and out-of-scope paths', async t => {
+  const { root, tools } = await fixture(t, { fullAccess: true });
+  const file = path.join(root, 'text.txt');
+  await fs.writeFile(file, 'aaa');
+  await fs.writeFile(path.join(root, 'bytes.txt'), Buffer.from([0xff]));
+  const preview = (...edits) => tools.execute('preview_file_edits', { edits });
+  await assert.rejects(preview(textEdit('text.txt', 'aa', 'b')), /出现多次/);
+  await assert.rejects(preview(textEdit('text.txt', 'aaa', 'aaa')), /原文件相同/);
+  await assert.rejects(preview(textEdit('bytes.txt', 'a', 'b')), /UTF-8/);
+  await assert.rejects(preview(textEdit('text.txt', 'aaa', 'b'), textEdit('text.txt', 'aaa', 'b')), /重复路径/);
+  await assert.rejects(preview(textEdit('../outside.txt', 'a', 'b')), /相对文件路径/);
+  await assert.rejects(preview(textEdit(file, 'aaa', 'b')), /相对文件路径/);
+  await assert.rejects(preview(textEdit('.git/index', 'a', 'b')), /相对文件路径/);
+  await fs.link(file, path.join(root, 'alias.txt'));
+  await assert.rejects(preview(textEdit('text.txt', 'aaa', 'b')), /其他硬链接/);
+});
+
+test('interrupted batch records the saved file and leaves remaining files and no staging output', async t => {
+  const controller = new AbortController();
+  const { root, tools } = await fixture(t, { onFileChanged: () => controller.abort() });
+  const first = path.join(root, 'first.txt'), second = path.join(root, 'second.txt');
+  await fs.writeFile(first, 'old'); await fs.writeFile(second, 'old');
+  const preview = await tools.execute('preview_file_edits', { edits: [textEdit('first.txt', 'old', 'new'), textEdit('second.txt', 'old', 'new')] });
+  const result = await tools.execute('edit_files', { preview_id: preview.preview_id }, { signal: controller.signal });
+  assert.equal(result.ok, false);
+  assert.deepEqual(result.files, [{ path: 'first.txt', hash: preview.files[0].after_hash, verified: true }]);
+  assert.deepEqual(result.pending, ['second.txt']);
+  assert.equal(await fs.readFile(first, 'utf8'), 'new');
+  assert.equal(await fs.readFile(second, 'utf8'), 'old');
+  await assert.rejects(tools.execute('edit_files', { preview_id: preview.preview_id }), /当前对话没有/);
+  assert.deepEqual((await fs.readdir(root)).sort(), ['first.txt', 'second.txt']);
 });

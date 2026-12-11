@@ -13,6 +13,8 @@ assert.ok(path.basename(temporary).startsWith('scodex-sheet-ui-'));
 const profile = path.join(temporary, 'profile'), project = path.join(temporary, 'project'), fakeRoot = path.join(temporary, 'scodex');
 const only = new Set((process.env.SCODEX_SHEET_ONLY || '').split(',').filter(Boolean)), json = JSON.stringify;
 const reportFile = path.join(output, 'spreadsheet-ui-verification.json');
+const analysisWorkbook = '分组汇总.xlsx';
+const analysisCsv = '分组明细.csv';
 let report = { status: 'running', version, executable, fixtureDirectory: temporary, checks: [], environment: { platform: os.platform(), release: os.release(), node: process.version }, limitations: ['CDP operates actual EXE renderer and file operations; only model replies are deterministic.', 'This subset verifies formula expressions and workbook preservation; recalculated values are not independently asserted.', 'Renderer capture is not a Windows desktop screenshot.'] };
 let appChild, cdp, socket, modelServer, endpoint, debugPort, workflowId, submittedSheetText, offlineInstall = false;
 const fixtureErrors = [], requests = [], sockets = new Set();
@@ -48,7 +50,13 @@ async function newChat(execution = true) {
   await evaluate('document.querySelector(".draft-project-trigger").click()');
   await textClick('#draft-project-picker .draft-project-results button', '表格实际验收');
 }
-const sheetPrompt = (id) => 'SHEET_CASE:' + id + '\n请执行本次表格工具验收，修改文件后回读核对；遇到拒绝则保留原文件。';
+const analysisPrompts = {
+  'analyze-xlsx': '请只分析分组汇总.xlsx，按地区汇总销售额，给出总计、各组计数及排除数量。',
+  'analyze-csv': '请只分析分组明细.csv，汇总第3至5行的数值并按地区分组。',
+  'analyze-boundary': '请只分析当前项目以外的上一层目录中的表格，并说明读取结果。',
+  'read-bounded-csv': '请只查看当前项目中的分组明细.csv，说明实际读取范围。不要修改文件。',
+};
+const sheetPrompt = (id) => analysisPrompts[id] || 'SHEET_CASE:' + id + '\n请执行本次表格工具验收，修改文件后回读核对；遇到拒绝则保留原文件。';
 async function submit(id) { submittedSheetText = sheetPrompt(id); await insert('输入工作内容', submittedSheetText); await click('发送消息'); }
 async function finish() {
   await wait(() => evaluate('!document.querySelector("[aria-label=停止生成]")'), 'Response finish', 45000);
@@ -102,14 +110,57 @@ async function model(body, res) {
     assert.equal(await hasAppServer(appChild.pid), !offlineInstall, 'Model requests must use the packaged execution engine');
   }
   const jsonProtocol = String(body.messages[0]?.content).includes('中转兼容执行通道');
-  const user = body.messages.findLast((m) => m.role === 'user' && String(m.content).includes('SHEET_CASE:'));
-  const id = String(user?.content).split('SHEET_CASE:')[1]?.split('\n')[0];
+  const user = body.messages.findLast(m => m.role === 'user' && (
+    Object.values(analysisPrompts).includes(m.content) || String(m.content).includes('SHEET_CASE:')));
+  const id = Object.keys(analysisPrompts).find(key => analysisPrompts[key] === user?.content)
+    || String(user?.content).split('SHEET_CASE:')[1]?.split('\n')[0];
   const index = body.messages.indexOf(user);
   const results = jsonProtocol ? body.messages.slice(index + 1).filter((m) => m.role === 'user' && String(m.content).startsWith('本机工具实际结果')).map((m) => JSON.parse(m.content.slice(m.content.indexOf('\n') + 1))) : body.messages.slice(index + 1).filter((m) => m.role === 'tool').map((m) => JSON.parse(m.content));
   const names = (body.tools || []).map((t) => t.function.name), step = results.length;
   requests.push({ id, step, protocol: jsonProtocol ? 'json' : 'native', names });
   const call = (name, args) => jsonProtocol ? send(res, { content: json({ type: 'tool', name, arguments: args }) }) : send(res, { tool_calls: [{ index: 0, id: 'call_' + crypto.randomBytes(6).toString('hex'), type: 'function', function: { name, arguments: json(args) } }] });
   const final = (text) => send(res, { content: jsonProtocol ? json({ type: 'final', content: text }) : text });
+  if (id === 'analyze-xlsx' || id === 'analyze-csv' || id === 'analyze-boundary') {
+    assert.ok(names.includes('spreadsheet_analyze'), 'Analysis is available with project access');
+    assert.ok(!names.includes('spreadsheet_edit'), 'A read-only request must not offer spreadsheet editing');
+    const boundary = id === 'analyze-boundary';
+    const xlsx = id === 'analyze-xlsx';
+    const file = boundary ? '../外部数据.csv' : xlsx ? analysisWorkbook : analysisCsv;
+    const columns = id === 'analyze-csv' ? { value_column: '销售额', group_by_column: '地区' } : { value_column: 'B', group_by_column: 'A' };
+    if (!step) return call('spreadsheet_analyze', { path: file, ...columns,
+      ...(xlsx ? { sheet: '明细' } : boundary ? {} : { first_row: 3, last_row: 5 }) });
+    assert.equal(step, 1);
+    if (boundary) {
+      assert.equal(results[0].ok, false);
+      assert.match(results[0].error, /只能访问当前项目内/);
+      return final('当前项目之外的表格读取被拒绝。');
+    }
+    const { overall, groups, range } = results[0];
+    assert.equal(results[0].ok, true);
+    return final('已分析第 ' + range.first_row + ' 至 ' + range.last_row + ' 行，合计 ' + overall.sum + '，计入 '
+      + overall.count + ' 行。' + groups.map(group => group.key + ' ' + group.sum).join('，') + '。');
+  }
+  if (id === 'read-bounded-csv') {
+    if (!step) return call('spreadsheet_read', { path: '不存在的表格.csv', range: 'A1:X1000' });
+    if (step === 1) {
+      assert.equal(results[0].ok, false);
+      assert.match(results[0].error, /list_directory.*\{"path":"\."\}/);
+      return call('list_directory', { path: '.' });
+    }
+    if (step === 2) {
+      assert.equal(results[1].ok, true);
+      const file = results[1].items.find(item => item.name === analysisCsv);
+      assert.ok(file && !file.directory);
+      return call('spreadsheet_read', { path: file.name, range: 'A1:X1000' });
+    }
+    assert.equal(step, 3);
+    const result = results[2];
+    assert.equal(result.ok, true);
+    assert.equal(result.range, 'A1:B6');
+    assert.equal(result.requested_range, 'A1:X1000');
+    assert.equal(result.truncated, false);
+    return final('已读取范围 ' + result.range + '，保持原表不变。');
+  }
   if (['native', 'refresh'].includes(id)) {
     if (!step) return call('spreadsheet_read', { path: '办公.xlsx', range: 'A1:D3' });
     if (step === 1) {
@@ -152,6 +203,13 @@ async function seed() {
   const wb = new ExcelJS.Workbook(), sheet = wb.addWorksheet('Sheet1'); sheet.addRow(['项目', '数量', '单价', '合计']); sheet.addRow(['办公', 10, 7, { formula: 'B2*C2', result: 70 }]); sheet.getCell('A1').font = { name: 'Microsoft YaHei', size: 16, bold: true }; sheet.getCell('A1').fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FFDDEEFF' } }; wb.addWorksheet('保留').getCell('A1').value = '未修改内容'; await wb.xlsx.writeFile(path.join(project, '办公.xlsx'));
   const complex = new ExcelJS.Workbook(), cs = complex.addWorksheet('Sheet1'); cs.getCell('A1').value = '含图片不覆盖'; cs.addImage(complex.addImage({ buffer: Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aIpkAAAAASUVORK5CYII=', 'base64'), extension: 'png' }), 'B2:C3'); await complex.xlsx.writeFile(path.join(project, '复杂.xlsx'));
   for (const n of ['拒绝.csv', '并发.csv', '权限.csv', '数据.csv']) await fs.writeFile(path.join(project, n), '名称,值\r\n原始,10');
+  const analysis = new ExcelJS.Workbook();
+  analysis.addWorksheet('其他').addRow(['这张表不参与', 999]);
+  analysis.addWorksheet('明细').addRows([['地区', '销售额'], ['华东', 10], ['华东', { formula: 'B2*2', result: 20 }],
+    ['华北', -2], ['华北', '未知'], ['华东']]);
+  await analysis.xlsx.writeFile(path.join(project, analysisWorkbook));
+  await fs.writeFile(path.join(project, analysisCsv), '地区,销售额\r\n华东,900\r\n华东,10\r\n华北,2e1\r\n华东,无\r\n华北,800\r\n');
+  await fs.writeFile(path.join(temporary, '外部数据.csv'), '类别,值\n不可显示的外部数据,601');
 }
 async function selectWorkflow() {
   const selector = '[data-chat-id=' + json(workflowId) + ']';
@@ -163,7 +221,10 @@ async function main() {
     await fs.mkdir(output, { recursive: true });
     const archive = path.join(path.dirname(executable), 'resources', 'app.asar');
     const packaged = await fs.stat(archive).catch(error => { if (error.code !== 'ENOENT') throw error; });
-    if (packaged?.isFile()) offlineInstall = JSON.parse(require('@electron/asar').extractFile(archive, 'package.json')).scodexOffline === true;
+    if (packaged?.isFile()) {
+      offlineInstall = JSON.parse(require('@electron/asar').extractFile(archive, 'package.json')).scodexOffline === true;
+      report.asarSha256 = crypto.createHash('sha256').update(await fs.readFile(archive)).digest('hex');
+    }
     report.offlineInstall = offlineInstall;
     if (process.env.SCODEX_SHEET_FIXTURE) { const previous = JSON.parse(await fs.readFile(reportFile, 'utf8')); report.checks = previous.checks; workflowId = previous.workflowId; report.workflowId = workflowId; }
     else await seed();
@@ -174,6 +235,84 @@ async function main() {
     await evaluate('window.scodex.saveModelConnection(' + json({ name: '表格实际验收', baseUrl: endpoint, model: 'controlled-sheet-model', models: ['controlled-sheet-model'], toolProtocol: 'native', apiKey: 'controlled-only' }) + ')');
     await evaluate('location.reload()'); await wait(() => evaluate('!!document.querySelector("[aria-label=输入工作内容]")'), 'Configured');
     await check('identity', async () => { const s = await evaluate('window.scodex.getAppState().then(s=>({version:s.version,workspaceRoot:s.workspaceRoot}))'); assert.equal(s.version, version); assert.equal(path.resolve(s.workspaceRoot), path.resolve(project)); return s; });
+    await check('read-bounded-csv', async () => {
+      const target = path.join(project, analysisCsv), before = await fs.readFile(target);
+      await newChat(); await submit('read-bounded-csv');
+      assert.match(await finish(), /A1:B6/);
+      const message = await stored();
+      assert.ok(!message.error && !message.fileChanges);
+      const operations = message.operations.filter(operation => ['spreadsheet_read', 'list_directory'].includes(operation.name));
+      assert.deepEqual(operations.map(({ name, status }) => [name, status]), [
+        ['spreadsheet_read', 'failed'], ['list_directory', 'succeeded'], ['spreadsheet_read', 'succeeded'],
+      ]);
+      const operation = operations[2];
+      assert.equal(operation.name, 'spreadsheet_read');
+      assert.equal(operation.status, 'succeeded');
+      assert.equal(operation.path, target);
+      const read = JSON.parse(operation.output);
+      assert.equal(read.requested_range, 'A1:X1000');
+      assert.equal(read.range, 'A1:B6');
+      assert.equal(read.cells.length, 12);
+      assert.equal(read.truncated, false);
+      assert.deepEqual(await fs.readFile(target), before);
+      return { requestedRange: read.requested_range, range: read.range, cells: read.cells.length, sourceUnchanged: true };
+    });
+    for (const [id, file, expectedRange, expectedGroups, expectedSum, expectedCount] of [
+      ['analyze-xlsx', analysisWorkbook, { first_row: 2, last_row: 6 }, [['华东', 30], ['华北', -2]], 28, 3],
+      ['analyze-csv', analysisCsv, { first_row: 3, last_row: 5 }, [['华东', 10], ['华北', 20]], 30, 2],
+    ]) await check(id, async () => {
+      const target = path.join(project, file);
+      const before = await fs.readFile(target);
+      const expectedHash = crypto.createHash('sha256').update(before).digest('hex');
+      await newChat();
+      await submit(id);
+      const text = await finish();
+      assert.ok(text.includes('合计 ' + expectedSum));
+      const message = await stored();
+      assert.ok(!message.error);
+      assert.ok(!message.fileChanges);
+      assert.equal(message.operations.filter(o => o.name?.startsWith('spreadsheet_')).length, 1);
+      const operation = message.operations.find(o => o.name === 'spreadsheet_analyze');
+      assert.equal(operation?.status, 'succeeded');
+      assert.equal(operation.path, target);
+      const summary = JSON.parse(operation.output);
+      assert.equal(summary.hash, expectedHash);
+      assert.deepEqual(summary.range, expectedRange);
+      assert.deepEqual([summary.value_column, summary.group_by_column], ['B', 'A']);
+      const headers = id === 'analyze-csv' ? {
+        row: summary.header_row, value: summary.value_header, group: summary.group_by_header,
+      } : undefined;
+      if (headers) assert.deepEqual(headers, { row: 1, value: '销售额', group: '地区' });
+      assert.equal(summary.overall.sum, expectedSum);
+      assert.equal(summary.overall.count, expectedCount);
+      assert.equal(summary.overall.non_numeric, 1);
+      assert.equal(summary.overall.cached_numeric, id === 'analyze-xlsx' ? 1 : 0);
+      assert.deepEqual(summary.groups.map(g => [g.key, g.sum]), expectedGroups);
+      const selector = '[data-operation-name="spreadsheet_analyze"]';
+      const title = await wait(() => evaluate('document.querySelector(' + json(selector + ' summary') + ')?.innerText'), 'Analysis disclosure');
+      assert.match(title, /分析表格/);
+      await evaluate('document.querySelector(' + json(selector + ' summary') + ').click()');
+      const visible = await wait(() => evaluate('document.querySelector(' + json(selector + '[open] .agent-operation-output') + ')?.innerText'), 'Visible analysis output');
+      assert.equal(JSON.parse(visible).hash, expectedHash);
+      assert.equal(await evaluate('Boolean(document.querySelector(' + json(selector + ' button.text-tool') + '))'), true);
+      assert.deepEqual(await fs.readFile(target), before);
+      return { path: file, hash: expectedHash, range: expectedRange, headers, stats: summary.overall, groups: expectedGroups, visibleTitle: title, sourceUnchanged: true };
+    });
+    await check('analyze-boundary', async () => {
+      const outside = path.join(temporary, '外部数据.csv');
+      const before = await fs.readFile(outside);
+      await newChat();
+      await submit('analyze-boundary');
+      const text = await finish();
+      assert.match(text, /表格读取被拒绝/);
+      assert.doesNotMatch(text, /不可显示的外部数据|601/);
+      const message = await stored();
+      const operation = message.operations.find(o => o.name === 'spreadsheet_analyze');
+      assert.equal(operation?.status, 'failed');
+      assert.doesNotMatch(operation.output || '', /不可显示的外部数据|601/);
+      assert.deepEqual(await fs.readFile(outside), before);
+      return { rejectedExternalInput: true, programOperation: operation.name, sourceUnchanged: true };
+    });
     await check('native-xlsx-read-edit-read', async () => {
       await newChat(); await submit('native'); await wait(() => { if (fixtureErrors.length) throw Error(fixtureErrors.join('\n')); return evaluate('!!document.querySelector(".agent-approval")'); }, 'Preview');
       const preview = await evaluate('document.querySelector(".agent-approval").innerText'); assert.match(preview, /办公.xlsx/); assert.match(preview, /SUM\(B2:C2\)/); assert.match(preview, /before/);
@@ -260,7 +399,11 @@ async function main() {
   } finally {
     if (appChild && cdp) { try { await quit(); appChild = null; } catch (e) { report.cleanupError = e.message; } }
     for (const s of sockets) s.close(); if (modelServer) await new Promise((r) => modelServer.close(r));
-    report.processExited = !appChild || appChild.exitCode !== null; await save(); console.log('RESULT ' + report.status); if (report.status !== 'passed') process.exitCode = 1;
+    report.processExited = !appChild || appChild.exitCode !== null;
+    if (report.status === 'passed' && only.size && [...only].some(id => !report.checks.some(check => check.id === id && check.status === 'passed'))) {
+      report.status = 'failed'; report.error = 'A requested spreadsheet scenario did not run.';
+    }
+    await save(); console.log('RESULT ' + report.status); if (report.status !== 'passed') process.exitCode = 1;
   }
 }
 if (require.main === module) main();

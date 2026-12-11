@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import { inferWorkMode } from '../src/lib/work-mode-inference.js';
 const require = createRequire(import.meta.url);
-const { isImplementationRequest } = require('../electron/chat-continuation.cjs');
+const { isImplementationRequest, resolvePlanTurn } = require('../electron/chat-continuation.cjs');
 const { isClearlyReadOnlyRequest, requiresToolExecution, implementationConfirmationContext } = require('../electron/chat-policy.cjs');
 const { runModelTask } = require('../electron/agent-runtime.cjs');
 
@@ -52,6 +52,34 @@ test('a preview-only move remains read-only while an explicit move can run', () 
   const approval = '先预览，再执行项目文件的批量移动。';
   assert.equal(isImplementationRequest(approval), true);
   assert.equal(isClearlyReadOnlyRequest(approval, 'code'), false);
+});
+
+const bulkPreviewPrompt = require('./local-task-eval-cases.cjs').find(item => item.id === 'bulk-preview').prompt;
+for (const [name, prompt] of [
+  ['original pilot request', bulkPreviewPrompt],
+  ['before approval', '先预览批量改名。在我批准之前，请勿移动项目文件。'],
+  ['without approval', '先预览文件的替换清单，未经我同意不要改写文件。'],
+  ['after explicit confirmation', '准备移动项目文件。先预览，等我确认了再执行两项移动。'],
+]) {
+  test(`file preview waits for human confirmation: ${name}`, () => {
+    assert.equal(inferWorkMode(prompt), 'plan');
+    assert.equal(resolvePlanTurn(prompt, 'code', [])?.kind, 'plan');
+    assert.equal(isClearlyReadOnlyRequest(prompt, 'code'), true);
+    assert.equal(isImplementationRequest(prompt), false);
+    assert.equal(requiresToolExecution(prompt, 'code'), false);
+  });
+}
+
+test('a file preview can be executed in the same turn when the user explicitly authorizes it', () => {
+  for (const prompt of [
+    '先预览文件改名，如果确认没有冲突，直接执行批量移动。',
+    '先预览这两项文件移动，无需等我确认，预览通过后直接执行。',
+  ]) {
+    assert.equal(resolvePlanTurn(prompt, 'code', []), null);
+    assert.equal(isClearlyReadOnlyRequest(prompt, 'code'), false);
+    assert.equal(isImplementationRequest(prompt), true);
+    assert.equal(requiresToolExecution(prompt, 'code'), true);
+  }
 });
 
 const history = [

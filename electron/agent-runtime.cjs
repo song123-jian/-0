@@ -313,8 +313,8 @@ function presentedResult(text, offset, preservedPrefix = 0) {
 }
 
 const NON_IMPLEMENTATION_TOOLS = new Set([
-  'list_directory', 'read_file', 'read_files', 'preview_file_moves', 'search_text', 'update_plan', 'skill_search', 'skill_open', 'skill_list', 'skill_read',
-  'artifact_read', 'spreadsheet_read', 'image_read', 'desktop_list_windows', 'desktop_inspect', 'desktop_screenshot',
+  'list_directory', 'read_file', 'read_files', 'preview_file_moves', 'preview_file_edits', 'search_text', 'update_plan', 'skill_search', 'skill_open', 'skill_list', 'skill_read',
+  'artifact_read', 'spreadsheet_read', 'spreadsheet_analyze', 'image_read', 'desktop_list_windows', 'desktop_inspect', 'desktop_screenshot',
   'browser_tabs', 'browser_open', 'browser_search', 'browser_snapshot', 'browser_scroll', 'browser_screenshot', 'browser_close', 'browser_cdp_events', 'browser_webmcp_tools',
   'external_browser_tabs', 'external_browser_snapshot', 'external_browser_screenshot',
   'service_list', 'service_logs', 'task_list', 'task_read', 'task_wait', 'subagent_start', 'subagent_list', 'subagent_read', 'subagent_wait',
@@ -332,7 +332,7 @@ function goalFinishInput(args) {
 }
 
 const WRITE_VERIFICATION_READS = new Map([
-  ['write_file', null], ['edit_file', null], ['artifact_write', 'artifact_read'], ['artifact_patch', 'artifact_read'],
+  ['write_file', null], ['edit_file', null], ['edit_files', null], ['artifact_write', 'artifact_read'], ['artifact_patch', 'artifact_read'],
   ['artifact_image', 'image_read'], ['spreadsheet_edit', 'spreadsheet_read'], ['image_edit', 'image_read'],
 ]);
 const VERIFICATION_COMMAND = /(?:^|[;&|]\s*)(?:npm|npx|pnpm|yarn|bun)\s+(?:run\s+)?(?:test|verify|check|jest|vitest|mocha|pytest)\b|(?:^|[;&|]\s*)(?:node|python3?|cargo|go|dotnet|mvnw?|gradlew?|ctest)\b[^\r\n]*(?:\btests?\b|\bverif(?:y|ication)\b|\bvalidate\b|\bcheck\b|\bspecs?\b|\bunittest\b)/iu;
@@ -353,15 +353,24 @@ function trackWriteVerification(workspaceRoot, resumedOperations, externalOperat
     events.push({ name: name.replace(/^subagent\./u, ''), target, exitCode, status,
       command: typeof command === 'string' ? command : '', time: Number.isFinite(time) ? time : Date.now(), sequence: sequence++ });
   }
-  for (const operation of resumedOperations || []) record(operation.name, operation.path, operation.exitCode, operation.status, operation.endedAt,
-    operation.command || operation.args?.command || (operation.name === 'run_command' ? operation.detail : '') || '');
+  function recordOperation(operation) {
+    const { name, status, endedAt, changedPaths } = operation;
+    if (name === 'edit_files') {
+      // A failed or cancelled batch may still have saved some files.
+      for (const target of Array.isArray(changedPaths) ? changedPaths.slice(0, 24) : []) record(name, target, null, 'succeeded', endedAt);
+      return;
+    }
+    record(name, operation.path, operation.exitCode, status, endedAt,
+      operation.command || operation.args?.command || (name === 'run_command' ? operation.detail : '') || '');
+  }
+  for (const operation of resumedOperations || []) recordOperation(operation);
   function state() {
     for (const operation of externalOperations?.() || []) {
       if (!operation || !['succeeded', 'failed'].includes(operation.status)) continue;
-      const identity = JSON.stringify([operation.id || '', operation.name, operation.endedAt, operation.path, operation.status]);
+      const identity = JSON.stringify([operation.id || '', operation.name, operation.endedAt, operation.path, operation.changedPaths, operation.status]);
       if (seenExternal.has(identity)) continue;
       seenExternal.add(identity);
-      record(operation.name, operation.path, operation.exitCode, operation.status, operation.endedAt, operation.command || operation.args?.command || (operation.name === 'run_command' ? operation.detail : '') || '');
+      recordOperation(operation);
     }
     const pending = new Map();
     let attempted = false;
@@ -383,7 +392,7 @@ function trackWriteVerification(workspaceRoot, resumedOperations, externalOperat
     return { pending, attempted };
   }
   return {
-    record,
+    recordOperation,
     missing: () => [...state().pending.values()].map(item => item.path).slice(0, 12).join('、'),
     attempted: () => state().attempted,
   };
@@ -405,7 +414,7 @@ function pairedToolHistory(messages) {
   return history;
 }
 
-async function runModelTask({ connection, messages, tools, executeTool, signal, emit = () => {}, fetchImpl = fetch, maxRounds = MAX_ROUNDS, connectionProbe = false, initialText = '', retryDelayMs = 1000, goal = null, takeSteering = null, subscribeSteering = null, takeExecution = null, requestTimeouts = {}, team = null, autoHandoff = null, waitIfPaused = async () => {}, preserveInput = false, preserveTailMessages = 0, onContext = null, onProgress = () => {}, onPartialText = null, activeCompaction = null, resumeCompletedEffects = false, workspaceRoot, resumedOperations, requireToolAction = false, verifyChangedFiles = false, externalVerificationOperations = () => [], isImplementationEvidence = () => false, selectRoundControls = null, responsePreferences = {}, subscribeExecution = null, hasPendingExecution = null }) {
+async function runModelTask({ connection, messages, tools, executeTool, signal, emit = () => {}, fetchImpl = fetch, maxRounds = MAX_ROUNDS, connectionProbe = false, initialText = '', retryDelayMs = 1000, goal = null, takeSteering = null, subscribeSteering = null, takeExecution = null, requestTimeouts = {}, team = null, autoHandoff = null, waitIfPaused = async () => {}, preserveInput = false, preserveTailMessages = 0, onContext = null, onProgress = () => {}, onPartialText = null, activeCompaction = null, resumeCompletedEffects = false, workspaceRoot, resumedOperations, requireToolAction = false, verifyChangedFiles = false, externalVerificationOperations = () => [], isImplementationEvidence = () => false, followTaskPlan = false, selectRoundControls = null, responsePreferences = {}, subscribeExecution = null, hasPendingExecution = null }) {
   const unsupportedPresentation = new Set();
   const warnQuality = createModelQualityMonitor({ emit, model: () => connection.model, redact: value => redact(value, [connection.apiKey]) });
   maxRounds = connectionProbe ? Math.min(3, maxRounds) : Number.POSITIVE_INFINITY;
@@ -422,6 +431,20 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
   let goalFinish = null, implementationActions = 0, planOnlyFinals = 0;
   const writeVerification = verifyChangedFiles ? trackWriteVerification(workspaceRoot, resumedOperations, externalVerificationOperations) : null;
   let askedForVerification = false;
+  const unfinishedSteps = plan => plan?.filter(step => ['pending', 'in_progress'].includes(step?.status)).length || 0;
+  const savedPlan = followTaskPlan && resumedOperations?.findLast(operation => operation.name === 'update_plan'
+    && operation.status === 'succeeded' && Array.isArray(operation.plan) && operation.plan.length)?.plan;
+  let remainingPlanSteps = unfinishedSteps(savedPlan || null);
+  let lastPlanReminder = Infinity;
+  const planCompletionFeedback = () => {
+    if (!remainingPlanSteps) return '';
+    if (remainingPlanSteps >= lastPlanReminder) {
+      throw Object.assign(new Error(`任务计划还有 ${remainingPlanSteps} 步未完成。已保留执行记录，可以继续处理。`),
+        { code: 'TASK_PLAN_INCOMPLETE', resumable: true });
+    }
+    lastPlanReminder = remainingPlanSteps;
+    return `本轮登记的任务计划还有 ${remainingPlanSteps} 步未完成。请查看最近一次 update_plan，按顺序完成剩余步骤并用实际结果更新状态，再提交最终答复。用户调整范围时更新计划。请保留已完成的操作。`;
+  };
   if (goal) {
     tools = [...(tools || []), GOAL_FINISH_TOOL];
     const delegate = executeTool;
@@ -430,10 +453,14 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
       const finish = goalFinishInput(args);
       if (autoHandoff?.beforeFinal()) return { ok: true, requires_mode_one_review: true, summary: '接手结果待模型1核验完善，本轮目标尚未提交完成。' };
       if (args.status === 'completed') {
+        const planFeedback = planCompletionFeedback();
+        if (planFeedback) return { ok: false, error: planFeedback };
         if (requireToolAction && implementationActions === 0) {
           if (++planOnlyFinals > 2) throw Object.assign(new Error('实施请求没有成功执行实施操作，不能把只读检查、方案或承诺当作已完成结果。'), { code: 'IMPLEMENTATION_REVIEW_BLOCKED' });
           return { ok: false, error: '尚无成功的实施操作。请实际实施并核对结果；如确实受阻，请用 blocked 报告原因。' };
         }
+        const missing = writeVerification?.missing();
+        if (missing) return { ok: false, error: verificationFollowUp(missing) };
         const review = await finalReview(args.summary + '\n' + args.evidence);
         if (review) return { ok: false, requires_implementation_review: true, reason: review, activity: { title: '实现复审待整改', output: review } };
       }
@@ -643,7 +670,10 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
       conversation.length = firstUnstartedResult;
       if (removed.length) conversation.splice(continuationIndex, 0, ...removed);
     }
-    if (added) loopGuard.protectSuccessfulEffects();
+    if (added) {
+      loopGuard.protectSuccessfulEffects();
+      lastPlanReminder = Infinity;
+    }
     refreshPreserved();
     return added;
   };
@@ -1096,6 +1126,12 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
         conversation.push(message);
         if (await refreshExecutor()) continue;
       }
+      if (!goal && remainingPlanSteps) {
+        discardDraft(finalContentOffset);
+        conversation.push({ role: 'user', content: planCompletionFeedback() });
+        await recordContext();
+        continue;
+      }
       if (requireToolAction && implementationActions === 0) {
         if (connectionProbe) throw new Error('连接测试未收到真实工具调用。');
         warnQuality('plan-only', '实施请求尚未产生成功操作，正在要求模型补齐实际实施与验证。');
@@ -1173,14 +1209,18 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
         }
         if (result?.ok === false) status = signal?.aborted || result.cancelled === true ? 'cancelled' : result.requires_instruction_review === true || result.requires_advisor_review === true || result.interrupted_for_loop === true || result.loop_replay_blocked === true ? 'deferred' : 'failed';
       } catch (error) {
-        if (error?.code === 'IMPLEMENTATION_REVIEW_BLOCKED') throw error;
+        if (error?.code === 'IMPLEMENTATION_REVIEW_BLOCKED' || error?.code === 'TASK_PLAN_INCOMPLETE') throw error;
         status = signal?.aborted ? 'cancelled' : 'failed';
         result = { ok: false, error: String(error?.message || '工具执行失败') };
       }
       operations += 1;
-      if (!replayed && (status === 'succeeded' && result?.ok === true || name === 'run_command' && status === 'failed')) {
-        writeVerification?.record(name, result?.activity?.path || result?.path || args?.path || args?.output_path,
-          result?.exitCode ?? result?.activity?.exitCode, status, new Date().toISOString(), name === 'run_command' ? args?.command : '');
+      if (followTaskPlan && name === 'update_plan' && status === 'succeeded' && !replayed && result?.ok === true && Array.isArray(result.plan)) {
+        remainingPlanSteps = unfinishedSteps(result.plan);
+      }
+      if (!replayed && (name === 'edit_files' || status === 'succeeded' && result?.ok === true || name === 'run_command' && status === 'failed')) {
+        writeVerification?.recordOperation({ name, path: result?.activity?.path || result?.path || args?.path || args?.output_path,
+          changedPaths: result?.activity?.changedPaths, exitCode: result?.exitCode ?? result?.activity?.exitCode, status,
+          endedAt: new Date().toISOString(), command: name === 'run_command' ? args?.command : '' });
       }
       if (status === 'succeeded' && !replayed && (!NON_IMPLEMENTATION_TOOLS.has(name) || isImplementationEvidence(name, result))) implementationActions++;
       const effectKey = status === 'succeeded' && !replayed && result?.ok === true ? completedEffectKey(name, args, workspaceRoot) : null;

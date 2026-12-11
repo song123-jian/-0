@@ -6,9 +6,9 @@ const MIN_REPEAT = 6;
 const MAX_PERIOD = 4;
 const HISTORY_LIMIT = MIN_REPEAT * MAX_PERIOD;
 const CACHE_LIMIT = 128;
-const FILE_CHANGES = new Set(['write_file', 'edit_file', 'move_files', 'spreadsheet_edit', 'image_edit', 'artifact_write', 'artifact_image']);
-const READ_ONLY = new Set(['read_file', 'list_directory', 'preview_file_moves', 'search_text', 'subagent_list', 'subagent_read', 'subagent_wait', 'skill_search', 'skill_open', 'skill_list', 'skill_read',
-  'image_read', 'spreadsheet_read', 'artifact_read', 'browser_snapshot', 'browser_screenshot', 'external_browser_screenshot',
+const FILE_CHANGES = new Set(['write_file', 'edit_file', 'move_files', 'edit_files', 'spreadsheet_edit', 'image_edit', 'artifact_write', 'artifact_image']);
+const READ_ONLY = new Set(['read_file', 'list_directory', 'preview_file_moves', 'preview_file_edits', 'search_text', 'subagent_list', 'subagent_read', 'subagent_wait', 'skill_search', 'skill_open', 'skill_list', 'skill_read',
+  'image_read', 'spreadsheet_read', 'spreadsheet_analyze', 'artifact_read', 'browser_snapshot', 'browser_screenshot', 'external_browser_screenshot',
   'desktop_list_windows', 'desktop_inspect', 'desktop_screenshot', 'update_plan', 'goal_finish', 'request_model_assistance', 'request_user_input']);
 const canonical = value => Array.isArray(value) ? value.map(canonical) : value && typeof value === 'object'
   ? Object.fromEntries(Object.keys(value).sort().map(key => [key, canonical(value[key])])) : value;
@@ -35,6 +35,9 @@ function completedEffectKey(name, args, workspaceRoot) {
   if (name === 'image_edit' && typeof args.path === 'string' && typeof args.output_path === 'string' && Array.isArray(args.operations)) {
     return digest({ name, path: resolve(args.path), target: resolve(args.output_path), expectedHash: args.expected_hash,
       targetHash: args.output_expected_hash, operations: args.operations });
+  }
+  if (name === 'edit_files' && typeof args.preview_id === 'string' && args.preview_id) {
+    return digest({ name, root: resolve('.'), previewId: args.preview_id });
   }
   if (name === 'move_files' && Array.isArray(args.moves)
     && args.moves.every(move => typeof move?.from === 'string' && typeof move?.to === 'string')) {

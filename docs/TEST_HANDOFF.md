@@ -1,5 +1,171 @@
 # 测试交接
 
+<a id="inventory-markdown-recovery-20261211"></a>
+## 当前验收 · Markdown 简报保存与交接上传范围（2026-12-11）
+
+Windows 11 x64 build 26200、Node v24.17.0、隔离测试数据。第三个候选入口 `release/workbench-1.3.189/inventory-markdown-recovery-20261211/candidate/win-unpacked/Scodex.exe`（应用 1.3.189，PE 1.3.189.0），EXE SHA-256 `5610a2dc0fda8ddb4bcf6660b7f96e4e39ceab03fdd91183852a82f441d29b1b`，ASAR SHA-256 `7e3f41f1e798a158094346784a424addbe1c0874c146f15f42fa4a744213e86e`。ASAR 核对 7 份相关源码及 4 个渲染资源，Qwen3-4B 权重和 22 个 llama.cpp b8210 文件与前序候选一致。
+
+| 用例 | 实际操作及预期 | 实际结果 | 状态 |
+| --- | --- | --- | --- |
+| 拟入库源码 | 对隔离暂存树运行上一节列出的 8 份定向文件，随后对仅变化的 Markdown 工具与提示追加测试。 | 前序范围 139/139（含 37 个独立安全用例）；最终源码树 `981ecc0a7d19b3e92b820f4dbf284dd4aaf9d847` 追加成品工具 4/4，核对错格式不写入、不进入审批及 DOCX/PPTX 兼容；主进程语法通过。 | 通过（源码） |
+| 前序实际桌面 | 复用只影响 Markdown 之前的 `spreadsheet-path-recovery-20261211` 对应候选，验证身份、CSV 根路径恢复取数和 XLSX 读改回读。 | 3/3，模型使用回环夹具；未重复不受影响的桌面矩阵。 | 通过（前序候选的桌面回环） |
+| 真实 `inventory-report`（保存） | `node tests/local-task-eval.cjs <候选 EXE> <新报告目录> inventory-report`，保持原始问句和 180 秒限值；用原表数字生成 Markdown。 | Qwen3 通过 `list_directory` 找回原表，实际 `spreadsheet_read`、`spreadsheet_analyze` 和 `write_file` 成功。独立读取 193 字节的简报，东库 7、西库 18、合计 25；档内来源名误写为 `inventory.csv`。原表 SHA-256 `b48f9b9218fd5caa2f087a004a6d88586c44de140eb342394cf357e2a9de29a5` 不变；简报 SHA-256 `87e640a48c0cf51d234ac8d9c807b100125cc7b4e0b8aabec957c25e991e91e3`。 | 保存与数值通过；来源标注未通过 |
+| 真实 `inventory-report`（闭环） | 最终回复须完成并落盘，模型成功读回简报，重启同一聊天后回答总量且无额外写入。 | 达到 180 秒时未观察到已完成并持久化的回复或写后 `read_file`；驱动没有启动重启追问轮。驱动退出 1，两次应用退出均为 0，测试应用和推理进程均已退出。 | 尚未完成验证 |
+
+增量审查以仓库基线 `e25e745` 和各阶段读取哈希为依据；仅覆盖本轮暂存的读表、相对路径提示、格式拒绝、文件批量安全直接依赖与测试，主进程和工具展示仅入库相关片段。候选来自本机工作区，不等同于由该分支完整重建的正式程序。真实模型报告 SHA-256 `725ac7dc323c0db24769278e040458078f297dfaf67ccf175073b52f8cc46708`。
+
+本机证据（不入库）：[候选清单](../release/workbench-1.3.189/inventory-markdown-recovery-20261211/candidate-contents.json) · [最终暂存源码日志](../release/workbench-1.3.189/inventory-markdown-recovery-20261211/staged-markdown.log) · [真实模型报告](../release/workbench-1.3.189/inventory-markdown-recovery-20261211/native-qwen-inventory-report/local-task-evaluation.json) · [独立读取与文件校验](../release/workbench-1.3.189/inventory-markdown-recovery-20261211/inventory-evidence.json)。自动审批拦截递归删除；核对后将 10 项无用途隔离夹具或源码副本移至项目「手动删除」，原路径已空出，按[清理记录](../release/workbench-1.3.189/inventory-markdown-recovery-20261211/fixture-cleanup.json)所列实际路径手动清理。最终原表、样例简报和必要证据保留，不影响验证。
+
+---
+
+<a id="inventory-path-recovery-20261211"></a>
+## 前序验收 · 表格实际路径恢复（2026-12-11）
+
+Windows 11 x64、Node v24.17.0；隔离入口 `release/workbench-1.3.189/spreadsheet-path-recovery-20261211/candidate/win-unpacked/Scodex.exe`。应用 1.3.189，PE 1.3.189.0；EXE SHA-256 `49ab2c755291bcdb72f3d5d2e9c19f1c3b43a563e6c1f3dff5daf4472e0c4a11`，ASAR SHA-256 `01d72e36ee20269165225ceba5aa169329233154a5cee4c6650044b99155b0fd`。已核对 6 份直接源码、4 个渲染资源、固定 Qwen3-4B 权重及 22 个 llama.cpp b8210 文件。
+
+| 用例 | 预期 | 实际结果 | 状态 |
+| --- | --- | --- | --- |
+| 源码路径指引 | 对项目相对路径失败给出原有授权内可操作提示。 | 1/1；`ENOENT` 状态保留，提示 `list_directory` 的 `{"path":"."}` 参数。 | 通过 |
+| 候选桌面回环 | 候选身份、缺失 CSV 后列出根目录并按原名读取、XLSX 读改回读。 | 3/3。CSV 先拒绝不存在文件、列出根目录，再把 A1:X1000 裁剪为 A1:B6，返回 12 格，原表不变。XLSX 公式表达式、样式和其他表保持预期。 | 通过（桌面回环） |
+| 真实 `inventory-report` | 以原始问句和 180 秒限值完成读、写、回读，重启追问。 | 模型按新提示恢复，`list_directory` 成功，`spreadsheet_read` 读到了 `库存.csv`。其后两次误用 `artifact_write`，报「目标扩展名与成品类型不匹配」。源表 SHA-256 `b48f9b9218fd5caa2f087a004a6d88586c44de140eb342394cf357e2a9de29a5` 不变，无简报，无重启追问。两次应用退出均为 0，驱动退出 1。 | 尚未完成验证 |
+| 拟提交源码树 `c6024691e1746f45364aef4f3c2ccb1aabbe6a11` | 在隔离的暂存源码副本运行直接相关的 8 份测试文件。 | 139/139，通过内容包括 37 项安全矩阵、表格工具及真实模型验收逻辑的评测断言；不是桌面验收重跑或发布包。 | 通过（源码） |
+
+本机证据：[候选清单](../release/workbench-1.3.189/spreadsheet-path-recovery-20261211/candidate-contents.json) · [桌面报告](../release/workbench-1.3.189/spreadsheet-path-recovery-20261211/desktop/spreadsheet-ui-verification.json) · [真实模型报告](../release/workbench-1.3.189/spreadsheet-path-recovery-20261211/native-qwen-inventory-report/local-task-evaluation.json) · [暂存树源码测试](../release/workbench-1.3.189/spreadsheet-path-recovery-20261211/staged-source.log)。
+
+---
+
+<a id="inventory-read-range-20261211"></a>
+## 前序验收 · 有界读表与库存简报复测（2026-12-11）
+
+Windows 11 x64、Node v24.17.0；隔离离线候选入口 `release/workbench-1.3.189/spreadsheet-read-recovery-20261211/candidate/win-unpacked/Scodex.exe`。应用 1.3.189，PE 1.3.189.0；EXE SHA-256 `1799c59dac19eae387fda91bf767f97d584d4bee8ef8a75755c582a9cc20be1f`，ASAR SHA-256 `c6b4eb01d98efa049d236deb47c2b07b9f86bbc433748fb7e817ba965a68f83b`。6 份直接源码、4 个渲染资源、固定 Qwen3-4B 权重及 22 个 llama.cpp b8210 文件通过核对。
+
+| 用例 | 预期 | 实际结果 | 状态 |
+| --- | --- | --- | --- |
+| 过宽与反向范围源码 | 过宽小表显式裁剪、拒绝无交集或实际超过 2000 格、保留输出上限，反向范围给出清晰错误。 | 原实现的四项定向断言均失败；修正后表格分析、表格工具及 CSV 源码 28/28。 | 通过 |
+| 桌面回环读 CSV | 请求 A1:X1000，读 A1:B6，保持原文件。 | 实际工具读取成功、返回 A1:B6；但夹具的「只读取……不要修改或保存」被完成门禁识别为实施意图，最终消息带错误。本次桌面验收只通过候选身份；用已有只读契约的措辞复验，不移除最终无错误的断言。 | 部分通过 |
+| 真实 `inventory-report` | 原句 180 秒内完成读、写、回读，重启追问。 | 模型请求不存在的 `inventory.csv`，随后多次把夹具目录拼入项目相对路径；本次未观察到前轮范围错误。简报未生成，只留下不变的原始 CSV；没有执行重启追问。驱动退出 1，两次应用退出均为 0。 | 尚未完成验证 |
+
+本机证据：[修复前源码日志](../release/workbench-1.3.189/spreadsheet-read-recovery-20261211/range-baseline.log) · [定向源码日志](../release/workbench-1.3.189/spreadsheet-read-recovery-20261211/range-source.log) · [候选清单](../release/workbench-1.3.189/spreadsheet-read-recovery-20261211/candidate-contents.json) · [桌面报告](../release/workbench-1.3.189/spreadsheet-read-recovery-20261211/desktop/spreadsheet-ui-verification.json) · [离线模型报告](../release/workbench-1.3.189/spreadsheet-read-recovery-20261211/native-qwen-inventory-report/local-task-evaluation.json)。
+
+---
+
+<a id="inventory-discovery-20261211"></a>
+## 前序验收 · 表头发现与真实库存任务（2026-12-11）
+
+Windows 11 x64、Node v24.17.0；使用 `release/workbench-1.3.189/spreadsheet-discovery-20261211/candidate/win-unpacked/Scodex.exe`（应用 1.3.189，PE 1.3.189.0）。EXE SHA-256 `34cdc4d0d0aafc43708e4f2e0612d1dadd5e1faa71d707b7acd07f35dfddf9b7`，ASAR SHA-256 `ae02cabc404f87dfeace7f418315a31f751feb060882f311f659ad7b49d78b0d`。ASAR 核对 3 份应用源码、4 个渲染资源；固定 Qwen3-4B 权重和 22 个 llama.cpp b8210 文件与基准一致。
+
+| 用例 | 操作与预期 | 实际结果 | 状态 |
+| --- | --- | --- | --- |
+| 表头发现定向源码 | 跑表格工具及其直接依赖的测试。 | 修复前四项复现，修复后 45/45。 | 通过 |
+| 候选桌面 | `node tests/spreadsheet-workflow-ui.cjs`，对隔离候选使用回环模型。 | 候选身份、XLSX 分组、中文表头 CSV 分组、越界拒绝、XLSX 读改回读共 5/5。 | 通过（桌面回环） |
+| `inventory-answer` | `node tests/local-task-eval.cjs <候选 EXE> <报告目录> inventory-answer inventory-report`。查询两库和总量，不写文件。 | 真实离线模型按「库区」「可用量」分析并答出东库 7、西库 18、总计 25；原表不变，未写入文件。 | 通过 |
+| `inventory-report` | 用原始自然语言请求生成 `库存简报.md`、成功回读，并在重启同一聊天后追问。 | 180 秒内收集到 5 次同一范围错误，未生成文件；原表不变。原参数未保留，不能断定是反向范围还是请求超过 2000 格；未执行重启追问。驱动退出 1，两次应用退出均为 0。 | 尚未完成验证 |
+
+本机证据（候选产物、原始日志和夹具不入库）：[源码日志](../release/workbench-1.3.189/spreadsheet-discovery-20261211/targeted-source.log) · [候选清单](../release/workbench-1.3.189/spreadsheet-discovery-20261211/candidate-contents.json) · [桌面报告](../release/workbench-1.3.189/spreadsheet-discovery-20261211/desktop/spreadsheet-ui-verification.json) · [模型报告](../release/workbench-1.3.189/spreadsheet-discovery-20261211/native-qwen-inventory/local-task-evaluation.json) · [独立回读证据](../release/workbench-1.3.189/spreadsheet-discovery-20261211/inventory-evidence.json)
+
+---
+
+<a id="file-move-recovery-20261211"></a>
+## 前序验收 · 批量移动恢复安全补测（2026-12-11）
+
+在 Windows 11 build 26200 x64、Node v24.17.0 下，以 `TEMP/TMP=D:\cx\Scodex\Local\temp` 运行 `1.3.189` 工作区源码。入口为 `node --test --test-name-pattern '^matrix 3[3-7]:' tests/agent-file-security-matrix.test.mjs`。33 项调用公开 `move_files` 并让加密可用性检查返回否。34–37 项使用实际 `createMoveRecovery` 记录、合成文件和测试编解码器，布置中断后的磁盘状态后以新实例读取恢复记录。预期及回读结果如下。[矩阵源码](../tests/agent-file-security-matrix.test.mjs) · [执行日志](../release/workbench-1.3.189/file-move-recovery-20261211/targeted-source.log)
+
+| 编号 | 主要风险 | 场景与预期 | 实际结果 | 状态 |
+| --- | --- | --- | --- | --- |
+| 33 | 中断 | 预览有效，执行时恢复日志无法建立。应在创建移动目标前停止。 | 返回系统加密不可用。项目只保留源文件，原文一致，未创建日志或触发变更通知。 | 通过 |
+| 34 | 路径与授权边界 | 新恢复实例收到原项目记录，但作用域解析器返回另一项目的同名路径。应保留两方磁盘状态和记录。 | 恢复 0、阻塞 1。两边目标内容不变，未补建任一源路径，日志仍在。 | 通过 |
+| 35 | 链接 | 目标父目录被替换为指向临时相邻目录的联接。应停止恢复并保留日志。 | 恢复 0、阻塞 1。联接、原目标和邻目录文件保留，未补建源路径，日志仍在。 | 通过 |
+| 36 | 冲突 | 批次末项目标在中断后被另行编辑，首项仍可恢复。应让整批保持原状。 | 恢复 0、阻塞 1。首项仍在目标路径，末项外部编辑保留，两个源路径均未补建，日志仍在。 | 通过 |
+| 37 | 中断 | 首项源名称已移除，次项只创建了目标硬链接。先恢复一次，再用新实例重复恢复。 | 首次恢复 1 个批次。两个源文件的内容与标识保留，各为 1 个链接，目标和日志均已移除。第二次恢复 0、阻塞 0，磁盘保持原状。 | 通过 |
+
+新增 5/5，进程退出码 0，本轮新增夹具残留 0。原矩阵 01–32 与基线 SHA-256 `a5aaf89f21650b49e614abae1acbe3afad37f802a53b67e804629951139129ec` 对应内容逐字节一致。增量代码审查核对了新导入、测试夹具隔离、各项磁盘断言及其直接实现。四份文件工具实现和既有工具测试与前序清单一致，三个恢复直接依赖的本轮前后哈希一致。复用 32 项原矩阵和 24 项工具记录。[前序补测](#file-security-matrix-20261211) · [原哈希清单](../release/workbench-1.3.189/file-edit-race-20261210/candidate-final-contents.json)
+
+矩阵累计 37 项，按主要风险计为路径与授权边界 10、链接 9、冲突 11、中断 7。桌面及真实模型证据沿用各自候选记录。实际 Electron 启动与系统加密、真实强退或断电、跨卷、完整 ACL 和更广的外部并发仍需分别验收。阶段 3 的 ≥100 项门槛继续开放。
+
+---
+
+<a id="file-security-matrix-20261211"></a>
+## 前序验收 · 本地文件安全矩阵补测（2026-12-11）
+
+在 Windows 11 build 26200 x64、Node v24.17.0 下，以 `TEMP/TMP=D:\cx\Scodex\Local\temp` 运行 `createAgentTools` 的公开入口。首轮命令为 `node --test --test-name-pattern '^matrix (29|30|31|32):' tests/agent-file-security-matrix.test.mjs`。复测将匹配式改为 `^matrix 31:`。使用合成文本与目录，31 项控制重命名调用的时序，32 项只为第二次保存注入一次 `EACCES`。[新增源码](../tests/agent-file-security-matrix.test.mjs) · [执行日志](../release/workbench-1.3.189/file-security-matrix-20261211/targeted-additions.log)
+
+| 编号 | 主要风险 | 预期行为 | 实际结果 | 状态 |
+| --- | --- | --- | --- | --- |
+| 29 | 授权边界 | 项目级预览交给仅获分配子目录的执行工具，同名前缀的相邻目录不可写。 | `move_files` 拒绝相邻目录，保留源内容且目标不存在。 | 通过 |
+| 30 | 链接 | 预览后给文本目标新增硬链接，应停止提交。 | 拒绝修改，两个名称都读回原文，链接数为 2，目录中无暂存项。 | 通过 |
+| 31 | 冲突 | 首个工具持有保存锁时拒绝另一个工具，释放锁后拒绝其陈旧预览。 | 首个工具只写入一次并回读验证，竞争工具先后收到锁冲突和预览变化提示，磁盘保留首个结果。 | 通过 |
+| 32 | 中断 | 第一项已保存时第二项重命名失败，应保留第一项，只以余项重新预览后续做。 | 第一项回读通过，第二项原文保留且暂存已清理，原预览失效。重预览后只写第二项，两项各保存一次。 | 通过 |
+
+31 项首轮断言把即时锁冲突按陈旧预览判断，调整夹具后单项复测通过，其他三项的初轮结果继续有效。增量审查以矩阵原文件 SHA-256 `571f07f72cf26871ff329dd8f8d41c9080fb818caa80f0bc3f7e5ac41f2b3d3a` 为基线，确认 01–28 字节一致，四份直接实现和既有工具测试与原清单一致。复用前序矩阵 28/28 和既有工具 24/24，新增 4/4。[前序矩阵](#file-security-matrix-20261210) · [原哈希清单](../release/workbench-1.3.189/file-edit-race-20261210/candidate-final-contents.json)
+
+现有 32 个独立用例按主要风险计为路径与授权边界 9、链接 8、冲突 10、中断 5。合计 56 项有效源码测试包含 24 项既有工具回归。新增测试夹具无残留。候选桌面证据沿用前序 `1.3.189` 记录，本轮结论限工具源码。阶段 3 的 ≥100 项出口、批量文本强制退出或断电恢复、跨卷、ACL 及外部并发继续独立验收。
+
+---
+
+<a id="file-security-matrix-20261210"></a>
+## 前序补测 · 本地文件自动化安全矩阵与并发修复（2026-12-10）
+
+Node 源码测试通过公开 `createAgentTools` 接口运行。环境为 Windows 11 build 26200 x64、Node v24.17.0，`TEMP/TMP=D:\cx\Scodex\Local\temp`。直接依赖为 `electron/agent-tools.cjs`、`electron/project-file-snapshot.cjs`、`electron/project-file-moves.cjs` 和 `electron/project-text-edits.cjs`。命令为 `node --test tests/agent-file-security-matrix.test.mjs tests/agent-tools.test.mjs`。[矩阵源码](../tests/agent-file-security-matrix.test.mjs) · [最终源码日志](../release/workbench-1.3.189/file-edit-race-20261210/targeted-final.log)
+
+最终源码身份见[候选身份清单](../release/workbench-1.3.189/file-edit-race-20261210/candidate-final-contents.json)的 `sourceTests`、`sourceTestLogSha256` 与 `runtime`。原 26 项补测只改测试和文档，沿用既有候选证据。第 27 项在原提交顺序复现磁盘修改被覆盖，第 28 项在前移最终编辑检查的中间实现复现异步快照期间新增的未保存编辑被漏判。最终实现保留快照之后的编辑检查并同步复核路径元数据，两项均通过。
+
+| # | 风险类别 | 场景与预期 | 实际结果 | 状态 |
+| ---: | --- | --- | --- | --- |
+| 01 | 越界 | 批量编辑拒绝盘符绝对路径，不触碰盘外目标。 | 返回相对路径校验错误。 | 通过 |
+| 02 | 越界 | 批量编辑拒绝 UNC 路径，不访问网络共享。 | 路径校验拒绝。 | 通过 |
+| 03 | 越界 | 从嵌套目录反复 `..` 越出项目读取外部文件。 | 项目边界拒绝；外部文件内容保持原值。 | 通过 |
+| 04 | 越界 | 拒绝 Windows 保留设备名 `NUL.txt`。 | 批量路径规范校验拒绝。 | 通过 |
+| 05 | 链接 | 默认项目读取拒绝文件符号链接。 | 拒绝读取；目标内容保持不变。 | 通过 |
+| 06 | 授权边界 | 完整访问读取指向非敏感外部普通文件的链接。 | 返回授权目标文本。 | 通过 |
+| 07 | 保护路径 | 完整访问经链接读取 `.env`。 | 敏感/凭据目标仍被拒绝。 | 通过 |
+| 08 | 链接/越界 | 完整访问不能扩大项目内批量编辑对外部链接的权限。 | 预览拒绝；外部文件内容不变。 | 通过 |
+| 09 | 链接 | 批量移动的源为文件符号链接。 | 预览拒绝；源目标保留且无移动目标。 | 通过 |
+| 10 | 链接/越界 | 移动源位于指向项目外的目录联接下。 | 预览拒绝；外部字节不变且未创建目标。 | 通过 |
+| 11 | 链接/竞态 | 批量修改预览后，将父目录替换为外部目录联接。 | 执行拒绝；外部目标与被移走的原目录文件均保持原值。 | 通过 |
+| 12 | 链接/冲突 | 移动目标名是指向外部文件的文件符号链接。 | 预览拒绝；源与外部目标均未覆盖。 | 通过 |
+| 13 | 链接/共享身份 | 移动源文件另有硬链接别名。 | 预览拒绝；源字节不变且未产生目标。 | 通过 |
+| 14 | 并发/身份 | 移动预检完成后，源被同内容新文件替换。 | 提交身份核验拒绝；回退完整，未创建目标。 | 通过 |
+| 15 | 中断/缺失 | 移动预览后源文件消失。 | 执行拒绝；目标不存在。 | 通过 |
+| 16 | 路径规范 | 移动目标包含 `.`/`..` 点段别名。 | 规范化前拒绝；源内容不变。 | 通过 |
+| 17 | 冲突 | 移动目标名已是一个非空目录。 | 预览拒绝；源与目录内容均未更改。 | 通过 |
+| 18 | 并发冲突 | 全部预检后、移动暂存期间竞争者创建第二个目标。 | 批次停止并完整回退已暂存首项；竞争者文件及两个源均保留。 | 通过 |
+| 19 | 并发/目录身份 | 移动预检后、提交前替换目标父目录。 | 父目录身份核验拒绝；源、旧目录和新目录内容均保留。 | 通过 |
+| 20 | 并发/身份 | 批量修改预览后，以同字节新文件替换目标。 | 预览基线拒绝执行；两份原有内容均保留。 | 通过 |
+| 21 | 批次冲突 | 首个目标在预览后变更，后续目标仍符合预览。 | 全批预检拒绝；首项用户内容和后续原内容均保留，无暂存文件。 | 通过 |
+| 22 | 路径冲突 | Windows 大小写别名在同一批次重复指向一个文件。 | 重复路径校验拒绝；文件内容不变。 | 通过 |
+| 23 | 授权/作用域 | 将独立工具会话 A 的批量预览编号交给会话 B。 | 会话 B 拒绝执行；目标不变。 | 通过 |
+| 24 | 中断 | 批量修改开始前已取消。 | 调用拒绝；未写入文件、未创建暂存项。 | 通过 |
+| 25 | 中断/原子替换 | 临时文件已暂存、原子重命名前取消。 | 返回失败且待处理项明确；原文件保留，暂存项清理。 | 通过 |
+| 26 | 中断/移动回滚 | 所有移动目标已暂存、移除源名称前取消。 | 回退报告完整，两个源名称及内容保留，两个暂存目标移除。 | 通过 |
+| 27 | 并发/提交临界 | 最终未保存编辑检查期间发生外部磁盘修改。 | 提交前元数据复核拒绝保存，用户内容保留，待处理项明确，暂存已清理。 | 通过 |
+| 28 | 并发/未保存编辑 | 最终异步快照读取期间编辑器出现未保存内容。 | 最终编辑检查拒绝保存，磁盘原文保留，待处理项明确，暂存已清理。 | 通过 |
+
+最终矩阵 28/28，既有工具回归 24/24，合计 52/52，失败 0、取消 0、跳过 0。首批补测四个初始失败来自用例输入和接口断言，修正后通过。第 27、28 项通过受控夹具覆盖指定提交时序，取消用例使用协作式 `AbortSignal`。[最终源码日志](../release/workbench-1.3.189/file-edit-race-20261210/targeted-final.log)
+
+2026-12-11 回读复核。矩阵名、日志和逐项交接的编号 01–28 对应一致。按主要风险只计一次，路径与授权边界 8 项（01–04、06–07、16、23），链接 7 项（05、08–13），冲突 9 项（14、17–22、27–28），中断 4 项（15、24–26）。两份测试、四份直接实现及日志的 SHA-256 与候选清单一致，沿用 52/52 的源码证据。本次为记录复核，范围限于录入和核对结果。[哈希清单](../release/workbench-1.3.189/file-edit-race-20261210/candidate-final-contents.json)
+
+### 实际候选桌面验收
+
+Windows 11 build 26200 x64，Electron 45.0.0，驱动使用 Node v24.17.0。实际入口为隔离目录版 [Scodex.exe](../release/workbench-1.3.189/file-edit-race-20261210/candidate-final/win-unpacked/Scodex.exe)，应用 `1.3.189`、PE `1.3.189.0`。EXE SHA-256 `67b10ea1e1cd286f079982fe77b320d29fdfda5d14f8703132e6ee81d47a5a77`，桌面报告绑定 ASAR SHA-256 `694d0b1ff9c86db6df1828f2678e449957bd73d81e49424fbdeb8039787e5cca`。[候选身份](../release/workbench-1.3.189/file-edit-race-20261210/candidate-final-contents.json) · [构建日志](../release/workbench-1.3.189/file-edit-race-20261210/candidate-final-build.log)
+
+设 `SCODEX_FILE_CHANGES_SCOPE=batch-edits`，运行 `node tests/task-file-changes-ui.cjs`。使用独立 D 盘应用资料、两个合成文本文件、实际 Electron 交互和 IPC 与 `127.0.0.1` 模型响应夹具。检查摘要与进程退出码均为通过，应用和驱动退出码均为 0。[桌面报告](../release/workbench-1.3.189/file-edit-race-20261210/candidate-final-ui/task-file-changes-ui.json) · [驱动日志](../release/workbench-1.3.189/file-edit-race-20261210/candidate-final-ui/driver.log)
+
+| 场景 | 操作与预期 | 实际结果 | 状态 |
+| --- | --- | --- | --- |
+| 只读预览 | 请求两文件预览并展开差异，检查零写入。 | 显示两份差异，磁盘原文及目录内容保持原样。 | 通过 |
+| 陈旧预览 | 预览后外改第二项，再确认执行，应拒绝整批保存。 | 提示预览后内容变化，两份预期磁盘内容保留。 | 通过 |
+| 回读门禁 | 批量保存后仅回读第一项，结论应指出第二项未验。 | 报告精确指出第二项未测试。 | 通过 |
+| 保存与回读 | 提交有效预览，回读两文件。 | 两文件保存成功，两项回读均获确认。 | 通过 |
+| 重启与撤销 | 重启候选，打开变更卡片并撤销。 | 持久记录可见，两文件恢复原文。 | 通过 |
+| 部分保存 | 临时占用第二项，执行批量修改并检查部分结果。 | 首项已保存，第二项保留原文并被列为未写入。 | 通过 |
+| 部分撤销 | 撤销仅含实际保存项的变更记录。 | 恢复首项原文，第二项内容保持原样。 | 通过 |
+
+此前候选的批量编辑 7/7、批量移动 6/6 记录继续作为对应构建的证据。本轮验收范围为修复后的批量编辑。真实模型、正式程序、强制终止或断电、跨卷、完整 ACL 以及两项受控场景之外的并发仍待验。最后同步复核到 `rename` 落实之间的操作系统竞争窗口仍存在。
+
+源码夹具已由测试钩子回收。桌面夹具原为 `D:\cx\Scodex\Local\temp\scodex-file-edit-race-ui-985f8ffb3a50463eb309da5c940db0e8`。自动审批以 `blocked by policy` 拒绝删除，已核实并移到 `D:\cx\Scodex\手动删除\scodex-file-edit-race-ui-985f8ffb3a50463eb309da5c940db0e8`，原路径已不存在。该目录为本轮合成测试资料，可手动整目录删除，候选与报告可独立使用。
+
+---
+
 <a id="scodex-1-3-188-desktop-candidate"></a>
 ## Scodex 1.3.188 desktop candidate acceptance (2026-12-09)
 

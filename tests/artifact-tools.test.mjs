@@ -25,6 +25,15 @@ test('actual DOCX/PPTX creation and observed hash editing preserve conflicts',as
     assert.equal((await fs.readFile(path.join(root,file))).length,bytes.length+7);
   }
 });
+test('Markdown is rejected by the Office writer with a safe text-tool recovery hint', async t => {
+  const { root, tools } = await fixture(t, { approve: async () => assert.fail('Wrong format must not reach approval') });
+  await assert.rejects(tools.execute('artifact_write', { path: '简报.md', expected_hash: 'new', spec }), error => {
+    assert.match(error.message, /write_file.*read_file/);
+    assert.ok(error.message.includes('expected_hash="new"'));
+    return true;
+  });
+  assert.deepEqual(await fs.readdir(root), []);
+});
 test('planning, path escape, refusal and stop do not create files',async t=>{
   const f=await fixture(t,{readOnly:true}); assert.deepEqual(f.tools.definitions.map(x=>x.function.name),['artifact_read']);
   await assert.rejects(f.tools.execute('artifact_write',{path:'x.docx',expected_hash:'new',spec}),/规划/);

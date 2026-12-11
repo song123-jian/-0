@@ -4,9 +4,11 @@ const crypto = require('node:crypto');
 const ExcelJS = require('exceljs');
 const yauzl = require('yauzl');
 const { recalculateWorkbook } = require('./spreadsheet-calc.cjs');
+const { analyzeSheet } = require('./spreadsheet-analysis.cjs');
 const { patchWorkbook } = require('./ooxml-edit.cjs');
 const { withFileCommit } = require('./file-commit.cjs');
 const MAX_BYTES = 8 * 1024 * 1024, MAX_ROWS = 20000, MAX_COLS = 256, MAX_CELLS = 200000;
+const DEFAULT_READ_RANGE = 'A1:J20', MAX_READ_CELLS = 2000;
 const hash = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const str = (description) => ({ type: 'string', description });
 const def = (name, description, properties, required) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } } });
@@ -16,9 +18,19 @@ const styleSchema = { type: 'object', additionalProperties: false, properties: {
   alignment: { type: 'string', enum: ['left', 'center', 'right'] }, wrap: { type: 'boolean' },
 } };
 const DEFINITIONS = [
-  def('spreadsheet_read', '读取项目内 XLSX／UTF-8 CSV／TSV，返回完整 SHA256、工作表、指定范围的值／公式／格式及项目规则。默认首表 A1:J20；每次最多2000格。修改前必须先读取。读取已有公式缓存；修改后重算常用公式。复杂模板支持现有单元格值/公式补丁。', {
-    path: str('相对项目的 .xlsx／.csv／.tsv 文件'), sheet: str('工作表名称，默认首表'), range: str('A1:B20 形式的范围，最多2000格'),
+  def('spreadsheet_read', '读取项目内 XLSX／UTF-8 CSV／TSV，返回完整 SHA256、工作表、指定范围的值／公式／格式及项目规则。默认首表 A1:J20；每次实际最多2000格。过宽请求仅在工作表有效范围内不超过上限时裁剪，并返回实际范围。修改前必须先读取。读取已有公式缓存；修改后重算常用公式。复杂模板支持现有单元格值/公式补丁。', {
+    path: str('项目内实际文件名和扩展名，例如 库存.csv；保留原语言'),
+    sheet: str('XLSX 的实际工作表名，默认首表；CSV／TSV 省略此参数'), range: str('A1:B20 形式的正向范围；查看表头时建议省略，默认 A1:J20'),
   }, ['path']),
+  def('spreadsheet_analyze', '只读汇总项目内 XLSX／UTF-8 CSV／TSV 的指定数值列，可选按另一列分组。返回计数、合计、均值、最小和最大值，以及来源 SHA-256、分析行范围、空值与排除数量。默认表头下一行至工作表末行，包含隐藏或筛选行。XLSX 使用已保存的数值及公式缓存，CSV／TSV 识别有限十进制数字文本。分组最多50项。列未知时先用 spreadsheet_read 查看表头。', {
+    path: str('项目内实际文件名和扩展名，例如 库存.csv；保留原语言'),
+    sheet: str('XLSX 的实际工作表名，默认首表；CSV／TSV 省略此参数'),
+    value_column: str('数值列表头原文（如 可用量）或列字母（如 B）。表头和列字母可能混淆时使用 header: 加表头原文'),
+    group_by_column: str('可选分组列表头原文（如 库区）或列字母（如 A）。用 header: 指定类似列字母的表头'),
+    header_row: { type: 'integer', minimum: 1, maximum: MAX_ROWS - 1, description: '表头所在行，默认1' },
+    first_row: { type: 'integer', minimum: 1, maximum: MAX_ROWS, description: '起始行，默认表头下一行，包含本行' },
+    last_row: { type: 'integer', minimum: 1, maximum: MAX_ROWS, description: '结束行上限，默认工作表末行，包含本行' },
+  }, ['path', 'value_column']),
   def('spreadsheet_edit', '逐次审批后批量修改并保存工作簿。已有文件必须先 spreadsheet_read 并使用其 hash；新建用 new。拒绝并发、未保存或受保护的工作簿；常用公式本地重算，不支持公式报告错误。复杂模板只补丁修改现有单元格的值/公式，保留图片图表等原部件；不执行宏。CSV只支持首表 set_cells 原始值，不支持公式或样式。不要用文本工具处理 XLSX。', {
     path: str('项目内目标文件路径'), expected_hash: str('刚读取的完整 SHA256；新建为 new'),
     operations: { type: 'array', minItems: 1, maxItems: 50, items: { type: 'object', additionalProperties: false, properties: {
@@ -39,16 +51,67 @@ function address(value) {
   if (row > MAX_ROWS || col > MAX_COLS) throw new Error('表格工具范围上限为20000行、256列。');
   return { row, col, text: m[1].toUpperCase() + row };
 }
-function range(value = 'A1:J20') {
+function range(value = DEFAULT_READ_RANGE) {
   if (typeof value !== 'string') throw new Error('读取范围无效。');
   const parts = value.split(':'); if (parts.length > 2) throw new Error('读取范围无效。');
   const a = address(parts[0]), b = address(parts[1] || parts[0]);
-  if (a.row > b.row || a.col > b.col || (b.row - a.row + 1) * (b.col - a.col + 1) > 2000) throw new Error('读取范围须正向且不超过2000格。');
+  if (a.row > b.row || a.col > b.col) throw new Error('读取范围须正向：结束单元格不能早于起始单元格，例如 A1:J20。');
   return { a, b };
+}
+function rangeForSheet(requested, sheet) {
+  const { a, b } = requested;
+  const cellCount = (row, col) => (row - a.row + 1) * (col - a.col + 1);
+  if (cellCount(b.row, b.col) <= MAX_READ_CELLS) return requested;
+  const row = Math.min(b.row, sheet.rowCount), col = Math.min(b.col, sheet.columnCount);
+  if (row < a.row || col < a.col) throw new Error('请求范围与工作表已用范围不相交。请核对起始单元格，或省略 range 先查看表头。');
+  if (cellCount(row, col) > MAX_READ_CELLS) throw new Error('工作表内的实际读取范围超过2000格。请缩小范围（例如 A1:J20）；需要汇总时使用 spreadsheet_analyze。');
+  let column = '';
+  for (let n = col; n > 0; n = Math.floor((n - 1) / 26)) column = String.fromCharCode(65 + (n - 1) % 26) + column;
+  return { a, b: { row, col, text: column + row } };
 }
 function sheetName(value) {
   if (typeof value !== 'string' || !value.trim() || value.length > 31 || /[\\/*?:\[\]\x00-\x1f]/.test(value) || /^'|'$/.test(value)) throw new Error('工作表名称应为1–31字符且不含特殊路径符号。');
   return value;
+}
+function analysisColumn(value) {
+  const selected = typeof value === 'string' ? value.trim() : '';
+  const explicitHeader = /^header:/i.test(selected);
+  if (!explicitHeader && /^[A-Z]{1,3}$/i.test(selected)) {
+    return { index: address(selected + '1').col, label: selected.toUpperCase() };
+  }
+  const header = explicitHeader ? selected.slice('header:'.length).trim() : selected;
+  if (!header || header.length > 256 || /[\x00-\x1f]/.test(header) || (!explicitHeader && /^[A-Z]{1,3}\d+$/i.test(header))) {
+    throw new Error('分析列应为 A、B 等列字母或表头原文；例如用 header:A1 指定名为 A1 的表头。');
+  }
+  return { header };
+}
+function analysisOptions({ sheet, value_column, group_by_column, header_row = 1, first_row, last_row }) {
+  if (sheet !== undefined) sheetName(sheet);
+  const validRow = row => Number.isInteger(row) && row >= 1 && row <= MAX_ROWS;
+  if (!validRow(header_row) || header_row === MAX_ROWS) throw new Error('表头行应为1–19999。');
+  const firstRow = first_row === undefined ? header_row + 1 : first_row;
+  if (!validRow(firstRow) || last_row !== undefined && (!validRow(last_row) || last_row < firstRow)) {
+    throw new Error('分析范围应为1–20000行，结束行不得早于起始行。');
+  }
+  const valueColumn = analysisColumn(value_column);
+  const groupColumn = group_by_column === undefined ? null : analysisColumn(group_by_column);
+  if ((valueColumn.header || groupColumn?.header) && firstRow <= header_row) {
+    throw new Error('使用表头选择分析列时，起始行应在表头行之后。');
+  }
+  return { valueColumn, groupColumn, headerRow: header_row, firstRow, lastRow: last_row };
+}
+function sheetForRead({ workbook, kind }, filename, requested) {
+  const sheets = workbook.worksheets;
+  const selected = requested ? workbook.getWorksheet(requested) : sheets[0];
+  if (selected) return selected;
+  if (kind !== '.xlsx') {
+    const { name, base } = path.parse(filename);
+    if (requested === name || requested === base || /^(?:sheet|工作表)\s*1$/iu.test(requested.trim())) return sheets[0];
+    throw new Error('工作表不存在。CSV／TSV 只有一张数据表，重试时省略 sheet 或用 Sheet1。');
+  }
+  if (!sheets.length) throw new Error('工作表不存在。此工作簿没有可读的工作表。');
+  const names = sheets.slice(0, 12).map(sheet => sheet.name);
+  throw new Error(`工作表不存在。现有工作表名：${JSON.stringify(names)}${sheets.length > names.length ? ' 等' : ''}。请核对实际表名；读首表时可省略 sheet。`);
 }
 function style(value) {
   if (!only(value, Object.keys(styleSchema.properties))) throw new Error('单元格格式包含未知字段。');
@@ -65,6 +128,7 @@ function validate(name, args) {
   if (!schema || !only(args, Object.keys(schema.properties)) || schema.required.some((k) => !Object.hasOwn(args, k))
     || typeof args.path !== 'string' || args.path.length > 4096 || args.sheet !== undefined && typeof args.sheet !== 'string') throw new Error('表格工具参数缺失或包含未知字段。');
   if (name === 'spreadsheet_read') { range(args.range); return; }
+  if (name === 'spreadsheet_analyze') return analysisOptions(args);
   if (typeof args.expected_hash !== 'string' || !/^(new|[a-f0-9]{64})$/.test(args.expected_hash)) throw new Error('文件版本应为读取返回的 SHA256 或 new。');
   if (!Array.isArray(args.operations) || !args.operations.length || args.operations.length > 50 || Buffer.byteLength(JSON.stringify(args)) > 512000) throw new Error('每批应为1–50项操作，参数不超过500KB。');
   let count = 0;
@@ -161,27 +225,42 @@ function createSpreadsheetTools({ projectFiles, readOnly = false, guard = async 
       const { parseCsv } = await import('./csv.mjs');
       const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
       if (text.includes('\0')) throw new Error('CSV／TSV 必须为 UTF-8 文本。');
-      const rows = parseCsv(text, kind === '.tsv' ? '\t' : ','); const sheet = workbook.addWorksheet('Sheet1');
+      const rows = parseCsv(text, kind === '.tsv' ? '\t' : ',', { maxRows: MAX_ROWS, maxColumns: MAX_COLS, maxCells: MAX_CELLS });
+      const sheet = workbook.addWorksheet('Sheet1');
       sheet.addRows(rows);
     }
     dimensions(workbook);
     return { bytes, hash: hash(bytes), workbook, kind, blocked };
   }
   return {
-    definitions: DEFINITIONS.filter((d) => d.function.name === 'spreadsheet_read' || !readOnly && require('./permission-policy.cjs').toolPolicyAllowed(policy(), fullAccess())),
+    definitions: DEFINITIONS.filter((d) => d.function.name !== 'spreadsheet_edit' || !readOnly && require('./permission-policy.cjs').toolPolicyAllowed(policy(), fullAccess())),
     async execute(name, args, context = {}) {
-      validate(name, args); const writing = name === 'spreadsheet_edit'; await check(context.signal, writing);
-      const item = await projectFiles.resolve(args.path, writing);
+      const analysis = validate(name, args);
+      const writing = name === 'spreadsheet_edit'; await check(context.signal, writing);
+      const item = await projectFiles.resolve(args.path, writing, false, undefined, Boolean(analysis));
       await authorize(writing ? 'file-write' : 'file-read', { path: item.target }, context);
       await check(context.signal, writing);
+      if (analysis) await projectFiles.resolve(args.path, false, false, undefined, true);
       if (writing && isDirty(item.target)) throw new Error('此表格有未保存修改，请先保存或取消编辑。');
       let original;
       try { original = await load(item); } catch (e) { if (e.code !== 'ENOENT' || !writing || args.expected_hash !== 'new') throw e; }
       if (!writing) {
-        observed.set(item.target, original.hash);
-        const sheet = args.sheet ? original.workbook.getWorksheet(args.sheet) : original.workbook.worksheets[0];
-        if (!sheet) throw new Error('工作表不存在。');
-        const bounds = range(args.range), cells = []; let truncated = false, outputSize = 0;
+        const sheet = sheetForRead(original, item.target, args.sheet);
+        if (analysis) {
+          const summary = {
+            path: item.relative, sheet: sheet.name, hash: original.hash,
+            ...analyzeSheet(sheet, analysis, original.kind !== '.xlsx'),
+          };
+          await check(context.signal);
+          return { ok: true, ...summary, activity: {
+            title: '分析表格', detail: item.relative + ' · ' + sheet.name, path: item.target,
+            output: JSON.stringify(summary, null, 2),
+          } };
+        }
+        const requested = range(args.range), bounds = rangeForSheet(requested, sheet);
+        const readScope = bounds === requested ? { range: args.range ?? DEFAULT_READ_RANGE }
+          : { range: bounds.a.text + ':' + bounds.b.text, requested_range: args.range };
+        const cells = []; let truncated = false, outputSize = 0;
         outer: for (let row = bounds.a.row; row <= bounds.b.row; row += 1) for (let col = bounds.a.col; col <= bounds.b.col; col += 1) {
           const cell = sheet.getCell(row, col); if (cell.value === null && !cell.hasStyle) continue;
           const value = cellData(cell), size = JSON.stringify(value).length;
@@ -189,10 +268,12 @@ function createSpreadsheetTools({ projectFiles, readOnly = false, guard = async 
           cells.push(value); outputSize += size;
         }
         await check(context.signal);
-        return { ok: true, path: item.relative, hash: original.hash, sheet: sheet.name, range: args.range || 'A1:J20',
+        const instructions = await projectFiles.instructions(item.target);
+        observed.set(item.target, original.hash);
+        return { ok: true, path: item.relative, hash: original.hash, sheet: sheet.name, ...readScope,
           worksheets: original.workbook.worksheets.map((s) => ({ name: s.name, rows: s.rowCount, columns: s.columnCount })),
-          cells, truncated, writable: true, patch_only: Boolean(original.blocked), warning: original.blocked ? '原模板仅支持现有单元格值或公式补丁；结构、样式和其他部件保留。' : '读取已有公式缓存；修改后本机计算支持的常用公式。', instructions: await projectFiles.instructions(item.target),
-          activity: { title: '读取表格', detail: item.relative + ' · ' + sheet.name, path: item.target, output: JSON.stringify({ cells, truncated, warning: original.blocked || '修改后本机重算支持的常用公式。' }, null, 2) } };
+          cells, truncated, writable: true, patch_only: Boolean(original.blocked), warning: original.blocked ? '原模板仅支持现有单元格值或公式补丁；结构、样式和其他部件保留。' : '读取已有公式缓存；修改后本机计算支持的常用公式。', instructions,
+          activity: { title: '读取表格', detail: item.relative + ' · ' + sheet.name, path: item.target, output: JSON.stringify({ ...readScope, cells, truncated, warning: original.blocked || '修改后本机重算支持的常用公式。' }, null, 2) } };
       }
       if (original ? observed.get(item.target) !== args.expected_hash || original.hash !== args.expected_hash : args.expected_hash !== 'new') throw new Error('表格版本已变化或尚未读取，请重新 spreadsheet_read。');
       if (original?.blocked && args.operations.some(op => op.type !== 'set_cells' || op.cells.some(c => c.style))) throw new Error('复杂模板只允许现有单元格的值/公式补丁，图片和结构保留。');

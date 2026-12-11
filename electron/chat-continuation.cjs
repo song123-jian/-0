@@ -5,11 +5,13 @@ const implementationAction = /(?:修复|修改|实现|实施|新增|增加|添�
 const implementationTarget = /(?:程序|代码|文件|配置|脚本|功能|版本|项目|模块|界面|工作流|测试|错误|异常|颜色|配色|图标|主题|页面|菜单|按钮|布局|单据|样式|组件|上下文|压缩|附件|任务|快捷方式|安装包|对话|聊天)/u;
 const permissionHandoff = item => /(?:切换|切到|改成|更改|启用|打开)[\s\S]{0,60}(?:允许|项目|文件|修改|编辑|工具|权限|模式|访问|完全访问)[\s\S]{0,80}(?:发送|输入|回复|再发)[\s\S]{0,8}[「“"']?继续[」”"']?/u.test(String(item?.content || ''));
 
-const waitForApproval = /(?:等(?:待)?|待)(?:我|本人|用户)?的?(?:确认|批准|同意)(?=后|再|才|通过|[，,。.!！?？；;\s]|$)|(?:由我|我)(?:确认|批准|同意)后(?:再|才)?(?:实施|执行|修改|改|动手|开工|写入|运行)/gu;
+const waitForApproval = /(?:等(?:待)?|待)(?:我|本人|用户)?的?(?:确认|批准|同意)(?:了)?(?=之?前|后|再|才|通过|[，,。.!！?？；;\s]|$)|(?:由我|我)(?:确认|批准|同意)后(?:再|才)?(?:实施|执行|修改|改|动手|开工|写入|运行)/gu;
+const actionBeforeApproval = /(?:^|[\n，,。.!！?？；;：:])\s*(?:在?(?:我|本人|用户)(?:确认|批准|同意)之?前|未经(?:我|本人|用户)?的?(?:确认|批准|同意))[\s，,]*(?:请\s*)?(?:先\s*)?(?:(?:勿|不要|不得|不能|不许|暂不|先不|别|禁止)\s*(?:实施|执行|动手|移动|改名|重命名|改写|修改|写入|覆盖|删除|保存)|(?:只|仅)(?:做)?(?:预览|查看|检查))/u;
 
 function waitsForImplementationApproval(value) {
   const text = String(value || '');
-  return [...text.matchAll(waitForApproval)].some(match => !/(?:无需|不用|不要|不必|不需要|别|不)\s*$/u.test(text.slice(0, match.index)));
+  return actionBeforeApproval.test(text)
+    || [...text.matchAll(waitForApproval)].some(match => !/(?:无需|不用|不要|不必|不需要|别|不)\s*$/u.test(text.slice(0, match.index)));
 }
 
 function plansBeforeExecuting(text) {
@@ -63,7 +65,7 @@ function isImplementationRequest(value) {
 
 const shortAgreement = /^(?:好(?:的)?|可以|行|同意|确认|没问题|是的?|ok)[。.!！\s]*$/iu;
 const refinement = /(?:补充|补上|补全|完善|细化|调整|改一下|加上).{0,28}(?:方案|计划|步骤|验收标准)|(?:方案|计划|步骤|验收标准).{0,24}(?:补充|补全|完善|细化|调整)|(?:补上|补测|补充).{0,16}(?:的验收|验收条件)|^(?:(?:这个|该)?方向|(?:这版)?方案)(?:可以|可行|没问题)(?:[，,。！!]|$)/u;
-const hasExecuted = operation => operation?.status === 'succeeded' && ['write_file', 'edit_file', 'move_files', 'run_command'].includes(operation.name);
+const hasExecuted = operation => operation?.status === 'succeeded' && ['write_file', 'edit_file', 'move_files', 'edit_files', 'run_command'].includes(operation.name);
 
 function planHistory(messages) {
   return (Array.isArray(messages) ? messages : []).filter(item => ['user', 'assistant'].includes(item?.role) && !item.contextAction && !item.steering);

@@ -3,7 +3,7 @@ const fs = require('node:fs/promises');
 const crypto = require('node:crypto');
 const { ROLES, LABELS, parseImplementationReview, evaluateImplementationReviews } = require('./model-review.cjs');
 
-const FILE_WRITES = new Set(['write_file', 'edit_file', 'move_files', 'spreadsheet_edit', 'image_edit', 'artifact_write', 'artifact_patch', 'artifact_image']);
+const FILE_WRITES = new Set(['write_file', 'edit_file', 'move_files', 'edit_files', 'spreadsheet_edit', 'image_edit', 'artifact_write', 'artifact_patch', 'artifact_image']);
 const PLAN_PATH_GUIDANCE = 'files 必须使用明确的项目内相对文件路径并包含目标文件名；新增文件也填写完整文件名，不要填写目录、通配符、绝对路径或空值。';
 const PLAN_TOOL = { type: 'function', function: { name: 'register_implementation_plan', description: `择优后、写入前登记实际采用片段的归属。每个待修改文件只归属一份原始方案；source须逐字引用该模型候选的原文。${PLAN_PATH_GUIDANCE}复审只发送给原方案负责人，不能移交给其他模型。可补充新文件，不可重分配已登记归属。`, parameters: { type: 'object', properties: { fragments: { type: 'array', minItems: 1, items: { type: 'object', properties: { id: { type: 'string' }, owner: { type: 'string', enum: ROLES }, title: { type: 'string' }, source: { type: 'string' }, files: { type: 'array', description: PLAN_PATH_GUIDANCE, items: { type: 'string', description: '单个项目内相对文件路径，包含文件名。' }, minItems: 1 } }, required: ['id', 'owner', 'title', 'source', 'files'], additionalProperties: false } } }, required: ['fragments'], additionalProperties: false } } };
 
@@ -50,9 +50,12 @@ function createImplementationRegistry({ candidates, workspaceRoot }) {
         return;
       }
       if (!FILE_WRITES.has(name) && !(owner && name === 'read_file')) return;
-      const paths = name === 'move_files' && Array.isArray(args.moves)
-        ? args.moves.flatMap(move => [move?.from, move?.to])
-        : [args.path];
+      let paths = [args.path];
+      if (name === 'move_files' && Array.isArray(args.moves)) paths = args.moves.flatMap(move => [move?.from, move?.to]);
+      if (name === 'edit_files') {
+        if (!Array.isArray(args.editPaths) || !args.editPaths.length) throw Error('批量修改缺少已预览的文件清单。');
+        paths = args.editPaths;
+      }
       const files = paths.map(value => {
         const file = relative(value), fragment = fragments.get(byPath.get(key(file)));
         if (!fragment) throw Error('文件须先通过 register_implementation_plan 登记归属：' + file);

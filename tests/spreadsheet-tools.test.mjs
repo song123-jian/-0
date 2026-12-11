@@ -74,12 +74,55 @@ test('read-only, denied authorization, cancellation and revoked guards cannot sa
   await assert.rejects(g.edit('no.csv', 'new', cells([{ address: 'A1', value: '不写' }])), /当前权限不允许表格修改/);
   await assert.rejects(fs.access(path.join(g.root, 'no.csv')));
 });
+test('over-wide spreadsheet reads clip to the used CSV range and retain the requested start', async t => {
+  const f = await fixture(t);
+  const bytes = Buffer.from('库区,可用量\n东库,7\n西库,18\n');
+  const file = path.join(f.root, '库存.csv');
+  await fs.writeFile(file, bytes);
+  const read = await f.read('库存.csv', { range: 'A1:X1000' });
+  assert.equal(read.requested_range, 'A1:X1000');
+  assert.equal(read.range, 'A1:B3');
+  assert.equal(read.truncated, false);
+  assert.deepEqual(read.cells.map(cell => [cell.address, cell.value]), [
+    ['A1', '库区'], ['B1', '可用量'], ['A2', '东库'], ['B2', '7'], ['A3', '西库'], ['B3', '18'],
+  ]);
+  const offset = await f.read('库存.csv', { range: 'B2:X1000' });
+  assert.equal(offset.range, 'B2:B3');
+  assert.deepEqual(offset.cells.map(cell => cell.address), ['B2', 'B3']);
+  await assert.rejects(f.read('库存.csv', { range: 'C4:X1000' }), /不相交/);
+  assert.deepEqual((await f.read('库存.csv', { range: 'C4' })).cells, []);
+  assert.deepEqual(await fs.readFile(file), bytes);
+});
+test('over-wide spreadsheet reads enforce the 2000-cell limit on the intersected XLSX range', async t => {
+  const f = await fixture(t);
+  const book = new ExcelJS.Workbook();
+  book.addWorksheet('刚好').getCell('B1000').value = 7;
+  book.addWorksheet('超出').getCell('B1001').value = 18;
+  book.addWorksheet('空表');
+  await book.xlsx.writeFile(path.join(f.root, '范围.xlsx'));
+  const range = 'A1:J2000';
+  const read = await f.read('范围.xlsx', { sheet: '刚好', range });
+  assert.equal(read.range, 'A1:B1000');
+  assert.deepEqual(read.cells.map(cell => [cell.address, cell.value]), [['B1000', 7]]);
+  await assert.rejects(f.read('范围.xlsx', { sheet: '超出', range }), /2000格.*缩小范围/);
+  await assert.rejects(f.read('范围.xlsx', { sheet: '空表', range }), /不相交/);
+});
+test('over-wide spreadsheet reads still truncate long cell output', async t => {
+  const f = await fixture(t);
+  const text = '值'.repeat(33_000);
+  await fs.writeFile(path.join(f.root, '长文本.tsv'), text + '\t' + text + '\n');
+  const read = await f.read('长文本.tsv', { range: 'A1:X1000' });
+  assert.equal(read.range, 'A1:B1');
+  assert.equal(read.truncated, true);
+  assert.deepEqual(read.cells.map(cell => [cell.address, cell.value.length]), [['A1', 33_000]]);
+});
 test('paths, junctions, parameters and bounded ranges are checked at runtime', async (t) => {
   const f = await fixture(t); await assert.rejects(f.read('../outside.csv'), /项目/);
   await assert.rejects(f.read('.codex/config.csv'), /保护/);
   await fs.symlink(os.tmpdir(), path.join(f.root, 'junction'), 'junction');
   await assert.rejects(f.read('junction/data.csv'), /联接/);
-  for (const args of [{ path: 'a.csv', range: 'A1:X1000' }, { path: 'a.csv', range: 'XFE1' }, { path: 'a.csv', unknown: 1 }]) assert.throws(() => validate('spreadsheet_read', args));
+  for (const range of ['A10:B1', 'B1:A10']) assert.throws(() => validate('spreadsheet_read', { path: 'a.csv', range }), /结束单元格.*起始单元格/);
+  for (const args of [{ path: 'a.csv', range: 'XFE1' }, { path: 'a.csv', range: '' }, { path: 'a.csv', unknown: 1 }]) assert.throws(() => validate('spreadsheet_read', args));
   assert.throws(() => validate('spreadsheet_edit', { path: 'a.xlsx', expected_hash: 'new', operations: cells([{ address: 'A1', value: 1, formula: '1' }]) }));
   const book = new ExcelJS.Workbook(); book.addWorksheet('Sheet1').getCell('IW1').value = '过宽';
   await book.xlsx.writeFile(path.join(f.root, 'large.xlsx')); await assert.rejects(f.read('large.xlsx'), /上限/);

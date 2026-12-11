@@ -11,7 +11,7 @@ const specSchema = { type: 'object', additionalProperties: false, required: ['ti
 const def = (name, description, properties, required) => ({ type: 'function', function: { name, description, parameters: { type: 'object', additionalProperties: false, properties, required } } });
 const DEFINITIONS = [
   def('artifact_read', '读取DOCX/PPTX/PDF正文与SHA；工作台生成的DOCX/PPTX同时返回可编辑spec。外部模板只提取正文，不承诺保留复杂排版。', { path: string('文件路径') }, ['path']),
-  def('artifact_write', '把完整spec写成真实DOCX/PPTX或PDF成品。PPTX每章节一页，最多8段每段140字符。已有文件必须先artifact_read并带SHA，仅工作台生成的DOCX/PPTX可原位重建；外部文件须新建副本。PDF为内容排版导出，不是Office原生版式转换。写后artifact_read核对正文。', { path: string('目标.docx/.pptx/.pdf'), expected_hash: string('新文件new；已有文件使用刚读取的SHA'), spec: specSchema }, ['path','expected_hash','spec']),
+  def('artifact_write', '把完整spec写成真实DOCX/PPTX或PDF成品；Markdown（.md）不是 Office 成品，应使用 write_file。PPTX每章节一页，最多8段每段140字符。已有文件必须先artifact_read并带SHA，仅工作台生成的DOCX/PPTX可原位重建；外部文件须新建副本。PDF为内容排版导出，不是Office原生版式转换。写后artifact_read核对正文。', { path: string('目标.docx/.pptx/.pdf'), expected_hash: string('新文件new；已有文件使用刚读取的SHA'), spec: specSchema }, ['path','expected_hash','spec']),
   def('artifact_patch', '保留DOCX/PPTX模板的样式、图片和布局，精确替换段落内文字，支持跨文字run；先artifact_read并使用hash和预期匹配次数。不会改变分页或自动重排长文字，写后预览验证。', { path: string('已有.docx/.pptx文件'), expected_hash: string('artifact_read返回的hash'), replacements: { type: 'array', minItems: 1, maxItems: 50, items: { type: 'object', additionalProperties: false, required: ['old_text','new_text','expected_count'], properties: { old_text: string('原段落中的精确文字'), new_text: string('替换后的单段文字'), expected_count: { type: 'integer', minimum: 1, maximum: 100 } } } } }, ['path','expected_hash','replacements']),
   def('artifact_image', '通过用户单独配置的图像模型生成PNG成品，调用images/generations。只在用户请求生成图片时调用，每次一张；接口必须返回base64图片。先确认目标不存在，生成后image_read查看真实结果。', { path: string('新的.png目标'), prompt: string('图像生成提示词'), size: { type: 'string', enum: ['1024x1024','1024x1536','1536x1024'] } }, ['path','prompt']),
 ];
@@ -33,6 +33,9 @@ function createArtifactTools({ projectFiles, readOnly = false, guard = async () 
       }
       const patching = name === 'artifact_patch';
       const image = name === 'artifact_image'; const type = path.extname(target.target).slice(1).toLowerCase();
+      if (name === 'artifact_write' && type === 'md') {
+        throw new Error('不能用 artifact_write 保存 Markdown。请调用 write_file：path 使用原 .md 文件名，content 为完整 Markdown，新文件 expected_hash="new"；保存后用 read_file 回读同一文件。已有文件的 expected_hash 先用 read_file 获取。');
+      }
       if (image ? type !== 'png' : !['docx','pptx','pdf'].includes(type)) throw new Error('目标扩展名与成品类型不匹配。');
       if (isDirty(target.target)) throw new Error('目标存在未保存编辑。');
       let before = null; try { before = await readBytes(target.target); } catch (e) { if (e.code !== 'ENOENT') throw e; }

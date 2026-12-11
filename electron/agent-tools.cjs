@@ -5,10 +5,11 @@ const { runAgentCommand } = require('./agent-command.cjs');
 const { withFileCommit, withFileCommits } = require('./file-commit.cjs');
 const { readInstructionFile, readDirectoryInstruction } = require('./instruction-context.cjs');
 const { MAX_MOVES, inspectMoves, commitMoves } = require('./project-file-moves.cjs');
+const { MAX_EDITS, MAX_PATCH_CHARS, validateEdits, inspectEdits, storePreview, getPreview, commitEdits } = require('./project-text-edits.cjs');
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
 const IGNORED = new Set(['.git', 'node_modules', 'dist', 'release', 'target', '.next', '.cache', '__pycache__']);
-const TITLES = { list_directory: '查看目录', read_file: '读取文件', read_files: '批量读取文件', search_text: '搜索内容', write_file: '写入文件', edit_file: '精确修改', preview_file_moves: '预览批量移动', move_files: '批量移动与重命名', run_command: '运行命令', update_plan: '更新计划' };
+const TITLES = { list_directory: '查看目录', read_file: '读取文件', read_files: '批量读取文件', search_text: '搜索内容', write_file: '写入文件', edit_file: '精确修改', preview_file_moves: '预览批量移动', move_files: '批量移动与重命名', preview_file_edits: '预览批量文本修改', edit_files: '批量修改文本', run_command: '运行命令', update_plan: '更新计划' };
 const field = (description, extra = {}) => ({ type: 'string', description, ...extra });
 const tool = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } } });
 function movesField(execute) {
@@ -21,12 +22,13 @@ function movesField(execute) {
     items: { type: 'object', additionalProperties: false, properties, required: Object.keys(properties) } };
 }
 const isMoveTool = name => name === 'preview_file_moves' || name === 'move_files';
-function movePath(value) {
+const isBatchEditTool = name => name === 'preview_file_edits' || name === 'edit_files';
+function projectBatchPath(value, action) {
   if (typeof value !== 'string' || !value.trim() || value.length > 4096) throw Error('请输入有效的项目相对文件路径。');
   const parts = value.replaceAll('\\', '/').split('/');
   if (parts.some(part => !part || /[. ]$|[\x00-\x1f\x7f<>:"|?*]/.test(part)
     || /^(?:con|prn|aux|nul|conin\$|conout\$|com[1-9¹²³]|lpt[1-9¹²³]) *(?:\.|$)/i.test(part)
-    || part.toLowerCase() === '.git')) throw Error('移动只接受当前项目内的普通相对文件路径。');
+    || part.toLowerCase() === '.git')) throw Error(`${action}只接受当前项目内的普通相对文件路径。`);
   return parts.join('/');
 }
 const REVIEW_READ_LIMIT = 6;
@@ -44,6 +46,17 @@ const AGENT_TOOLS = [
   tool('edit_file', '在文本中做一次唯一精确替换。old_text 必须非空且只出现一次，必须提供刚读取的完整文件 hash。保留原换行风格。', { path: field('相对项目文件路径'), old_text: field('要替换的唯一原文'), new_text: field('替换后的文本'), expected_hash: field('read_file 返回的 hash') }, ['path', 'old_text', 'new_text', 'expected_hash']),
   tool('preview_file_moves', '只读预览当前项目内的文件移动或重命名。检查每对路径、重名和源文件哈希。仅支持同卷普通文件，目标目录必须已经存在；一次最多 24 个文件，每个最多 2 MiB，总计最多 8 MiB。将返回的 moves 用于已授权的 move_files。', { moves: movesField(false) }, ['moves']),
   tool('move_files', '用预览返回的 moves 执行用户已授权的批量移动或重命名。执行前重新检查权限、源哈希与全部目标路径。遇到已有目标或相互占用的路径会停止。发生错误或取消时尝试回退，按实际回退结果报告，成功后可在变更记录撤销。', { moves: movesField(true) }, ['moves']),
+  tool('preview_file_edits', '只读预览现有 UTF-8 文本的批量精确替换。每个项目内相对路径仅列一次，原文必须唯一。一次最多 24 个文件，单文件 2 MiB，修改前后合计 8 MiB。向用户展示变更并在答复中保留预览编号 preview_id。', {
+    edits: { type: 'array', minItems: 1, maxItems: MAX_EDITS, items: { type: 'object', additionalProperties: false,
+      required: ['path', 'old_text', 'new_text'], properties: {
+        path: field('当前项目内现有文本文件的相对路径'),
+        old_text: field('文件内唯一的非空字面原文', { minLength: 1, maxLength: MAX_PATCH_CHARS }),
+        new_text: field('替换文本，留空表示删除该段文字', { maxLength: MAX_PATCH_CHARS }),
+      } } },
+  }, ['edits']),
+  tool('edit_files', '执行用户已授权的批量文本修改，使用当前对话中 preview_file_edits 返回的 preview_id。执行前重新核验权限、所有路径及文件基线。逐个保存并回读，遇错即停止，保留已保存项并列出余项。已记录的修改可在任务文件变更中撤销。', {
+    preview_id: field('已获授权的同一对话预览编号，应用重启后需重新预览'),
+  }, ['preview_id']),
   tool('run_command', '在项目目录执行 PowerShell。普通命令使用当前沙箱；确需其外权限时单独请求批准，拒绝后不可原样重试。不要重放已执行的步骤，不得启动无人管理的后台服务。', {
     command: field('PowerShell 脚本，最多16000字符'), cwd: field('项目内相对目录，默认 .'), timeout_ms: { type: 'integer', minimum: 1000, maximum: 120000 },
     sandbox_permissions: field('默认 use_default；只有确需沙箱外权限时使用 require_escalated', { enum: ['use_default', 'require_escalated'] }),
@@ -75,12 +88,13 @@ function fileDiff(relative, before, after) {
 }
 
 function createAgentTools({ workspaceRoot, readOnly = false, batchReads = false, allowReadOnlyCommands = false, fullAccess = false, allowedPaths = [], allowedTools = null, guard = async () => {}, authorize = async () => {},
-  isDirty = () => false, protectedPaths = [], environment = async () => process.env, onFileChanged = () => {}, commandCapture = action => action(), instructionsPreloaded = [], referenceHome = null, beginMoveRecovery }) {
+  isDirty = () => false, protectedPaths = [], environment = async () => process.env, onFileChanged = () => {}, commandCapture = action => action(), instructionsPreloaded = [], referenceHome = null, beginMoveRecovery, editPreviewScope = crypto.randomUUID() }) {
   const observed = new Map();
   const ruleKey = p => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
   const deliveredRules = new Map(instructionsPreloaded.map(rule => [ruleKey(rule.path), rule.hash]));
   const rootPromise = fs.realpath(workspaceRoot);
   const configuredRoot = path.resolve(workspaceRoot);
+  const batchScope = JSON.stringify([ruleKey(configuredRoot), editPreviewScope]);
   const scopes = allowedPaths.map((value) => path.relative(configuredRoot, path.resolve(configuredRoot, value)));
   const unrestricted = fullAccess && !scopes.length;
   const referenceProcedure = unrestricted && referenceHome ? path.join(referenceHome, 'AGENTS-配套', '专项流程.md') : null;
@@ -94,7 +108,9 @@ function createAgentTools({ workspaceRoot, readOnly = false, batchReads = false,
     const message = error.code === 'ENOENT'
       ? `${kind}不存在：${value}。请先用 list_directory 查看父目录，再使用实际存在的项目相对路径。`
       : `${kind}路径中的某一级不是目录：${value}。请核对父级路径；查看目录时需指向文件夹。`;
-    const explained = new Error(message, { cause: error });
+    const rootHint = !scopes.length && !path.isAbsolute(value) && kind !== '命令工作目录'
+      ? '若不确定父目录，请调用 list_directory，参数为 {"path":"."}，从返回结果使用实际相对路径；不要拼接项目名。' : '';
+    const explained = new Error(message + rootHint, { cause: error });
     explained.code = error.code;
     return explained;
   }
@@ -151,7 +167,7 @@ function createAgentTools({ workspaceRoot, readOnly = false, batchReads = false,
   function rulesFirst(rules) { return { ok: false, requires_instruction_review: true, instructions: rules, error: '发现新的或已变化的目录 AGENTS.md，尚未执行此操作。先按这些指引核对当前方案，再提交操作。', activity: { title: '已加载目录规则 · 原操作未执行', detail: rules.map(rule => rule.path).join('、') } }; }
   const progressTarget = (item) => item.relative === '.' ? '项目目录' : path.basename(item.target);
   function resolveMovePath(value, allowMissing) {
-    return resolve(movePath(value), allowMissing, false, allowMissing ? '目标文件' : '源文件', true);
+    return resolve(projectBatchPath(value, '移动'), allowMissing, false, allowMissing ? '目标文件' : '源文件', true);
   }
   async function fileMoves(name, args, context) {
     const apply = name === 'move_files';
@@ -203,6 +219,51 @@ function createAgentTools({ workspaceRoot, readOnly = false, batchReads = false,
       const output = [result.error, ...result.rollback.unresolved.map(({ from, to }) => from + ' → ' + to)].join('\n');
       return { ...result, activity: { title, detail, output } };
     });
+  }
+  const previewEditPaths = id => getPreview(id, batchScope).edits.map(edit => edit.path);
+  async function fileEdits(name, args, context) {
+    const apply = name === 'edit_files';
+    if (apply && readOnly) throw Error('当前任务只读，不能批量修改文件。');
+    const preview = apply ? getPreview(args.preview_id, batchScope) : null;
+    const requested = preview ? preview.edits : args.edits;
+    validateEdits(requested);
+    const check = async () => {
+      await guard();
+      if (context.signal?.aborted) throw Error('任务已停止。');
+    };
+    const edits = [], rules = [];
+    for (const edit of requested) {
+      await check();
+      const item = await resolve(projectBatchPath(edit.path, '批量修改'), false, false, '待修改文件', true);
+      rules.push(...await instructions(item.target));
+      edits.push({ item, edit });
+    }
+    if (rules.length) return rulesFirst(rules);
+    for (const { item } of edits) {
+      await check();
+      await authorize(apply ? 'file-write' : 'file-read', { path: item.target }, context);
+    }
+    const title = TITLES[name];
+    if (!apply) {
+      const files = await inspectEdits(edits, { check, isDirty });
+      const previewId = storePreview(batchScope, edits, files);
+      const diff = files.map(({ item, content, changed }) => fileDiff(item.relative, content, changed)).filter(Boolean).join('\n');
+      const entries = files.map(({ item, before, afterHash }) => ({ path: item.relative, before_hash: before.hash, after_hash: afterHash,
+        ...(before.content.subarray(0, 3).equals(Buffer.from([0xef, 0xbb, 0xbf])) && { remove_utf8_bom: true }) }));
+      const detail = `${files.length} 项待修改 · 预览编号 ${previewId}`;
+      return { ok: true, preview_id: previewId, files: entries, activity: { title, detail, diff: diff.length > 24_000
+        ? diff.slice(0, 24_000) + '\n[批量差异显示已截断，请分批预览]'
+        : diff, output: entries.map(file => file.path + (file.remove_utf8_bom ? '（保存时移除 UTF-8 BOM）' : '')).join('\n') } };
+    }
+    const result = await commitEdits(args.preview_id, preview, edits, { check, isDirty, onFileChanged: target => {
+      observed.delete(target);
+      onFileChanged(target);
+    } });
+    const detail = `${result.count}/${edits.length} 项已写入`;
+    const output = [...result.files.map(file => `${file.path} · ${file.verified ? '已回读校验' : '需要核对实际内容'}`),
+      ...result.pending.map(target => `${target} · 未写入`)].join('\n');
+    const changedPaths = result.files.map(file => file.path);
+    return { ...result, output, activity: { title, detail, output, changedPaths } };
   }
   async function save(args, edit, context) {
     if (readOnly) throw new Error('规划模式只读，不能写文件。');
@@ -305,6 +366,7 @@ function createAgentTools({ workspaceRoot, readOnly = false, batchReads = false,
       return readFiles(args.files, context);
     }
     if (isMoveTool(name)) return fileMoves(name, args, context);
+    if (isBatchEditTool(name)) return fileEdits(name, args, context);
     if (name === 'write_file' || name === 'edit_file') return save(args, name === 'edit_file', context);
     if (name === 'update_plan') {
       if (!Array.isArray(args.steps) || !args.steps.length || args.steps.length > 12 || args.steps.filter((s) => s?.status === 'in_progress').length > 1
@@ -423,11 +485,11 @@ function createAgentTools({ workspaceRoot, readOnly = false, batchReads = false,
   const definitions = availableTools.filter(({ function: { name } }) => {
     if (Array.isArray(allowedTools) && !allowedTools.includes(name)) return false;
     if (!readOnly) return true;
-    return !['write_file', 'edit_file', 'move_files'].includes(name) && (name !== 'run_command' || allowReadOnlyCommands);
-  }).map(definition => unrestricted && !isMoveTool(definition.function.name)
+    return !['write_file', 'edit_file', 'move_files', 'edit_files'].includes(name) && (name !== 'run_command' || allowReadOnlyCommands);
+  }).map(definition => unrestricted && !isMoveTool(definition.function.name) && !isBatchEditTool(definition.function.name)
     ? { ...definition, function: { ...definition.function, description: definition.function.description + ' 完整访问已启用，可按当前 Windows 账号权限使用项目外绝对路径。' } }
     : definition);
-  return { execute, reviewDirectory, projectFiles: { resolve, resolveMovePath, instructions }, definitions,
+  return { execute, reviewDirectory, previewEditPaths, projectFiles: { resolve, resolveMovePath, instructions }, definitions,
     async projectInstructions() { try { const item = await resolve('AGENTS.md'); return (await readInstructionFile(item.target)).content; } catch (error) { if (error.code === 'ENOENT') return ''; throw error; } } };
 }
 
