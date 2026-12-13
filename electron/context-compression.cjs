@@ -70,6 +70,10 @@ function contentTokens(message) {
   return messagePayloadTokens(message) + MESSAGE_OVERHEAD_TOKENS;
 }
 
+function estimateContextInput(messages, tools = []) {
+  return messages.reduce((total, message) => total + contentTokens(message), 0) + estimateTokens(tools);
+}
+
 function normalizeCapacity(value) {
   const number = Number(value);
   return Number.isSafeInteger(number) && number > 0 ? number : Number.POSITIVE_INFINITY;
@@ -303,4 +307,4 @@ function compressContext(messages, options = {}) {
     overBudget: finalTokens > configuredCapacity };
 }
 
-module.exports = { CONTEXT_MARKER, estimateTokens, compressText, compressContext, normalizeCapacity, groupMessages, messagePayloadTokens };
+module.exports = { CONTEXT_MARKER, estimateTokens, estimateContextInput, compressText, compressContext, normalizeCapacity, groupMessages, messagePayloadTokens };

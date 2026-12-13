@@ -7,6 +7,7 @@ const { prepareContext, summarizeHistory, responsesBinding, restoreResponsesChec
 const { requestResponsesCompaction } = require('./model-api-channel.cjs');
 const { abortable } = require('./model-execution-policy.cjs');
 const { redact } = require('./model-team.cjs');
+const { modelOutputReservation } = require('./app-server-model-context.cjs');
 
 function resolveTaskExecutionRoute(requested) {
   if (!requested || requested === 'current') return 'app-server';
@@ -31,14 +32,17 @@ async function runStandaloneTask({ executionRoute, compactOnly, onNativeCompacti
   };
   if (!compactOnly) {
     if (!resolveContextPolicy) return runModelTask({ ...options, emit: report });
+    const started = performance.now();
     const policy = await resolveContextPolicy(options.connection);
+    const policyMs = performance.now() - started;
     const cycle = contextCycle && createContextCycle(contextCycle);
     const useTextHistory = contextHistory && (!binding || (contextHistory.checkpoint && contextHistory.checkpoint.engine !== 'responses'));
     options.signal?.throwIfAborted();
     const prepared = useTextHistory && await prepareContext({ ...contextHistory, policy, capacityTokens: policy.capacity,
-      reserveOutputTokens: options.connection.maxOutputTokens, tools: options.tools, summarize, signal: options.signal, emit: report, cycle });
+      reserveOutputTokens: modelOutputReservation(options.connection, policy.capacity), tools: options.tools,
+      summarize, signal: options.signal, emit: report, cycle });
     return runModelTask({ ...options, messages: prepared?.messages || options.messages, emit: report,
-      activeCompaction: { summarize, policy, resolveContextPolicy, historyStart: contextHistory?.historyStart,
+      activeCompaction: { summarize, policy, policyMs, resolveContextPolicy, historyStart: contextHistory?.historyStart,
         initialFailure: prepared?.failed, cycle, bindHistory: contextHistory?.messages.length === options.messages.length, restoredReplacement: contextCycle?.replacement,
         onResponsesCompaction: onNativeCompaction,
         responsesCycle: (target, messages, window, signal) => requestResponsesCompaction(target, messages, { fetchImpl: options.fetchImpl, window, signal }),

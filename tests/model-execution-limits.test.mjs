@@ -80,6 +80,36 @@ test('candidate retries only an unfinished route, restores partial progress, and
   assert.match(work.failures[0].reason, /retryable failure/);
 });
 
+test('the model work pool prioritizes eligible work, skips paused work and discards an aborted waiter', async () => {
+  const { createModelWorkPool } = require('../electron/model-execution-policy.cjs');
+  let timestamp = 0, paused = true;
+  const pool = createModelWorkPool(1, { now: () => timestamp });
+  const released = await pool.acquire();
+  const order = [];
+  const add = (name, options, signal) => pool.acquire(signal, options).then(release => {
+    order.push(name);
+    release();
+  });
+  const ordinary = add('ordinary');
+  timestamp = 61_000;
+  const high = add('high', { priority: 'high' });
+  const later = add('later');
+  const waiting = add('unpaused', { priority: 'high', ready: () => !paused });
+  const controller = new AbortController();
+  const cancelled = add('cancelled', { priority: 'high' }, controller.signal);
+  const rejection = assert.rejects(cancelled, { message: '任务已停止。' });
+  controller.abort();
+  await rejection;
+
+  released();
+  await Promise.all([ordinary, high, later]);
+  assert.deepEqual(order, ['ordinary', 'high', 'later']);
+  paused = false;
+  pool.drain();
+  await waiting;
+  assert.deepEqual(order, ['ordinary', 'high', 'later', 'unpaused']);
+});
+
 test('delegated work shares the local slot cap and retains partial text for follow-up', { timeout: 1200 }, async () => {
   const { createModelWorkPool } = require('../electron/model-execution-policy.cjs');
   const pool = createModelWorkPool(1);

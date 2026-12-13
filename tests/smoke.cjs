@@ -212,12 +212,14 @@ using System.Collections.Generic;
 using System.Runtime.InteropServices;
 using System.Text;
 public static class SmokeSaveDialog {
-    private const uint WmSetText = 0x000C, WmGetText = 0x000D, BmClick = 0x00F5, AbortIfHung = 0x0002;
+    private const uint WmSetText = 0x000C, WmGetText = 0x000D, WmCommand = 0x0111, AbortIfHung = 0x0002;
     private delegate bool WindowCallback(IntPtr window, IntPtr data);
     [DllImport("user32.dll")] private static extern bool EnumWindows(WindowCallback callback, IntPtr data);
     [DllImport("user32.dll")] private static extern bool EnumChildWindows(IntPtr parent, WindowCallback callback, IntPtr data);
     [DllImport("user32.dll")] private static extern uint GetWindowThreadProcessId(IntPtr window, out uint pid);
     [DllImport("user32.dll")] private static extern IntPtr GetWindow(IntPtr window, uint command);
+    [DllImport("user32.dll")] private static extern IntPtr GetParent(IntPtr window);
+    [DllImport("user32.dll")] private static extern IntPtr GetAncestor(IntPtr window, uint flags);
     [DllImport("user32.dll")] private static extern int GetDlgCtrlID(IntPtr window);
     [DllImport("user32.dll")] private static extern bool IsWindowVisible(IntPtr window);
     [DllImport("user32.dll")] private static extern bool IsWindowEnabled(IntPtr window);
@@ -274,10 +276,16 @@ public static class SmokeSaveDialog {
             throw new InvalidOperationException("Could not set and verify the isolated filename");
         }
     }
-    public static void Click(IntPtr control) {
+    public static void Confirm(IntPtr dialog, IntPtr button, uint expectedPid) {
+        IntPtr parent = GetParent(button);
+        uint pid;
+        GetWindowThreadProcessId(parent, out pid);
+        if (parent == IntPtr.Zero || pid != expectedPid || GetAncestor(button, 2) != dialog || GetDlgCtrlID(button) != 1) {
+            throw new InvalidOperationException("Unexpected owner of the isolated Create File button");
+        }
         UIntPtr result;
-        if (Send(control, BmClick, UIntPtr.Zero, IntPtr.Zero, AbortIfHung, 4000, out result) == IntPtr.Zero) {
-            throw new InvalidOperationException("Could not confirm Create File");
+        if (Send(parent, WmCommand, new UIntPtr(1), button, AbortIfHung, 4000, out result) == IntPtr.Zero) {
+            throw new InvalidOperationException("Could not notify the isolated dialog of the Create File command");
         }
     }
 }
@@ -295,7 +303,7 @@ do {
     if ($button -eq [IntPtr]::Zero -or $file -eq [IntPtr]::Zero) {continue}
     if ([SmokeSaveDialog]::ReadLabel($button, 32) -cne '创建文件') {continue}
     [SmokeSaveDialog]::FillFileName($file, $target)
-    [SmokeSaveDialog]::Click($button)
+    [SmokeSaveDialog]::Confirm($handle, $button, ${pid})
     exit 0
   }
   Start-Sleep -Milliseconds 150
@@ -556,8 +564,8 @@ async function main() {
       await cdp.evaluate(`(() => { const control = document.querySelector(${JSON.stringify(defaultMode)}); control.value = ${JSON.stringify(mode)}; control.dispatchEvent(new Event('change', { bubbles: true })); })()`);
       await waitFor(async () => (await readPreferences()).defaultMode === mode, `saved ${mode} mode preference`);
     };
-    const chatAction = async (action) => {
-      await cdp.evaluate("document.querySelector('.history-card.selected').dispatchEvent(new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true, cancelable: true }))");
+    const chatAction = async (selector, action) => {
+      await cdp.evaluate(`document.querySelector(${JSON.stringify(selector)}).dispatchEvent(new KeyboardEvent('keydown', { key: 'ContextMenu', bubbles: true, cancelable: true }))`);
       await clickControl(cdp, `.workspace-context-menu [data-action="${action}"]`);
     };
     await openView(cdp, '设置');
@@ -566,31 +574,35 @@ async function main() {
     assert.deepEqual(await cdp.evaluate(`[...document.querySelector(${JSON.stringify(defaultMode)}).options].map(option => [option.value, option.textContent.trim()])`),
       [['answer', '问答'], ['plan', '规划'], ['code', '编程'], ['office', '办公']]);
     for (const mode of ['code', 'office', 'answer', 'plan']) await pickDefaultMode(mode);
+    const imported = (await readLibrary()).conversations.find(chat => chat.title === '导入的历史对话');
+    assert.ok(imported, 'The legacy migration must produce a stored conversation.');
+    const importedCard = `.history-card[data-chat-id=${JSON.stringify(imported.id)}]`;
+    const importedTitle = `${importedCard} .history-open strong`;
+    const titles = () => cdp.evaluate("[...document.querySelectorAll('.history-open strong')].map(title => title.textContent.trim())");
+    const draft = '规划草稿：中文与 emoji 🚀';
     await clickByText(cdp, '.reference-new-chat', '新聊天');
     await waitFor(() => cdp.evaluate(startScreen), 'new chat welcome and composer');
-    await replaceFocusedText(cdp, composer, '规划草稿：中文与 emoji 🚀');
+    await replaceFocusedText(cdp, composer, draft);
     await openView(cdp, '最近');
-    await waitFor(() => cdp.evaluate("document.querySelectorAll('.history-card').length === 2"), 'conversation list');
-    assert.equal(await cdp.evaluate("document.querySelector('.history-card.selected .history-meta span')?.textContent"), '规划');
-    await chatAction('rename');
+    await waitFor(() => cdp.evaluate(`Boolean(document.querySelector(${JSON.stringify(importedCard)}))`), 'imported conversation visible');
+    assert.deepEqual(await titles(), [imported.title], 'An unsent draft must stay out of the recent list.');
+    assert.deepEqual((await readLibrary()).conversations.map(chat => chat.id), [imported.id]);
+    await openView(cdp, '主页');
+    await waitFor(() => cdp.evaluate(`document.querySelector(${JSON.stringify(composer)})?.value === ${JSON.stringify(draft)}`), 'unsent draft after navigation');
+    await openView(cdp, '最近');
+    await chatAction(importedCard, 'rename');
     await waitFor(() => cdp.evaluate("Boolean(document.querySelector('.workspace-action-dialog'))"), 'rename dialog');
     await replaceFocusedText(cdp, '.workspace-action-dialog [aria-label="新名称"]', '测试规划记录');
     await clickControl(cdp, '.workspace-action-dialog .primary-button');
-    await waitFor(() => cdp.evaluate("!document.querySelector('.workspace-action-dialog') && document.querySelector('.history-card.selected .history-open strong')?.textContent === '测试规划记录'"), 'conversation rename');
-    await chatAction('pin');
-    await waitFor(async () => (await readLibrary()).conversations.some(chat => chat.title === '测试规划记录' && chat.pinned), 'conversation pin');
+    await waitFor(() => cdp.evaluate(`!document.querySelector('.workspace-action-dialog') && document.querySelector(${JSON.stringify(importedTitle)})?.textContent === '测试规划记录'`), 'conversation rename');
+    await chatAction(importedCard, 'pin');
+    await waitFor(async () => (await readLibrary()).conversations.some(chat => chat.id === imported.id && chat.title === '测试规划记录' && chat.pinned), 'conversation pin');
     await replaceFocusedText(cdp, 'input[aria-label="搜索对话"]', '不存在的关键词');
     await waitFor(() => cdp.evaluate("document.querySelectorAll('.history-card').length === 0 && Boolean(document.querySelector('.history-empty'))"), 'empty conversation search');
     await replaceFocusedText(cdp, 'input[aria-label="搜索对话"]', '测试规划');
-    await waitFor(() => cdp.evaluate("document.querySelectorAll('.history-card').length === 1 && document.querySelector('.history-open')?.textContent.includes('测试规划记录')"), 'filtered conversation search result');
-    await clickByText(cdp, '.history-open', '测试规划记录');
-    await waitFor(() => cdp.evaluate(`document.querySelector(${JSON.stringify(composer)})?.value === '规划草稿：中文与 emoji 🚀'`), 'draft restoration');
-    await clickByText(cdp, '.reference-new-chat', '新聊天');
-    await openView(cdp, '最近');
-    await waitFor(() => cdp.evaluate("document.querySelectorAll('.history-card').length === 3"), 'new conversation');
-    await chatAction('delete');
-    await clickControl(cdp, '.workspace-action-dialog .danger-button');
-    await waitFor(() => cdp.evaluate("!document.querySelector('.workspace-action-dialog') && document.querySelectorAll('.history-card').length === 2"), 'conversation delete');
+    await waitFor(async () => (await titles()).join() === '测试规划记录', 'filtered conversation search result');
+    await clickControl(cdp, `${importedCard} .history-open`);
+    await waitFor(() => cdp.evaluate("document.querySelector('.message-list')?.textContent.includes('旧版中文对话')"), 'reopen filtered conversation');
     await openView(cdp, '设置');
     await clickByText(cdp, '.settings-category', '常规');
     await pickDefaultMode('office');
@@ -601,26 +613,48 @@ async function main() {
     await waitFor(() => cdp.evaluate("!document.querySelector('.app-shell.rail-collapsed')"), 'expanded navigation');
     await clickByText(cdp, '.reference-new-chat', '新聊天');
     await waitFor(() => cdp.evaluate(startScreen), 'office chat welcome and composer');
-    await waitFor(async () => {
-      const saved = await readLibrary();
-      const renamed = saved.conversations.find((chat) => chat.title === '测试规划记录');
-      const active = saved.conversations.find(chat => chat.id === saved.activeId);
-      return saved.conversations.length === 3 && active?.mode === 'office' && renamed?.pinned && renamed.draft.includes('🚀') && renamed.mode === 'plan';
-    }, 'persisted default mode, conversations, pin and Unicode draft');
     assert.equal(await fs.readFile(path.join(profileRoot, 'conversation.json'), 'utf8'), legacyHistory, 'Legacy source must remain intact.');
     await cdp.command('Page.reload');
-    await waitFor(() => cdp.evaluate(startScreen), 'new chat restored after reload');
+    await waitFor(() => cdp.evaluate("document.querySelector('.message-list')?.textContent.includes('旧版中文对话')"), 'stored conversation after reload');
+    await openView(cdp, '设置');
+    await clickByText(cdp, '.settings-category', '常规');
+    await waitFor(() => cdp.evaluate(`document.querySelector(${JSON.stringify(defaultMode)})?.value === 'office'`), 'office default preference after reload');
     await openView(cdp, '最近');
-    await waitFor(() => cdp.evaluate("document.querySelectorAll('.history-card').length === 3 && document.querySelector('.history-card.selected .history-meta span')?.textContent === '办公'"), 'conversations and active mode restored after reload');
+    await waitFor(async () => (await titles()).join() === '测试规划记录', 'renamed conversation after reload');
+    assert.ok((await readLibrary()).conversations.some(chat => chat.id === imported.id && chat.pinned));
+    await chatAction(importedCard, 'delete');
+    await clickControl(cdp, '.workspace-action-dialog .danger-button');
+    await waitFor(async () => (await titles()).length === 0 && (await readLibrary()).conversations.length === 0, 'confirmed deletion persisted');
+    assert.equal(await fs.readFile(path.join(profileRoot, 'conversation.json'), 'utf8'), legacyHistory, 'Deleting a migrated record must leave the original data intact.');
+    console.log('Verified recent-list isolation for unsent drafts, migrated conversation actions and preference reload.');
 
     if (smokeScope === 'full') {
+    await clickByText(cdp, '.project-item', path.basename(fixtureRoot));
+    const fixturePath = await fs.realpath(fixtureRoot);
+    await waitFor(async () => {
+      const state = await cdp.evaluate('window.scodex.getAppState()');
+      return state.workspaceRoot === fixturePath && Boolean(state.activeProjectId);
+    }, 'test project selected for file operations');
     await openView(cdp, '文件与代码');
     await waitFor(() => cdp.evaluate("document.querySelector('.file-workspace')?.textContent.includes('文件')"), 'file workspace');
 
     const createdFile = path.join(fixtureRoot, 'untitled.js');
     await clickByText(cdp, '.file-view .heading-actions .primary-button', '新建文件');
-    await confirmCreateFileDialog(applicationPid, createdFile);
-    await waitFor(() => cdp.evaluate("Boolean(document.querySelector('.file-view .cm-content')) && document.querySelector('.editor-file-label')?.textContent.trim() === 'untitled.js'"), 'new file in built-in editor');
+    let fileNotice = '';
+    try {
+      await confirmCreateFileDialog(applicationPid, createdFile);
+      await waitFor(async () => {
+        const state = await cdp.evaluate("({ editor: Boolean(document.querySelector('.file-view .cm-content')), label: document.querySelector('.editor-file-label')?.textContent.trim(), notice: document.querySelector('.toast')?.textContent })");
+        if (state.notice) fileNotice = state.notice;
+        return state.editor && state.label === path.basename(createdFile);
+      }, 'new file in built-in editor');
+    } catch (error) {
+      const files = await fs.readdir(fixtureRoot);
+      const audit = await fs.readFile(path.join(profileRoot, 'permission-audit.jsonl'), 'utf8').catch(() => '');
+      const decisions = audit.trim().split('\n').filter(line => line.includes('"operation":"file-write"'));
+      console.error('Create File diagnostics:', JSON.stringify({ fileNotice, files, decisions }));
+      throw error;
+    }
     assert.equal(await fs.readFile(createdFile, 'utf8'), '');
     await replaceFocusedText(cdp, '.cm-content', updatedCode);
     await clickByText(cdp, '.file-view .save-button', '保存');
@@ -694,10 +728,8 @@ async function main() {
     await cdp.command('Page.reload');
     await waitFor(() => cdp.evaluate("Boolean(document.querySelector('.assistant-view') && !document.querySelector('.app-shell.rail-collapsed'))"), 'expanded navigation reloaded');
     await clickByText(cdp, '.reference-new-chat', '新聊天');
-    await waitFor(async () => {
-      const saved = await readLibrary();
-      return saved.conversations.some(chat => chat.id === saved.activeId && chat.mode === 'answer');
-    }, 'default answer mode applied after reload');
+    await waitFor(() => cdp.evaluate(startScreen), 'fresh unsent conversation after reload');
+    assert.equal((await readPreferences()).defaultMode, 'answer', 'Default answer mode must survive reload.');
     }
 
     if (smokeScope === 'layout') {
@@ -754,14 +786,20 @@ async function main() {
       await waitFor(() => !isAlive(applicationPid), 'native app close after history flush', 10_000).catch(async (error) => {
         console.error('Native-close diagnostic signal:', await fs.readFile(closeSignalFile, 'utf8').catch(() => 'not recorded'));
         const diagnosticLibrary = JSON.parse(await fs.readFile(path.join(profileRoot, 'conversations.json'), 'utf8'));
-        console.error('Native-close persisted draft:', JSON.stringify(diagnosticLibrary.conversations.find(chat => chat.id === diagnosticLibrary.activeId)?.draft));
+        console.error('Native-close persisted draft:', JSON.stringify(diagnosticLibrary.composerDraft?.text ?? diagnosticLibrary.conversations.find(chat => chat.id === diagnosticLibrary.activeId)?.draft));
         const { execFileSync } = require('node:child_process');
         console.error('Native-close windows:', execFileSync('powershell.exe', ['-NoLogo','-NoProfile','-NonInteractive','-Command', `$testProcess=Get-Process -Id ${applicationPid}; $testProcess | Select-Object Id,MainWindowTitle,MainWindowHandle,Responding | ConvertTo-Json -Compress`], {windowsHide:true,encoding:'utf8'}).trim());
         throw error;
       });
       console.log('Native-close signal:', await fs.readFile(closeSignalFile, 'utf8').catch(() => 'prepare-close signal not recorded'));
       const closedLibrary = JSON.parse(await fs.readFile(path.join(profileRoot, 'conversations.json'), 'utf8'));
-      assert.equal(closedLibrary.conversations.find((chat) => chat.id === closedLibrary.activeId)?.draft, closingDraft);
+      if (['full', 'conversations'].includes(smokeScope)) {
+        assert.equal(closedLibrary.composerDraft?.text, closingDraft, 'The unsent draft must be saved by native close.');
+        assert.equal(closedLibrary.composerDraft?.mode, 'answer');
+        assert.equal(closedLibrary.conversations.length, 0, 'Closing the unsent draft must not create a history entry.');
+      } else {
+        assert.equal(closedLibrary.composerDraft?.text ?? closedLibrary.conversations.find(chat => chat.id === closedLibrary.activeId)?.draft, closingDraft);
+      }
     }
 
     console.log(smokeScope === 'workbench-changes'

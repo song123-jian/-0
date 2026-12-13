@@ -1,7 +1,7 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { chatContextExcerpt, chatSearchPattern } from '../lib/chat-search.js';
 import goalValidation from '../../electron/conversation-goals.cjs';
-import { ArrowLeft, ArrowUp, BookOpen, Calculator, Check, ChevronRight, FileCode2, FileSpreadsheet, FileText, FolderOpen, Globe, Image, ListChecks, LoaderCircle, MessageSquare, Monitor, Paintbrush, PanelTop, Paperclip, Plus, Presentation, Puzzle, Search, Server, ShieldAlert, ShieldCheck, Goal, Terminal, WandSparkles, X } from 'lucide-react';
+import { ArrowLeft, ArrowUp, BookOpen, Calculator, Check, ChevronRight, FileCode2, FileSpreadsheet, FileText, FolderOpen, Globe, Image, ListChecks, LoaderCircle, MessageSquare, Monitor, Paintbrush, PanelTop, Paperclip, Pause, Pencil, Play, Plus, Presentation, Puzzle, Search, Server, ShieldAlert, ShieldCheck, Goal, Terminal, Trash2, WandSparkles, X } from 'lucide-react';
 
 const FEATURED = [
   ['documents', 'Documents', '创建和编辑文档', FileText, 'blue'],
@@ -17,6 +17,45 @@ const errorText = (error) => String(error?.message || error || '操作失败').r
 const parentPath = (value) => value.replace(/[\\/]+$/, '').replace(/[\\/][^\\/]*$/, '');
 const goalRunLabels = { running: '执行中', completed: '已完成', blocked: '需要处理', paused: '已暂停', budget: '已达到执行上限' };
 
+function goalDurationLabel(milliseconds) {
+  const totalSeconds = Math.floor(milliseconds / 1000);
+  const days = Math.floor(totalSeconds / 86400);
+  const hours = Math.floor((totalSeconds % 86400) / 3600);
+  const minutes = Math.floor((totalSeconds % 3600) / 60);
+  const seconds = totalSeconds % 60;
+  if (days) return `${days}d ${hours}h ${minutes}m`;
+  if (hours) return `${hours}h ${minutes}m ${seconds}s`;
+  return minutes ? `${minutes}m ${seconds}s` : `${seconds}s`;
+}
+
+export function GoalRunStatusBar({ goal, goalRun, mode, startError, working, goalRequestActive, goalRequestPaused, onPause, onResume, onEdit, onClear }) {
+  const [now, setNow] = useState(Date.now());
+  const running = goalRun?.status === 'running';
+  useEffect(() => {
+    if (!running) { setNow(Date.now()); return undefined; }
+    const timer = window.setInterval(() => setNow(Date.now()), 1000);
+    return () => window.clearInterval(timer);
+  }, [running, goalRun?.startedAt]);
+  if (!goal) return null;
+  const status = goalRunLabels[goalRun?.status] || '未开始';
+  const canControl = !working && mode !== 'plan' && (!goalRequestActive ? true : goalRequestPaused || goalRun?.status === 'running');
+  const canResume = goalRun && goalRun.status !== 'completed';
+  const duration = goalValidation.goalElapsedMs(goalRun, now);
+  return <div className="composer-goal-run-bar" data-goal-run-status={goalRun?.status || 'idle'} role="group" aria-label="持续目标状态">
+    <Goal size={15} aria-hidden="true" />
+    <span className="composer-goal-run-prefix">{running ? '进行中的目标' : '目标'}</span>
+    <strong className="composer-goal-run-title" title={goal}>{goal}</strong>
+    <span className="composer-goal-run-meta" role="status" aria-live="polite">{status} · {goalDurationLabel(duration)}{goalRun?.rounds ? ` · ${goalRun.rounds} 轮` : ''}</span>
+    <div className="composer-goal-run-actions">
+      <button type="button" className="composer-goal-control" aria-label="清除持续目标" title="清除目标" disabled={working || mode === 'plan' || goalRequestActive && !canControl} onClick={onClear}><Trash2 size={15} aria-hidden="true" /></button>
+      {running && goalRequestActive && !goalRequestPaused
+        ? <button type="button" className="composer-goal-control" aria-label="暂停持续目标" title="暂停" disabled={!canControl} onClick={onPause}><Pause size={15} aria-hidden="true" /></button>
+        : <button type="button" className="composer-goal-control" aria-label={canResume ? '继续持续目标' : '开始持续目标'} title={startError || (canResume ? '继续' : '开始')} disabled={!canControl || Boolean(startError)} onClick={onResume}><Play size={15} aria-hidden="true" /></button>}
+      <button type="button" className="composer-goal-control" aria-label="编辑持续目标" title="编辑目标" disabled={working || mode === 'plan' || goalRequestActive && !canControl} onClick={onEdit}><Pencil size={15} aria-hidden="true" /></button>
+    </div>
+  </div>;
+}
+
 function ToolItem({ icon: Icon, label, description, tone = '', checked, trailing, className = '', ...props }) {
   return <button type="button" className={'composer-menu-item ' + className} title={description ? `${label} · ${description}` : label} {...props}>
     <span className={'composer-item-icon ' + tone}><Icon size={18} /></span>
@@ -25,7 +64,7 @@ function ToolItem({ icon: Icon, label, description, tone = '', checked, trailing
   </button>;
 }
 
-export function ComposerTools({ workspaceRoot, directory, projectName, useWorkspace = true, skills, conversations, activeId, activeSkill, mode, goal, goalRun, onGoalStart, contextAccess, permissionPolicy, permissionUnavailable, busy, running, onFile, onImage, onFolder, onWorkbench, onMode, onGoal, onSkill, onChat, onTool, onView, onPermission, onCalculator }) {
+export function ComposerTools({ workspaceRoot, directory, projectName, useWorkspace = true, skills, conversations, activeId, activeSkill, mode, goal, goalRun, goalEditRequest, onGoalEditOpened, goalRequestActive = false, goalStartError, onGoalStart, contextAccess, permissionPolicy, permissionUnavailable, busy, running, onFile, onImage, onFolder, onWorkbench, onMode, onGoal, onSkill, onChat, onTool, onView, onPermission, onCalculator }) {
   const [panel, setPanel] = useState(null);
   const [page, setPage] = useState('tools');
   const [query, setQuery] = useState('');
@@ -122,6 +161,15 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
   useEffect(() => { setPanel(null); }, [activeId, workspaceRoot]);
 
   useEffect(() => {
+    if (!goalEditRequest || goalEditRequest.conversationId !== activeId) return;
+    setError('');
+    setGoalDraft(goalEditRequest.goal);
+    setPage('goal');
+    setPanel('tools');
+    onGoalEditOpened(goalEditRequest);
+  }, [activeId, goalEditRequest, onGoalEditOpened]);
+
+  useEffect(() => {
     if (!useWorkspace || panel !== 'tools' || page !== 'files' || !folderPath) return;
     let cancelled = false;
     setFolder(null); setFolderLoading(true); setError('');
@@ -156,6 +204,8 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
   return <div className="composer-tool-picker" ref={rootRef}>
     <button ref={triggerRef} type="button" className={'icon-button composer-action composer-plus ' + (panel === 'tools' ? 'selected' : '')} aria-label="添加工具和上下文" title="添加工具和上下文" aria-haspopup="dialog" aria-expanded={panel === 'tools'} aria-controls={panel === 'tools' ? 'composer-tools-popover' : undefined} onClick={() => open('tools')}><Plus size={22} /></button>
     <button ref={permissionsRef} type="button" className={'icon-button composer-action composer-permission ' + (restricted || !full ? 'restricted' : '')} aria-label="更改权限" title={permissionLabel} disabled={permissionUnavailable} aria-haspopup="dialog" aria-expanded={panel === 'permissions'} aria-controls={panel === 'permissions' ? 'composer-permissions-popover' : undefined} onClick={() => open('permissions')}>{full && !restricted ? <ShieldAlert size={15} /> : <ShieldCheck size={15} />}<span>{permissionLabel}</span></button>
+    {mode === 'plan' && <button type="button" className="composer-mode-chip" aria-label="退出计划模式" title="计划模式 · 只读" onClick={() => run(() => onMode('answer'))}><ListChecks size={15} aria-hidden="true" /><span>计划</span></button>}
+    {goal && mode !== 'plan' && goalRun?.status !== 'running' && <button type="button" className="composer-mode-chip" aria-label="打开对话目标" title="对话目标" disabled={busy || running} onClick={() => { setGoalDraft(goal); setPage('goal'); setPanel('tools'); }}><Goal size={15} aria-hidden="true" /><span>目标</span></button>}
 
     {panel && <div className={'composer-popover ' + (panel === 'permissions' ? 'permission-popover' : page === 'files' ? 'composer-files-popover' : '')} id={panel === 'permissions' ? 'composer-permissions-popover' : 'composer-tools-popover'} ref={popoverRef} role="dialog" aria-label={panel === 'permissions' ? '权限与访问' : page === 'files' ? '文件和文件夹' : '添加工具和上下文'} aria-modal="false" onKeyDown={handleKeys} onBlur={(event) => { if (event.relatedTarget && !rootRef.current?.contains(event.relatedTarget)) setPanel(null); }}>
       {panel === 'permissions' ? <>
@@ -175,7 +225,7 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
               {projectName && <ToolItem icon={FolderOpen} label="项目文件夹" description={projectName} trailing disabled={working || restricted || busy} onClick={() => browse(workspaceRoot)} />}
               {onCalculator && <ToolItem icon={Calculator} label="计算器" onClick={() => run(onCalculator)} />}
               {onWorkbench && <ToolItem icon={PanelTop} label="附加 Scodex 工作台" description="当前窗口截图" disabled={working || restricted || busy} onClick={() => { dismiss(true); onWorkbench(); }} />}
-              <ToolItem icon={Goal} className="composer-goal-entry" label="目标" description={goalDescription} checked={Boolean(goal)} disabled={busy || running} onClick={() => { setGoalDraft(goal || ''); setPage('goal'); }} />
+              <ToolItem icon={Goal} className="composer-goal-entry" label="目标" description={goalDescription} checked={Boolean(goal)} disabled={busy || running && !goalRequestActive} onClick={() => { setGoalDraft(goal || ''); setPage('goal'); }} />
               <ToolItem icon={ListChecks} label="计划模式" description="只读规划" aria-pressed={mode === 'plan'} checked={mode === 'plan'} disabled={busy || running} onClick={() => run(() => onMode(mode === 'plan' ? 'answer' : 'plan'))} />
               <ToolItem icon={Paintbrush} tone="green" label="绘图" description="绘制草图" onClick={() => run(() => onView('images'))} />
             </div>}
@@ -212,14 +262,14 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
             {folder?.items.map((item) => <ToolItem key={item.path} icon={item.directory ? FolderOpen : FileCode2} label={item.name} description={item.directory ? undefined : '附加文件'} trailing={item.directory} disabled={working || busy || restricted} onClick={() => item.directory ? browse(item.path) : run(() => onFile(item.path))} />)}
             {folder && !folder.items.length && <p className="composer-menu-empty">文件夹为空</p>}
           </>}
-          {page === 'goal' && <form className="composer-goal-form" onSubmit={(event) => { event.preventDefault(); if (!goalError) run(() => onGoal(goalObjective)); }}>
+          {page === 'goal' && <form className="composer-goal-form" onSubmit={(event) => { event.preventDefault(); if (!working && !busy && (!running || goalRequestActive) && !goalError) run(() => onGoal(goalObjective)); }}>
             <label htmlFor="composer-goal">希望这次对话达成什么？</label>
             <textarea id="composer-goal" value={goalDraft} onChange={(event) => setGoalDraft(event.target.value)} placeholder="例如：完成一个可运行的小程序，并说明验证方法。" aria-invalid={Boolean(goalError)} aria-describedby={goalError ? "composer-goal-error" : undefined} rows={5} />
-            <p>保存只记录目标；点击开始后持续执行，直到完成、需要你处理阻塞或手动停止。关闭程序后可恢复，恢复时先核对已有结果。</p>
+            <p>保存只记录目标。开始后会持续执行；暂停、关闭程序或遇到阻塞后，需要你手动继续。恢复时先核对已有结果。</p>
             {goalError && <p id="composer-goal-error" role="alert">{goalError}</p>}
             {goalRun && <p role="status">{({ running: '执行中', completed: '模型报告完成', blocked: '需要处理阻塞', paused: '已暂停' })[goalRun.status] || '未开始'}。{goalRun.summary}</p>}
-            <button type="button" className="primary-button" disabled={working || busy || running || restricted || mode === 'plan' || Boolean(goalValidationError)} onClick={() => { dismiss(true); onGoalStart(goalObjective); }}>{goalObjective === goal && goalRun && goalRun.status !== 'completed' ? '恢复目标执行' : '开始目标执行'}</button>
-            <div><button type="button" className="secondary-button" disabled={!goal || busy || running} onClick={() => run(() => onGoal(''))}>清除目标</button><button className="primary-button" type="submit" disabled={working || busy || running || Boolean(goalError)}>保存目标</button></div>
+            <button type="button" className="primary-button" title={goalStartError || undefined} disabled={working || busy || running || Boolean(goalStartError || goalValidationError)} onClick={() => run(() => onGoalStart(goalObjective))}>{goalObjective === goal && goalRun && goalRun.status !== 'completed' ? '继续目标执行' : '开始目标执行'}</button>
+            <div><button type="button" className="secondary-button" disabled={working || !goal || busy || running && !goalRequestActive} onClick={() => run(() => onGoal(''))}>清除目标</button><button className="primary-button" type="submit" disabled={working || busy || running && !goalRequestActive || Boolean(goalError)}>保存目标</button></div>
           </form>}
         </div>
         {page === 'tools' && <div className="composer-menu-search"><label htmlFor="composer-search">文件和聊天</label><div><Search size={17} /><input id="composer-search" aria-label="搜索文件或聊天" placeholder="输入内容以搜索文件或聊天" value={query} maxLength={160} onChange={(event) => { setQuery(event.target.value); setError(''); }} />{query && <button className="icon-button" aria-label="清除文件和聊天搜索" onClick={() => setQuery('')}><X size={15} /></button>}</div></div>}

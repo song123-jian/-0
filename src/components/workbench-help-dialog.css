@@ -25,3 +25,25 @@
 .workbench-help-guide li + li { margin-top: 6px; }
 .workbench-help-guide p { margin: 8px 0 2px; }
 .workbench-help-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.workflow-guide-prompt {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 4px 12px;
+  margin: 0 0 8px;
+  padding: 6px 10px;
+  min-width: 0;
+  border: 1px solid var(--line);
+  border-radius: 8px;
+  background: var(--paper);
+  color: var(--ink);
+  font-size: var(--ui-font-size);
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.workflow-guide-prompt p { margin: 0; }
+.workflow-guide-prompt-actions { display: flex; flex-wrap: wrap; gap: 4px; }
+.workflow-guide-prompt-actions button { min-height: 32px; }
+.workflow-guide-skip { border: 0; padding: 4px 8px; border-radius: 4px; background: transparent; color: inherit; }
+.workflow-guide-skip:hover { background: var(--surface-strong); }

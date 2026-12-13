@@ -103,6 +103,7 @@ async function main() {
     if (!child) return;
     if (client && child.exitCode === null) await client.evaluate('window.scodex.quitApp()').catch(() => {});
     await wait(() => child.exitCode !== null, 'Test instance exited', 15000);
+    assert.equal(child.exitCode, 0, 'Desktop exited normally');
     socket?.close(); client = socket = child = null;
   }
 
@@ -133,7 +134,7 @@ async function main() {
     assert.equal(report.version, process.env.SCODEX_DRAFT_VERSION || '1.3.116');
     await viewport(1280, 927);
     assert.equal(await text('.draft-home h1'), '我们应该在Alpha中做些什么？');
-    assert.equal(await client.evaluate(`document.querySelector(${json(input)}).placeholder`), '随心输入');
+    assert.equal(await client.evaluate(`document.querySelector(${json(input)}).placeholder`), '输入消息');
     assert.ok(await client.evaluate(`document.querySelector(${json(send)}).disabled`));
     await fill(input, 'still composing');
     await click(locationChip); await visible(locationMenu);
@@ -180,10 +181,11 @@ async function main() {
     assert.deepEqual(await counts(), before);
     await screenshot('projectless-picker.png');
     await viewport(1064, 680);
-    const layout = await client.evaluate(`new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => {
+    await wait(() => client.evaluate('innerWidth === 1064 && innerHeight === 680'), 'Narrow viewport applied');
+    const layout = await client.evaluate(`(() => {
       const p=document.querySelector('${projectMenu}').getBoundingClientRect(), b=document.querySelector('.composer-box').getBoundingClientRect();
-      resolve({width:innerWidth,height:innerHeight,picker:p.toJSON(),composer:b.toJSON(),fits:p.left>=0 && p.top>=0 && p.right<=innerWidth && b.bottom<=innerHeight && p.bottom<=b.top});
-    })))`);
+      return {width:innerWidth,height:innerHeight,picker:p.toJSON(),composer:b.toJSON(),fits:p.left>=0 && p.top>=0 && p.right<=innerWidth && b.bottom<=innerHeight && p.bottom<=b.top};
+    })()`);
     report.layout = layout;
     if (!layout.fits) await screenshot('narrow-layout-failure.png');
     assert.ok(layout.fits, json(layout));
@@ -223,15 +225,25 @@ async function main() {
     await click('[aria-label="新建对话"]');
     assert.equal(await text(projectChip), '选择项目');
     await key('n', 'KeyN', 78, 2); await visible(projectChip);
-    await fill(input, '/plan'); await click(send); await visible('.composer-handoff-status');
+    await fill(input, '/plan'); await click(send); await visible('.composer-plan-status [aria-label="退出计划模式"]');
     assert.deepEqual((await saved()).conversations.map(chat => chat.id), ['seed-chat']);
-    await fill(input, 'discard this unsent text'); await quit(); await launch();
+    const unsent = '隔离草稿重开核对';
+    await wait(async () => (await text('.history-save-state')) === '已保存到本机', 'Existing history autosave settles');
+    await fill(input, unsent);
+    assert.equal(await value(input), unsent);
+    await quit();
+    assert.equal((await saved()).composerDraft?.text, unsent);
+    await launch();
+    await visible('.composer-plan-status [aria-label="退出计划模式"]');
     assert.deepEqual((await saved()).conversations.map(chat => chat.id), ['seed-chat']);
-    assert.equal(await value(input), '');
+    assert.equal(await value(input), unsent);
     assert.equal((await state()).activeProjectId, 'alpha');
-    check('New Chat shortcuts, local /plan and a quit with unsent input never create history');
+    check('New Chat and local /plan preserve an unsent draft across restart without creating history');
 
     await click(fresh);
+    await click(projectChip);
+    await button(`${projectMenu} button`, 'Alpha');
+    await wait(async () => (await text(projectChip)) === 'Alpha', 'Draft uses the active workspace');
     await click('[aria-label="添加工具和上下文"]');
     await click('button[title="附加 Scodex 工作台 · 当前窗口截图"]');
     const removeSnapshot = '.composer-image-preview-list button[aria-label^="移除图片 "]';

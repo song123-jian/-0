@@ -27,6 +27,8 @@
 .transcript-disclosure > summary > svg { flex: none; margin-block-start: .18em; }
 .transcript-disclosure .agent-chevron { transition: transform 120ms ease; }
 .transcript-disclosure[open] > summary > .agent-chevron { transform: rotate(90deg); }
+.transcript-disclosure[data-state="running"] > summary { color: var(--ink); }
+.transcript-disclosure[data-state="attention"] > summary { color: var(--transcript-warning, #8b4b20); }
 @media (prefers-reduced-motion: reduce) { .transcript-disclosure .agent-chevron { transition: none; } }
 
 .transcript-disclosure:is(.agent-operation, .agent-operation-group) > summary {

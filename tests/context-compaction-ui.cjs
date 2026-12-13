@@ -6,8 +6,8 @@ const crypto = require('node:crypto');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
 const { connect, wait, freePort } = require('./agent-workflow-ui.cjs');
-const { estimateTokens, compressContext } = require('../electron/context-compression.cjs');
-const { historyHash } = require('../electron/context-compaction.cjs');
+const { estimateTokens, estimateContextInput, compressContext } = require('../electron/context-compression.cjs');
+const { historyHash, SUMMARY_PROMPT } = require('../electron/context-compaction.cjs');
 const root = path.resolve(__dirname, '..'), { version } = require('../package.json');
 const scope = process.env.SCODEX_COMPACTION_SCOPE || 'all';
 const architecture = process.env.SCODEX_COMPACTION_ARCHITECTURE;
@@ -15,10 +15,11 @@ if (architecture) assert.ok(['current', 'app-server', 'decoder-only', 'encoder-d
 const busyExit = scope === 'busy-exit';
 const transcriptCommand = busyExit || scope === 'transcript-command';
 const nativeSuite = scope === 'native-context';
+const solSuite = scope === 'sol-context';
 const responsesSuite = scope === 'responses-context';
 const nativeReview = scope === 'native-review';
 const reviewDirectoryTiming = nativeReview && process.env.SCODEX_REVIEW_DIRECTORY === '1';
-if (!transcriptCommand && !nativeReview && !['all', 'context', 'layout', 'remaining', 'failure-retry', 'automatic-fallback', 'mid-turn', 'attachment-steer', 'unknown-capacity', 'reference-read', 'timeout-recovery', 'timeout-team', 'native-context', 'responses-context'].includes(scope)) throw Error('Unknown scope');
+if (!transcriptCommand && !nativeReview && !['all', 'context', 'layout', 'remaining', 'failure-retry', 'automatic-fallback', 'mid-turn', 'attachment-steer', 'unknown-capacity', 'reference-read', 'timeout-recovery', 'timeout-team', 'native-context', 'responses-context', 'sol-context'].includes(scope)) throw Error('Unknown scope');
 const executable = path.resolve(process.env.SCODEX_COMPACTION_EXE || path.join(root, `release/Scodex-Workbench-${version}/win-unpacked/Scodex工作台.exe`));
 const output = path.resolve(process.env.SCODEX_COMPACTION_OUTPUT || path.join(root, `release/codex-alignment-${version}/candidate-ui`));
 const tempRoot = path.resolve(process.env.SystemRoot || 'C:\\Windows', 'Temp');
@@ -36,9 +37,9 @@ const timeoutRecovery = scope === 'timeout-recovery' || timeoutTeam;
 const cycleLimit = 244_800;
 const cycleFixture = ['context', 'mid-turn', 'automatic-fallback', 'responses-context'].includes(scope);
 const executionFixture = responsesSuite || scope === 'mid-turn' || attachmentSteer || referenceRead || transcriptCommand || timeoutRecovery || nativeReview;
-const fixtureContextWindow = scope === 'unknown-capacity' || referenceRead || nativeReview ? 0
+const fixtureContextWindow = solSuite || scope === 'unknown-capacity' || referenceRead || nativeReview ? 0
   : timeoutRecovery ? 120_000 : cycleFixture ? 272_000 : executionFixture ? 30_000 : 12_000;
-const procedure = 'C:/Users/Administrator/.codex/AGENTS-配套/专项流程.md';
+const procedure = path.resolve(process.env.SCODEX_COMPACTION_PROCEDURE || path.join(root, 'docs', 'WORKFLOW.md')).replaceAll('\\', '/');
 const protectedFixture = path.join(fixture, '.codex', 'config.toml');
 const unknownReply = '模型收到完整历史和当前请求。';
 const referenceReply = '已读取指定专项流程。';
@@ -131,6 +132,192 @@ const reviewResult = [
 const rawReviewMarker = 'STALE_REVIEW_PAYLOAD_92064';
 const reviewLimit = 244800;
 function respond(res, content) { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end('data: ' + json({ choices: [{ delta: { content }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n'); }
+const solCases = [
+  { id: 'old-limit', input: 490_762 },
+  { id: 'before-threshold', input: 829_499 },
+  { id: 'at-threshold', input: 829_500 },
+  { id: 'over-threshold', input: 829_501 },
+  { id: 'million-history', input: 1_000_000 },
+  { id: 'gateway-accepts-retry', input: 22_000 },
+  { id: 'gateway-refuses-retry', input: 22_000 },
+  { id: 'summary-failure', input: 829_501 },
+];
+const solLimit = 829_500;
+const solOutput = 128_000;
+const solWindow = 1_050_000;
+const solGatewayInput = 8_000;
+const solCalibrationHistory = 4_096;
+const solPrompt = '继续核对本期采购数据。只汇总现有信息，保留初始口径及附件来源。';
+const solHistoryNote = '追加纠偏：只核对已签收记录，出处为采购.csv 的确认页。';
+const solSummary = '保留采购报告目标、已签收口径、采购.csv 和未完成的汇总。';
+const solReply = '已续接采购数据核对，口径与采购.csv 来源均已保留。';
+let solCase;
+
+function seedSolChats(now) {
+  return solCases.map(({ id }) => ({
+    id: 'sol-' + id, title: 'Sol ' + id, projectId: 'context-project', createdAt: now, updatedAt: now,
+    mode: 'answer', modelMode: 'main', messages: [
+      { id: 'scope', role: 'user', content: '目标：核对本期采购，不提交业务改动。' },
+      { id: 'history', role: 'assistant', content: '史'.repeat(solCalibrationHistory) },
+      { id: 'correction', role: 'user', content: solHistoryNote },
+      { id: 'reviewed', role: 'assistant', content: '已记录补充口径。' },
+    ].map(message => ({ ...message, model: 'gpt-6.2-sol', modelMode: 'main', executionEnabled: false })),
+  }));
+}
+
+function handleSolRequest(req, res, body) {
+  assert.equal(req.url, '/v1/chat/completions');
+  assert.equal(body.model, 'gpt-6.2-sol');
+  assert.equal(req.headers.authorization === 'Bearer ' + keys.main, true);
+  assert.ok(solCase);
+  const compact = body.messages[0]?.content === SUMMARY_PROMPT;
+  const input = estimateContextInput(body.messages, body.tools);
+  const output = body.max_tokens ?? body.max_completion_tokens;
+  assert.ok(Number.isSafeInteger(output) && output > 0 && output <= solOutput);
+  assert.ok(input <= solLimit && input + output <= solWindow);
+  const current = body.messages.at(-1)?.content;
+  const texts = body.messages.map(message => typeof message.content === 'string' ? message.content : '');
+  const usedSummary = texts.some(text => text.includes(solSummary));
+  const recorded = { case: solCase.id, calibration: Boolean(solCase.calibration), kind: compact ? 'summary' : 'task', input, output, usedSummary,
+    correctionPresent: texts.some(text => text.includes(solHistoryNote)) };
+  report.requests.push(recorded);
+  if (compact && !solCase.calibration && solCase.id === 'summary-failure') {
+    recorded.status = 503;
+    res.writeHead(503, { 'content-type': 'application/json' });
+    res.end(json({ error: { message: 'Controlled summary failure' } }));
+    return;
+  }
+  if (!compact) {
+    assert.equal(current, solCase.prompt || solPrompt);
+    assert.equal(output, solOutput);
+    if (!solCase.calibration && solCase.id.startsWith('gateway-') && (input > solGatewayInput || solCase.id === 'gateway-refuses-retry')) {
+      recorded.status = 400;
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(json({ error: { code: 'context_length_exceeded', message: 'Maximum input tokens: 8,000' } }));
+      return;
+    }
+  }
+  recorded.status = 200;
+  respond(res, compact ? solSummary : solReply);
+}
+
+async function solContextChecks() {
+  const originalHash = (messages, count) => historyHash(messages.slice(0, count).map(({ id, role, content }) => [id, role, content]));
+  const persisted = () => path.join(profile, 'conversations.json');
+  const sendCase = async (test, expected = 'complete') => {
+    solCase = test;
+    const id = 'sol-' + test.id;
+    await switchChat(id);
+    const original = (await saved(id)).messages;
+    const previousRequests = report.requests.length;
+    const previousEvents = (await events()).length;
+    const started = performance.now();
+    const result = await send(test.prompt || solPrompt, expected);
+    const elapsedMs = Math.round(performance.now() - started);
+    const chat = await wait(async () => {
+      const value = await saved(id);
+      const entry = value.messages.at(-1);
+      return (expected === 'complete' ? entry.content === solReply : entry.error) && value;
+    }, 'Original conversation and outcome persisted', 20000);
+    assert.equal(originalHash(chat.messages, original.length), originalHash(original, original.length));
+    const emitted = (await events()).slice(previousEvents);
+    const requests = report.requests.slice(previousRequests);
+    const timings = emitted.filter(event => event.type === 'request-metrics').map(event => event.contextCompression?.budgetMs).filter(Number.isFinite);
+    return { result, emitted, requests, timings, elapsedMs, messageHash: originalHash(chat.messages, chat.messages.length) };
+  };
+
+  // Include the current system prompt and fixed history messages in the seed.
+  const library = JSON.parse(await fs.readFile(persisted(), 'utf8'));
+  const initial = await sendCase({ ...solCases[0], calibration: true });
+  assert.deepEqual(initial.requests.map(request => request.kind), ['task']);
+  const wireTokens = initial.requests[0].input;
+  const overhead = wireTokens - solCalibrationHistory;
+  assert.ok(overhead > 0 && overhead < Math.min(...solCases.map(test => test.input)));
+  for (const test of solCases) {
+    const chat = library.conversations.find(chat => chat.id === 'sol-' + test.id);
+    chat.messages.find(message => message.id === 'history').content = '史'.repeat(test.input - overhead);
+  }
+  report.solCalibration = { historyTokens: solCalibrationHistory, wireTokens, overhead };
+  await quit();
+  await fs.writeFile(persisted(), json(library));
+  await launch();
+
+  const budgetMs = [];
+  for (const test of solCases.slice(0, 5)) {
+    await check('sol-' + test.id, async () => {
+      const { requests, emitted, timings, elapsedMs } = await sendCase(test);
+      budgetMs.push(...timings);
+      const taskRequests = requests.filter(request => request.kind === 'task');
+      assert.equal(taskRequests.length, 1);
+      const taskIndex = requests.indexOf(taskRequests[0]);
+      const preTurnSummaries = requests.slice(0, taskIndex);
+      const postReplySummaries = requests.slice(taskIndex + 1);
+      const compactions = emitted.filter(event => event.type === 'context-compacted');
+      const preTurn = compactions.find(event => event.stage === 'pre-turn');
+      assert.ok([...preTurnSummaries, ...postReplySummaries].every(request => request.kind === 'summary' && request.status === 200));
+      if (test.input < solLimit) {
+        assert.equal(taskRequests[0].input, test.input);
+        assert.equal(preTurnSummaries.length, 0);
+        assert.equal(preTurn, undefined);
+        // A reply can take an otherwise in-budget request over the threshold.
+        if (test.id === 'before-threshold') {
+          const afterReply = compactions.find(event => event.stage === 'mid-turn');
+          assert.ok(postReplySummaries.length > 0 && afterReply?.beforeTokens >= solLimit + solOutput);
+          assert.ok(afterReply.afterTokens < solLimit + solOutput);
+        } else {
+          assert.equal(postReplySummaries.length, 0);
+        }
+      } else {
+        assert.ok(preTurnSummaries.length > 0);
+        assert.equal(preTurn?.beforeTokens, test.input + solOutput);
+        assert.ok(taskRequests[0].input < solLimit && taskRequests[0].usedSummary);
+      }
+      assert.ok(taskRequests[0].correctionPresent || taskRequests[0].usedSummary);
+      return { originalInput: test.input, taskInput: taskRequests[0].input,
+        preTurnSummaryRequests: preTurnSummaries.length, postReplySummaryRequests: postReplySummaries.length,
+        compactionStages: compactions.map(({ stage, beforeTokens, afterTokens }) => ({ stage, beforeTokens, afterTokens })),
+        outputReserve: solOutput, elapsedMs, originalHistoryPreserved: true };
+    });
+  }
+
+  await check('sol-retry-reduces-provider-limit-once', async () => {
+    const { requests, timings } = await sendCase(solCases[5]);
+    budgetMs.push(...timings);
+    const task = requests.filter(request => request.kind === 'task');
+    assert.deepEqual(task.map(item => item.status), [400, 200]);
+    assert.ok(task[0].input > solGatewayInput && task[1].input <= solGatewayInput);
+    const summaries = requests.slice(1, -1);
+    assert.ok(summaries.every(item => item.kind === 'summary' && item.status === 200 && item.input <= solGatewayInput));
+    return { rejectedInput: task[0].input, retriedInput: task[1].input, retryCount: 1, reportedInputLimit: solGatewayInput };
+  });
+
+  for (const test of solCases.slice(6)) {
+    await check('sol-' + test.id + '-reopens-without-losing-history', async () => {
+      const { result, requests, timings, messageHash } = await sendCase(test, 'error');
+      budgetMs.push(...timings);
+      assert.equal(result.resumable, true);
+      const task = requests.filter(request => request.kind === 'task');
+      if (test.id === 'summary-failure') {
+        assert.equal(task.length, 0);
+        assert.deepEqual(requests.map(item => item.status), [503]);
+      } else {
+        assert.deepEqual(task.map(item => item.status), [400, 400]);
+        assert.ok(requests.slice(1).every(item => item.input <= solGatewayInput));
+      }
+      const count = report.requests.length;
+      await quit(); await launch(); await switchChat('sol-' + test.id);
+      const reopened = (await saved('sol-' + test.id)).messages;
+      assert.equal(originalHash(reopened, reopened.length), messageHash);
+      assert.equal(report.requests.length, count);
+      return { taskAttempts: task.length, historySha256: messageHash, requestsAfterReopening: 0 };
+    });
+  }
+  assert.ok(budgetMs.length > 0, 'Desktop reported budgeting metrics');
+  budgetMs.sort((a,b) => a-b);
+  report.solBudget = { samples: budgetMs.length, p95Ms: budgetMs[Math.ceil(budgetMs.length * 0.95) - 1] };
+  assert.ok(report.solBudget.p95Ms <= 1000, 'Desktop budget p95 <= 1 s');
+}
+
 async function setup() {
   await fs.mkdir(output, { recursive: true });
   for (const dir of [profile, home, workspace, path.join(fixture, 'appdata'), path.join(fixture, 'localappdata')]) await fs.mkdir(dir, { recursive: true });
@@ -142,7 +329,7 @@ async function setup() {
   const now = new Date().toISOString();
   const canonicalWorkspace = await fs.realpath(workspace);
   const longHistory = (kind) => kind === 'auto' || (kind === 'fail' && scope === 'automatic-fallback');
-  const chats = (nativeReview ? ['review'] : responsesSuite ? ['auto', 'manual'] : timeoutRecovery ? timeoutCases : executionFixture ? ['mid'] : ['auto', 'manual', 'fail', 'cancel']).map(kind => ({ id: kind + '-chat', title: kind + '上下文验收', projectId: 'context-project', createdAt: now, updatedAt: now, mode: 'answer', modelMode: 'main',
+  const chats = solSuite ? seedSolChats(now) : (nativeReview ? ['review'] : responsesSuite ? ['auto', 'manual'] : timeoutRecovery ? timeoutCases : executionFixture ? ['mid'] : ['auto', 'manual', 'fail', 'cancel']).map(kind => ({ id: kind + '-chat', title: kind + '上下文验收', projectId: 'context-project', createdAt: now, updatedAt: now, mode: 'answer', modelMode: 'main',
     messages: Array.from({ length: kind === 'timeout-new' ? 0 : longHistory(kind) || timeoutRecovery ? 16 : 8 }, (_, index) => ({ id: kind + '-' + index, role: index % 2 ? 'assistant' : 'user',
       content: `${kind}-${index}：路径 D:/project/core.js；错误 E123；${kind === 'fail' ? 'FAIL_SUMMARY' : kind === 'cancel' ? 'HOLD_SUMMARY' : '保留队列20条上限'}\n` + '历史资料需要继续核对。'.repeat(longHistory(kind) ? 110 : 40), model: 'context-main', modelMode: 'main', executionEnabled: false })) }));
   if (cycleFixture) {
@@ -197,9 +384,12 @@ async function setup() {
     try {
       const role = req.url.includes('/two/') ? 'subagent' : req.url.includes('/three/') ? 'advisor' : 'main';
       if (req.method === 'GET' && req.url.endsWith('/models')) { res.writeHead(200, { 'content-type': 'application/json' }); res.end(json({ data: [{ id: 'context-main' }, { id: 'context-fast' }] })); return; }
-      let raw = ''; for await (const part of req) raw += part;
+      req.setEncoding('utf8');
+      let raw = '';
+      for await (const part of req) raw += part;
       const body = JSON.parse(raw);
       if (responsesSuite) return handleResponsesFixture(req, res, body);
+      if (solSuite) return handleSolRequest(req, res, body);
       const text = json(body.messages), isSummary = nativeSuite || nativeReview
         ? String(body.messages.at(-1)?.content).startsWith('You are performing a CONTEXT CHECKPOINT COMPACTION.')
         : String(body.messages[0]?.content).includes('你负责为同一任务生成紧凑的交接摘要');
@@ -360,7 +550,9 @@ async function setup() {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); base = 'http://127.0.0.1:' + server.address().port;
 }
 async function configure() {
-  await page.evaluate('window.scodex.saveModelConnection(' + json({ name: '模型与上下文验收', note: '原备注', baseUrl: base + '/v1', apiKey: keys.main, models: ['context-main', 'context-fast'], model: 'context-main', contextWindowTokens: fixtureContextWindow,
+  const model = solSuite ? 'gpt-6.2-sol' : 'context-main';
+  await page.evaluate('window.scodex.saveModelConnection(' + json({ name: '模型与上下文验收', note: '原备注', baseUrl: base + '/v1', apiKey: keys.main, models: [model, 'context-fast'], model, contextWindowTokens: fixtureContextWindow,
+    ...(solSuite && { maxOutputTokens: 160_000 }),
     ...(responsesSuite && { apiProtocol: 'responses' }),
     ...(architecture && architecture !== 'current' && { modelArchitectures: {
       main: { type: architecture, model: 'context-main', baseUrl: base + '/v1' },
@@ -1415,7 +1607,8 @@ async function nativeReviewChecks() {
 async function main() {
   try {
     await setup(); await check('packaged-exe-and-isolated-profile', launch); await configure();
-    if (responsesSuite) await responsesContextChecks();
+    if (solSuite) await solContextChecks();
+    else if (responsesSuite) await responsesContextChecks();
     else if (nativeSuite) await nativeContextChecks();
     else if (nativeReview) await nativeReviewChecks();
     else if (timeoutTeam) await check('candidate-timeout-keeps-peer-result-and-offers-continue', async () => {

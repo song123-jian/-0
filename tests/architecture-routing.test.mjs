@@ -35,6 +35,23 @@ test('architecture declarations persist with the saved model and endpoint', () =
     { mode4: input.modelArchitectures.mode4 });
 });
 
+test('the configured route applies to the exact model it was saved for', () => {
+  const config = normalizeConnection(input);
+  assert.equal(routing.configuredArchitectureRoute(config, 'mode4', 'encoder').type, 'encoder-decoder');
+  assert.equal(routing.configuredArchitectureRoute(config, 'mode4').model, 'encoder');
+  assert.equal(routing.configuredArchitectureRoute(config, 'mode4', 'another-model'), null);
+  assert.equal(routing.configuredArchitectureRoute(config, 'main', 'primary'), null);
+});
+
+test('architecture route controls expose the reference order and labels', () => {
+  assert.deepEqual(routing.ARCHITECTURE_OPTIONS, [
+    { value: 'current', label: '现有 App Server 路线' },
+    { value: 'app-server', label: 'Scodex App Server' },
+    { value: 'decoder-only', label: 'Decoder-Only' },
+    { value: 'encoder-decoder', label: 'Encoder-Decoder' },
+  ]);
+});
+
 test('confirmed technical work and inline text select the declared architecture', () => {
   assert.equal(routing.selectArchitectureRoute?.(input, code)?.mode, 'mode5');
   assert.equal(routing.selectArchitectureRoute?.(input, text)?.mode, 'mode4');

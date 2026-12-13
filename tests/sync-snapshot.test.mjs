@@ -12,17 +12,21 @@ test('independent device additions merge and simultaneous edits preserve both', 
   assert.ok(merged.snapshot.library.conversations.some(c => c.messages[0].content === 'remote'));
   assert.equal(mergeSnapshots(merged.snapshot, merged.snapshot, merged.snapshot).conflicts, 0);
 });
-test('unchanged remote accepts deletion; delete versus edit retains edited data', () => {
+test('local deletion wins against a remote edit and keeps independent remote additions', () => {
   const base = data([chat('keep', 'keep'), chat('removed', 'old')]);
   const local = data([chat('keep', 'keep')]);
   assert.equal(mergeSnapshots(base, local, base).snapshot.library.conversations.length, 1);
-  assert.equal(mergeSnapshots(base, local, data([chat('keep','keep'),chat('removed','new')])).snapshot.library.conversations.length, 2);
+  const merged = mergeSnapshots(base, local, data([chat('keep', 'keep'), chat('removed', 'new'), chat('other', 'other')]));
+  assert.deepEqual(merged.snapshot.library.conversations.map(c => c.id).sort(), ['keep', 'other']);
 });
 test('portable snapshot excludes credentials, permission settings and project bindings', () => {
-  const s = data([{ ...chat('id', 'body'), projectId: 'machine-project' }]);
+  const s = data([{ ...chat('id', 'body'), projectId: 'machine-project', composerDraft: { text: 'local per-chat draft' } }]);
   s.preferences = { fontSize: 18, contextAccess: 'manual', apiKey: 'secret' };
+  s.library.composerDraft = { text: 'unsent private draft', projectId: 'machine-project' };
   const result = snapshot(s); assert.deepEqual(result.preferences, { fontSize: 18 });
   assert.equal(result.library.conversations[0].projectId, undefined);
+  assert.equal(result.library.conversations[0].composerDraft, undefined);
+  assert.equal(result.library.composerDraft, undefined);
   assert.throws(() => snapshot({ library: {} }), /有效聊天库/);
 });
 

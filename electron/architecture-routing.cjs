@@ -8,6 +8,7 @@ const ARCHITECTURE_NAMES = Object.freeze({
   'decoder-only': 'Decoder-Only',
   'encoder-decoder': 'Encoder-Decoder',
 });
+const ARCHITECTURE_OPTIONS = Object.freeze(Object.entries(ARCHITECTURE_NAMES).map(([value, label]) => ({ value, label })));
 
 function normalizeArchitectureSettings(input, config) {
   const modelArchitectures = {};
@@ -82,7 +83,7 @@ function configuredArchitectureRoute(config, mode, model) {
   const entry = config?.modelArchitectures?.[mode];
   if (!entry) return null;
   const route = normalizeArchitectureSettings({ modelArchitectures: { [mode]: entry } }, config).modelArchitectures[mode];
-  return route ? { ...route, model: model || route.model } : null;
+  return route && (!model || model === route.model) ? route : null;
 }
 
 function isArchitectureRoute(value) {
@@ -100,4 +101,4 @@ function sameRoute(binding, connection) {
   return sameModel && (binding.apiProtocol === connection.apiProtocol || legacyTranslation);
 }
 
-module.exports = { ARCHITECTURE_NAMES, normalizeArchitectureSettings, architectureProfiles, architectureTask, selectArchitectureRoute, configuredArchitectureRoute, isArchitectureRoute, routeBinding, sameRoute };
+module.exports = { ARCHITECTURE_NAMES, ARCHITECTURE_OPTIONS, normalizeArchitectureSettings, architectureProfiles, architectureTask, selectArchitectureRoute, configuredArchitectureRoute, isArchitectureRoute, routeBinding, sameRoute };

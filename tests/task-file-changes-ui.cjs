@@ -39,7 +39,7 @@ async function launch({ inspect = false } = {}) {
 async function stop() { if (child?.exitCode === null && child.signalCode === null) { await cdp.evaluate('window.scodex.quitApp()'); await wait(() => child.exitCode !== null, 'Normal app exit', 30000); } detachedWs?.close(); ws?.close(); }
 function reply(response, message) { const delta = message.tool_calls ? { tool_calls: message.tool_calls.map((call, index) => ({ index, ...call })) } : { content: message.content }; response.writeHead(200, { 'content-type': 'text/event-stream' }); response.end('data: ' + json({ choices: [{ delta }] }) + '\n\ndata: ' + json({ choices: [{ delta: {}, finish_reason: message.tool_calls ? 'tool_calls' : 'stop' }] }) + '\n\ndata: [DONE]\n\n'); }
 function tool(response, name, args, index) { reply(response, { tool_calls: [{ id: 'files-' + index, type: 'function', function: { name, arguments: json(args) } }] }); }
-async function submit(text, { expectedError } = {}) {
+async function submit(text, { expectedError, requireFileChanges = false } = {}) {
   const initial = await state();
   const current = initial.library.conversations.find(chat => chat.id === initial.library.activeId);
   if (!current) await click('[aria-label="新建对话"]');
@@ -55,6 +55,7 @@ async function submit(text, { expectedError } = {}) {
       return { chat, message };
     }
     return chat?.messages.length > count && message?.role === 'assistant' && !message.pending && message.content.includes('完成')
+      && (!requireFileChanges || message.fileChanges?.id)
       ? { chat, message } : false;
   }, 'Task completion ' + text, 60000);
 }
@@ -199,7 +200,7 @@ async function verifyMoves() {
     const scenario = { name, moves };
     moveCases.set(prompt, scenario);
     const expectedError = rejectedWrite ? /实施请求没有成功执行/ : undefined;
-    const reply = await submit(prompt, { expectedError });
+    const reply = await submit(prompt, { expectedError, requireFileChanges: name === 'move_files' && !rejectedWrite });
     if (rejectedWrite) assert.match(reply.message.error, expectedError);
     assert.equal(scenario.advertised, true, name + ' must be declared by the real app');
     assert.equal(scenario.results?.length, 1);
@@ -284,9 +285,17 @@ async function verifyMoves() {
   report.status = 'passed';
 }
 
+async function restrictFixtureWorkspace() {
+  const directory = path.join(workspace, '.scodex');
+  await fs.mkdir(directory, { recursive: true });
+  const settings = path.join(directory, 'codex-settings.json');
+  await fs.writeFile(settings, json({ sandboxMode: 'read-only' }), { flag: 'wx' });
+  return () => fs.unlink(settings);
+}
+
 async function verifyMoveCrash() {
   const testCase = process.env.SCODEX_FILE_CHANGES_CRASH_CASE || 'recover';
-  assert(['baseline', 'recover', 'changed', 'read-only'].includes(testCase));
+  assert(['baseline', 'recover', 'changed', 'read-only', 'receipt-gap'].includes(testCase));
   report.crashCase = testCase;
   const items = [
     { from: 'crash-first.txt', to: 'archive/first.txt', bytes: Buffer.from('first synthetic source\r\n') },
@@ -308,9 +317,66 @@ async function verifyMoveCrash() {
   const previewPrompt = '只预览将 crash-first.txt 和 crash-second.bin 移入 archive，先检查源和目标。';
   const preview = { name: 'preview_file_moves', moves: paths };
   moveCases.set(previewPrompt, preview);
-  await submit(previewPrompt);
+  const { chat } = await submit(previewPrompt);
   assert.equal(preview.results?.[0]?.ok, true);
   assert.equal((await journals()).length, 0, 'Read-only preview must leave no journal');
+
+  if (testCase === 'receipt-gap') {
+    const prompt = '确认移动两项文件并报告结果。';
+    const move = { name: 'move_files', moves: preview.results[0].moves, hold: true };
+    moveCases.set(prompt, move);
+    await fill('[aria-label=输入工作内容]', prompt);
+    await click('[aria-label=发送消息]');
+    await wait(() => move.results?.length, 'Native move returned while the model reply was held', 30000);
+    assert.equal(move.results[0].ok, true, JSON.stringify(move.results[0]));
+    for (const item of items) {
+      await missing(item.from);
+      assert.deepEqual(await read(item.to), item.bytes);
+    }
+    const receiptDirectory = path.dirname(journal);
+    const onDisk = async () => ({
+      journalCount: (await journals()).length,
+      receiptCount: (await fs.readdir(receiptDirectory)).filter(name => name.endsWith('.bin')).length,
+    });
+    const beforeExit = await onDisk();
+    const killed = child;
+    const exited = new Promise(resolve => killed.once('exit', (code, signal) => resolve({ code, signal })));
+    assert(killed.kill(), 'Only the child launched with the fixture profile may be terminated');
+    const exit = await exited;
+    assert(exit.signal || exit.code !== 0);
+    ws.close();
+    report.checks.push({ name: 'file-moves-returned-before-model-reply', status: 'passed', beforeExit, exit });
+    await launch();
+    const reopened = await state();
+    const recoveredChat = reopened.library.conversations.find(item => item.id === chat.id);
+    const receiptMessage = recoveredChat?.messages.find(item => item.fileChanges?.id);
+    report.afterRestart = {
+      ...await onDisk(),
+      startupRecovery: reopened.startupMoveRecovery,
+      conversationFound: !!recoveredChat,
+      receiptLinked: !!receiptMessage,
+      files: await Promise.all(items.map(async ({ from, to, bytes }) => ({
+        from, to, sourceIntact: (await read(from).catch(() => null))?.equals(bytes) ?? false,
+        targetIntact: (await read(to).catch(() => null))?.equals(bytes) ?? false,
+      }))),
+    };
+    if (receiptMessage) {
+      await click('[data-chat-id=' + json(chat.id) + ']');
+      const card = '[data-message-id=' + json(receiptMessage.id) + '] .task-file-changes';
+      await click(card + ' .task-changes-actions button:first-child');
+      await wait(() => cdp.evaluate('document.querySelector(' + json(card + ' .task-changes-heading') + ')?.textContent.includes("已撤销")'), 'Recovered receipt can undo the move');
+    } else {
+      assert.equal(reopened.startupMoveRecovery?.restored, 1, 'Interrupted move requires rollback or an available undo record');
+    }
+    for (const item of items) {
+      assert.deepEqual(await read(item.from), item.bytes);
+      await missing(item.to);
+    }
+    assert.equal((await journals()).length, 0);
+    report.checks.push({ name: 'restart-preserves-reversible-state', status: 'passed' });
+    report.status = 'passed';
+    return;
+  }
 
   const socket = new WebSocket(await wait(async () => {
     const targets = await fetch('http://127.0.0.1:' + mainDebugPort + '/json/list').then(result => result.json());
@@ -366,15 +432,12 @@ async function verifyMoveCrash() {
     socket.close();
   }
 
-  const permissionsPath = path.join(home, 'codex-settings.json');
-  const permissions = JSON.parse(await fs.readFile(permissionsPath, 'utf8'));
+  const restorePermissions = testCase === 'read-only' ? await restrictFixtureWorkspace() : null;
   if (testCase === 'changed') {
     await fs.writeFile(inWorkspace(first.to), 'user update after forced exit');
   }
-  if (testCase === 'read-only') {
-    await fs.writeFile(permissionsPath, json({ ...permissions, sandboxMode: 'read-only' }));
-  }
   await launch();
+  if (restorePermissions) assert.equal((await state()).permissionPolicy.sandboxMode, 'read-only');
   async function assertNotice(text) {
     return wait(() => cdp.evaluate('document.querySelector(".toast[role=status]")?.textContent.includes(' + json(text) + ')'), 'Workbench recovery notice', 5000);
   }
@@ -411,9 +474,9 @@ async function verifyMoveCrash() {
     const name = baseline ? 'startup-leaves-partial-move'
       : testCase === 'changed' ? 'startup-preserves-later-edit-and-whole-batch' : 'startup-respects-current-read-only-permission';
     report.checks.push({ name, status: baseline ? 'reproduced' : 'passed' });
-    if (testCase === 'read-only') {
+    if (restorePermissions) {
       await stop();
-      await fs.writeFile(permissionsPath, json(permissions));
+      await restorePermissions();
       await launch();
       for (const item of items) {
         assert.deepEqual(await read(item.from), item.bytes);
@@ -450,7 +513,7 @@ async function verifyUndoCrash() {
   const movePrompt = '请执行这两项移动，完成后核对文件位置。';
   const move = { name: 'move_files', moves: preview.results[0].moves };
   moveCases.set(movePrompt, move);
-  const { chat, message } = await submit(movePrompt);
+  const { chat, message } = await submit(movePrompt, { requireFileChanges: true });
   assert.equal(move.results?.[0]?.ok, true);
   const changeId = message.fileChanges.id;
   const card = '[data-message-id=' + json(message.id) + '] .task-file-changes';
@@ -515,10 +578,8 @@ async function verifyUndoCrash() {
     socket.close();
   }
 
-  const permissionFile = path.join(home, 'codex-settings.json');
-  const permissions = JSON.parse(await fs.readFile(permissionFile, 'utf8'));
+  const restorePermissions = scenario === 'read-only' ? await restrictFixtureWorkspace() : null;
   if (scenario === 'changed') await fs.writeFile(target(files[0].from), 'external edit after interruption');
-  if (scenario === 'read-only') await fs.writeFile(permissionFile, json({ ...permissions, sandboxMode: 'read-only' }));
 
   async function reopen() {
     await launch();
@@ -529,6 +590,7 @@ async function verifyUndoCrash() {
   const heading = () => cdp.evaluate('document.querySelector(' + json(card + ' .task-changes-heading') + ')?.textContent');
   const error = () => cdp.evaluate('document.querySelector(' + json(card + ' [role=alert]') + ')?.textContent');
   await reopen();
+  if (restorePermissions) assert.equal((await state()).permissionPolicy.sandboxMode, 'read-only');
   const beforeRetry = await detail();
   assert.equal(beforeRetry.undone, false);
   if (scenario !== 'baseline') {
@@ -554,7 +616,7 @@ async function verifyUndoCrash() {
     pass(scenario === 'changed' ? 'retry-preserves-conflicting-user-content' : 'retry-respects-current-read-only-policy', { actual });
     if (scenario === 'changed') { report.status = 'passed'; return; }
     await stop();
-    await fs.writeFile(permissionFile, json(permissions));
+    await restorePermissions();
     await reopen();
     await click(undoButton);
   }
@@ -685,6 +747,7 @@ async function main() {
       moveCase.writeAdvertised = input.tools?.some(item => item.function?.name === 'move_files');
       if (!i) return tool(response, moveCase.name, { moves: moveCase.moves }, i);
       moveCase.results = results;
+      if (moveCase.hold) return;
       return reply(response, { content: '本轮文件状态核对完成。' });
     }
     const diffProject = diffProjects?.find(project => prompt === '请修改文件 task.txt。验收项目：' + project.id);
@@ -710,7 +773,7 @@ async function main() {
     }
     reply(response, { content: prompt === changePrompt ? '本次任务文件修改完成。' : prompt === conflictPrompt ? '冲突场景任务完成。' : '纯问答完成。' });
   } catch (error) { report.serverError = error.stack; response.writeHead(500); response.end(); } }); await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
-  await launch({ inspect: moveCrashOnly }); const connection = { name: '文件修改本机验收', baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1', model: 'fixture-model', models: ['fixture-model'], apiKey: 'local-file-fixture', retryLimit: 0, toolProtocol: 'native' };
+  await launch({ inspect: moveCrashOnly && process.env.SCODEX_FILE_CHANGES_CRASH_CASE !== 'receipt-gap' }); const connection = { name: '文件修改本机验收', baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1', model: 'fixture-model', models: ['fixture-model'], apiKey: 'local-file-fixture', retryLimit: 0, toolProtocol: 'native' };
   await cdp.evaluate('window.scodex.saveModelConnection(' + json(connection) + ').then(()=>location.reload())'); await wait(() => cdp.evaluate('Boolean(document.querySelector("[aria-label=输入工作内容]"))'), 'Connection ready');
   if (diffProjects) return verifyDiffPreferences(diffProjects);
   if (multiFileOnly || movesOnly || moveCrashOnly || undoCrashOnly) {

@@ -32,6 +32,7 @@ const screenshotPreferenceOnly = process.argv.includes('--screenshot-preference'
 const screenshotRegionOnly = process.argv.includes('--screenshot-region');
 const siteUploadOnly = process.argv.includes('--site-upload');
 const loginOnly = process.argv.includes('--login-autofill');
+const supabaseLoginOnly = process.argv.includes('--supabase-login');
 const websiteBoundariesOnly = process.argv.includes('--website-tools-boundaries');
 const websiteSitesOnly = process.argv.includes('--website-tools-sites');
 const websiteToolsOnly = websiteBoundariesOnly || websiteSitesOnly || process.argv.includes('--website-tools');
@@ -508,6 +509,8 @@ async function checkLoginAutofill(port, base) {
   await click(homeButton);
   await verifyFill(base + '/login-form?workspace=first');
   report.checks.push({ name: 'manual-exact-origin-login-fill-without-submit', status: '成功' });
+  await verifyFill(base + '/login-form?form=email');
+  report.checks.push({ name: 'email-autocomplete-fills-same-origin-post-without-submit', status: '成功' });
   const other = await openForm(base.replace('127.0.0.1', 'localhost') + '/login-form?workspace=other');
   try {
     await openPicker();
@@ -518,13 +521,18 @@ async function checkLoginAutofill(port, base) {
     assert.deepEqual(await fields(other.contents), ['', '']);
     await button(picker + ' button', '返回');
   } finally { other.close(); }
-  const wrongForm = await openForm(base + '/login-form?form=cross-origin');
-  try {
-    await openPicker(); await clickFill();
-    await wait(() => exists(picker + ' [role=alert]'), 'Cross-origin submit refused');
-    assert.deepEqual(await fields(wrongForm.contents), ['', '']);
-    await button(picker + ' button', '返回');
-  } finally { wrongForm.close(); }
+  for (const variant of ['cross-origin', 'email-cross-origin', 'email-get', 'email-ambiguous']) {
+    const wrongForm = await openForm(base + '/login-form?form=' + variant);
+    try {
+      await openPicker(); await clickFill();
+      await wait(() => exists(picker + ' [role=alert]'), 'Unsafe or ambiguous login form refused');
+      assert.ok((await fields(wrongForm.contents)).every(value => value === ''));
+      await button(picker + ' button', '返回');
+    } finally {
+      wrongForm.close();
+      await browserAction({ type: 'close', id: wrongForm.tab.id });
+    }
+  }
   report.checks.push({ name: 'different-origin-and-form-destination-protected', status: '成功' });
 
   const pending = await openForm(base + '/login-form?workspace=pending');
@@ -571,6 +579,97 @@ async function checkLoginAutofill(port, base) {
   await wait(() => evaluate('document.querySelector(".browser-login-manager")?.textContent.includes("暂无登录记录")'), 'Login removed');
   assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).encrypted, '');
   report.checks.push({ name: 'login-removal-persisted', status: '成功' });
+}
+
+async function checkSupabaseLogin(port, initialUrl) {
+  const sqlEditor = 'https://supabase.com/dashboard/project/scodexfixture/sql/new';
+  const signIn = 'https://supabase.com/dashboard/sign-in?returnTo=%2Fproject%2Fscodexfixture%2Fsql%2Fnew';
+  const provider = 'https://github.com/login?state=scodex_fixture';
+  const dashboard = 'https://supabase.com/dashboard/org/scodexfixture';
+  const ready = url => wait(async () => {
+    const browser = await evaluate('window.scodex.getBrowserState()');
+    return browser.tabs.find(tab => tab.id === browser.activeId && tab.url === url && !tab.loading && !tab.error);
+  }, 'Loaded ' + new URL(url).pathname);
+  const shown = () => evaluate('Boolean(document.querySelector(".browser-login-return"))');
+  const press = label => wait(() => evaluate('(() => { const button = [...document.querySelectorAll(".browser-login-return button")].find(item => item.textContent === '
+    + JSON.stringify(label) + '); if (!button || button.disabled) return false; button.click(); return true; })()'), label);
+  const navigate = async url => {
+    await input('[aria-label="搜索或输入网址"]', url);
+    await evaluate('document.querySelector(".browser-address-toolbar").requestSubmit()');
+  };
+  const tab = await ready(initialUrl);
+  const target = await wait(async () => (await fetch('http://127.0.0.1:' + port + '/json/list').then(res => res.json()))
+    .find(item => item.url === initialUrl), 'Browser tab target');
+  const contentSocket = new WebSocket(target.webSocketDebuggerUrl);
+  await new Promise((resolve, reject) => {
+    contentSocket.addEventListener('open', resolve, { once: true });
+    contentSocket.addEventListener('error', reject, { once: true });
+  });
+  const contents = connect(contentSocket);
+  const pages = {
+    [sqlEditor]: '<h1>Fixture SQL Editor</h1>',
+    [signIn]: '<a href="' + provider + '">Continue with GitHub</a>',
+    [provider]: '<a href="' + dashboard + '">Continue to Supabase</a>',
+    [dashboard]: '<h1>Fixture Dashboard</h1>',
+  };
+  let authenticated = false;
+  let fixtureError;
+  const requests = [];
+  contentSocket.addEventListener('message', event => {
+    const data = JSON.parse(event.data);
+    if (data.method !== 'Fetch.requestPaused') return;
+    const { requestId, request } = data.params;
+    requests.push({ url: request.url, method: request.method });
+    const redirect = request.url === sqlEditor && !authenticated;
+    contents.command('Fetch.fulfillRequest', {
+      requestId, responseCode: redirect ? 303 : pages[request.url] ? 200 : 404,
+      responseHeaders: redirect ? [{ name: 'Location', value: signIn }] : [{ name: 'Content-Type', value: 'text/html; charset=utf-8' }],
+      body: Buffer.from(pages[request.url] || '').toString('base64'),
+    }).catch(error => { fixtureError = error; });
+  });
+  try {
+    await contents.command('Fetch.enable', { patterns: ['https://supabase.com/*', 'https://github.com/*']
+      .map(urlPattern => ({ urlPattern, resourceType: 'Document', requestStage: 'Request' })) });
+    await navigate(sqlEditor);
+    assert.equal((await ready(signIn)).id, tab.id);
+    await wait(shown, 'Supabase sign-in notice');
+    assert.match(await evaluate('document.querySelector(".browser-login-return [role=status]").textContent'), /确认授权/);
+    await contents.evaluate('document.querySelector("a").click()');
+    assert.equal((await ready(provider)).id, tab.id);
+    assert.equal(await shown(), true);
+    await browserAction({ type: 'new' });
+    await wait(async () => !await shown(), 'Other tab has no login notice');
+    await assert.rejects(browserAction({ type: 'return-supabase-sql', id: tab.id }), /原登录标签页/);
+    await browserAction({ type: 'select', id: tab.id });
+    await wait(shown, 'Login notice resumes on original tab');
+    report.checks.push({ name: 'supabase-login-prompt-follows-the-original-tab', status: '成功' });
+
+    authenticated = true;
+    await contents.evaluate('document.querySelector("a").click()');
+    await ready(dashboard);
+    await press('返回 SQL Editor');
+    assert.equal((await ready(sqlEditor)).id, tab.id);
+    await wait(async () => !await shown(), 'SQL Editor restored');
+    assert.equal(await contents.evaluate('document.querySelector("h1").innerText'), 'Fixture SQL Editor');
+    assert.equal(await contents.evaluate('typeof window.scodex'), 'undefined');
+    const history = await evaluate('window.scodex.getBrowserHistory()');
+    assert.ok(history.every(entry => !entry.url.includes('scodex_fixture') && !entry.url.includes('/dashboard/sign-in')));
+    report.checks.push({ name: 'supabase-returns-to-the-original-editor-without-recording-auth-urls', status: '成功' });
+
+    authenticated = false;
+    await navigate(sqlEditor);
+    await ready(signIn);
+    await press('关闭提示');
+    await wait(async () => !await shown(), 'Login notice dismissed');
+    await assert.rejects(browserAction({ type: 'return-supabase-sql', id: tab.id }), /原登录标签页/);
+    assert.equal((await ready(signIn)).id, tab.id);
+    assert.ok(!fixtureError && requests.some(request => request.url === provider));
+    assert.ok(requests.every(request => request.method === 'GET'));
+    report.checks.push({ name: 'supabase-login-dismiss-does-not-navigate-or-submit', status: '成功' });
+  } finally {
+    await contents.command('Fetch.disable').catch(() => {});
+    contentSocket.close();
+  }
 }
 
 async function websiteToolFixture(body, response) {
@@ -825,10 +924,14 @@ async function main() {
       response.end('<!doctype html><script>(document.modelContext || navigator.modelContext).registerTool({name:"frame_only",description:"Subframe tool",execute:()=>({frame:true})})</script>'); return;
     }
     if (loginOnly && request.url.startsWith('/login-form?')) {
-      const action = request.url.endsWith('cross-origin') ? 'http://localhost:' + server.address().port + '/login-submit' : '/login-submit';
+      const variant = new URL(request.url, 'http://localhost').searchParams.get('form') || '';
+      const action = variant.endsWith('cross-origin') ? 'http://localhost:' + server.address().port + '/login-submit' : '/login-submit';
+      const method = variant === 'email-get' ? 'get' : 'post';
+      const email = '<label>Email<input name="email" type="email" autocomplete="email"></label>';
+      const account = variant.startsWith('email') ? email : '<label>Username<input name="username" autocomplete="username"></label>';
       response.writeHead(200, { 'content-type': 'text/html; charset=utf-8' });
-      response.end('<!doctype html><title>Login test</title><form method="post" action="' + action + '">'
-        + '<label>Username<input name="username" autocomplete="username"></label>'
+      response.end('<!doctype html><title>Login test</title><form method="' + method + '" action="' + action + '">'
+        + account + (variant === 'email-ambiguous' ? email : '')
         + '<label>Password<input name="password" type="password" autocomplete="current-password"></label>'
         + '<button type="submit">Login</button></form>');
       return;
@@ -885,7 +988,7 @@ async function main() {
   const initialUrl = base + (screenshotRegionOnly ? '/screenshot-regions' : '/page');
   await browserAction({ type: 'new', url: initialUrl });
   await wait(() => evaluate('window.scodex.getBrowserState().then(state => state.tabs.some(tab => tab.url === ' + JSON.stringify(initialUrl) + ' && !tab.loading))'), 'Manual page loaded');
-  if (screenshotScopeOnly || screenshotPreferenceOnly || screenshotRegionOnly || siteUploadOnly || contactOnly || loginOnly || websiteToolsOnly) {
+  if (screenshotScopeOnly || screenshotPreferenceOnly || screenshotRegionOnly || siteUploadOnly || contactOnly || loginOnly || supabaseLoginOnly || websiteToolsOnly) {
     const sha256 = async file => createHash('sha256').update(await fs.readFile(file)).digest('hex');
     report.executableSha256 = await sha256(executable);
     report.asarSha256 = await sha256(path.join(path.dirname(executable), 'resources/app.asar'));
@@ -894,6 +997,7 @@ async function main() {
     else if (screenshotPreferenceOnly) await checkScreenshotPreference(port, base + "/page");
     else if (websiteToolsOnly) await checkWebsiteTools(port, base);
     else if (loginOnly) await checkLoginAutofill(port, base);
+    else if (supabaseLoginOnly) await checkSupabaseLogin(port, initialUrl);
     else if (contactOnly) await checkContactAutofill(port, base);
     else await checkSiteUpload(port, base);
     report.status = '成功';

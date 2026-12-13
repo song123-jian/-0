@@ -10,6 +10,7 @@ function createPauseGate() {
   let paused = false;
   const waiters = new Set();
   return {
+    get paused() { return paused; },
     setPaused(value) {
       if (paused === value) return false;
       paused = value;

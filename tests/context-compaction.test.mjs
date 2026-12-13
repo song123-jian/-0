@@ -131,6 +131,100 @@ const connection = { endpoint: 'http://127.0.0.1/chat/completions', apiKey: 'fix
 const resolveContextPolicy = async connection => modelContext.resolveStandaloneModelContext(connection);
 const modelReply = content => Response.json({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] });
 
+test('Sol budgets the full wire request and compacts imported or resumed history at the input boundary', async () => {
+  const sol = { ...connection, model: 'gpt-6.2-sol', contextWindowTokens: 0, maxOutputTokens: 160_000, toolProtocol: 'native' };
+  const tool = { type: 'function', function: { name: 'read_fixture', parameters: { type: 'object' } } };
+  const messages = [
+    { role: 'system', content: '保持系统范围。' },
+    { role: 'developer', content: '保留授权和出处。' },
+    { role: 'user', content: '初始业务口径。' },
+    { role: 'assistant', content: '' },
+    { role: 'assistant', content: null, tool_calls: [{ id: 'a7-proof', type: 'function', function: { name: 'read_fixture', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'a7-proof', content: '原样保留工具结果。' },
+    latest,
+  ];
+  const overhead = compression.estimateContextInput(messages, [tool]);
+  for (const tokens of [490_762, 829_499, 829_500, 829_501, 1_000_000]) {
+    const fixed = structuredClone(messages);
+    fixed[3].content = '史'.repeat(tokens - overhead);
+    assert.equal(compression.estimateContextInput(fixed, [tool]), tokens);
+    const calls = [], events = [];
+    const isResume = tokens === 1_000_000;
+    const contextHistory = isResume ? null : { messages: fixed, historyStart: 2, historyIds: ['old-user', 'old-answer', 'call', 'result'] };
+    let toolsCalled = 0;
+    const result = await standalone.runStandaloneTask({ connection: sol, messages: fixed, contextHistory, contextCycle: { pending: '0' },
+      resolveContextPolicy, preserveTailMessages: 1, tools: [tool], executeTool: async () => { toolsCalled++; },
+      emit: event => events.push(event), fetchImpl: async (_, init) => {
+        const body = JSON.parse(init.body);
+        const compact = body.messages[0].content === compaction.SUMMARY_PROMPT;
+        const input = compression.estimateContextInput(body.messages, body.tools);
+        assert.ok(input <= 829_500 && input + body.max_tokens <= 1_050_000);
+        assert.ok(body.max_tokens <= 128_000);
+        calls.push({ compact, input });
+        if (compact) return modelReply(summary);
+        assert.equal(body.max_tokens, 128_000);
+        assert.deepEqual(body.messages.slice(0, 2), fixed.slice(0, 2));
+        assert.deepEqual(body.messages.slice(-3), fixed.slice(-3));
+        return modelReply('完成。');
+      } });
+    assert.equal(result.text, '完成。');
+    assert.equal(toolsCalled, 0);
+    assert.equal(calls.filter(call => !call.compact).length, 1);
+    assert.equal(calls[0].compact, tokens >= 829_500, String(tokens));
+    if (tokens < 829_500) assert.equal(calls[0].input, tokens);
+    const checkpoint = events.find(event => event.checkpoint)?.checkpoint;
+    if (tokens >= 829_500 && !isResume) {
+      assert.equal(checkpoint.sourceHash, compaction.historyHash(fixed.slice(2, 4)));
+      assert.equal(compaction.restoreCheckpoint(fixed.slice(2, -1), contextHistory.historyIds, checkpoint).covered, 2);
+    }
+    assert.equal(fixed[3].content.length, tokens - overhead);
+  }
+});
+
+test('Sol retries once with the reported input limit and preserves disk-checkpoint inputs on another rejection', async () => {
+  const sol = { ...connection, model: 'gpt-6.2-sol', contextWindowTokens: 0, maxOutputTokens: 128_000, retryLimit: 3 };
+  const input = [options().messages[0], { role: 'assistant', content: '史'.repeat(15_000) }, latest];
+  const attempts = [], summaries = [], snapshots = [];
+  await assert.rejects(standalone.runStandaloneTask({ connection: sol, messages: input, contextCycle: { pending: '0' },
+    preserveTailMessages: 1, resolveContextPolicy, onContext: messages => snapshots.push(messages),
+    fetchImpl: async (_, init) => {
+      const body = JSON.parse(init.body);
+      if (body.messages[0].content === compaction.SUMMARY_PROMPT) {
+        assert.equal(attempts.length, 1);
+        summaries.push(compression.estimateContextInput(body.messages));
+        return modelReply(summary);
+      }
+      attempts.push(compression.estimateContextInput(body.messages));
+      assert.equal(body.max_tokens, 128_000);
+      return Response.json({ error: { message: 'Maximum input tokens: 8,000', code: 'context_length_exceeded' } }, { status: 400 });
+    } }), { resumable: true, httpStatus: 400 });
+  assert.equal(attempts.length, 2);
+  assert.ok(summaries.length > 0);
+  assert.ok(summaries.every(tokens => tokens <= 8_000), JSON.stringify(summaries));
+  assert.ok(attempts[0] > 8000 && attempts[1] <= 8000);
+  assert.deepEqual(snapshots.at(-1), input);
+});
+
+test('Sol fails closed on summary failure or an oversized protected request with a lower user limit', async () => {
+  const sol = { ...connection, model: 'gpt-6.2-sol', contextWindowTokens: 12_000, maxOutputTokens: 160_000 };
+  const old = { role: 'assistant', content: '史'.repeat(13_000) };
+  for (const [messages, expectedSummaryCalls] of [
+    [[options().messages[0], old, latest], 1],
+    [[options().messages[0], { ...latest, content: '保'.repeat(13_000) }], 0],
+  ]) {
+    let calls = 0;
+    await assert.rejects(standalone.runStandaloneTask({ connection: sol, messages, preserveTailMessages: 1,
+      contextCycle: { pending: '0' }, resolveContextPolicy, fetchImpl: async (_, init) => {
+        const request = JSON.parse(init.body);
+        calls++;
+        assert.equal(request.messages[0].content, compaction.SUMMARY_PROMPT);
+        assert.ok(compression.estimateContextInput(request.messages) + request.max_tokens <= 12_000);
+        return Response.json({ error: { message: 'fixture rejected summary' } }, { status: 500 });
+      } }), { resumable: true });
+    assert.equal(calls, expectedSummaryCalls);
+  }
+});
+
 test('dense historical error logs compact before both a fresh request and a resumed task', async () => {
   const logs = Array.from({ length: 2700 }, (_, index) => 'ERROR E921 D:/fixture/row-' + index + '.log '
     + ('old repeated diagnostic sequence ' + index + ' ').repeat(16)).join('\n');

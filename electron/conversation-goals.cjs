@@ -1,6 +1,42 @@
 // The bundled Codex App Server validates goal objectives after trimming Unicode whitespace.
 const MAX_CONVERSATION_GOAL_CHARS = 4000;
 
+function goalTimestamp(value) {
+  const timestamp = typeof value === 'number' ? value : Date.parse(value);
+  return Number.isFinite(timestamp) && timestamp >= 0 ? timestamp : null;
+}
+
+function goalElapsedMs(run, now = Date.now()) {
+  const elapsedMs = Math.max(0, Math.floor(Number(run?.elapsedMs) || 0));
+  if (run?.status !== 'running') return elapsedMs;
+  const startedAt = goalTimestamp(run.startedAt);
+  const currentTime = goalTimestamp(now);
+  if (startedAt === null || currentTime === null || currentTime < startedAt) return elapsedMs;
+  return elapsedMs + currentTime - startedAt;
+}
+
+function normalizeGoalRun(value, now = Date.now(), pauseRunning = false) {
+  if (!value || typeof value !== 'object') return undefined;
+  const status = ['running', 'completed', 'blocked', 'paused', 'budget'].includes(value.status) ? value.status : 'paused';
+  const normalizedStatus = status === 'running' && pauseRunning ? 'paused' : status;
+  const elapsedMs = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(Number(value.elapsedMs) || 0)));
+  const startedAt = normalizedStatus === 'running' ? goalTimestamp(value.startedAt) ?? goalTimestamp(now) : null;
+  const runId = typeof value.runId === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(value.runId) ? value.runId : '';
+  return {
+    status: normalizedStatus,
+    rounds: Math.max(0, Math.floor(Number(value.rounds) || 0)),
+    summary: String(value.summary || ''),
+    elapsedMs,
+    ...(runId ? { runId } : {}),
+    ...(startedAt !== null ? { startedAt } : {}),
+  };
+}
+
+function transitionGoalRun(value, status, now = Date.now(), patch = {}) {
+  const elapsedMs = goalElapsedMs(value, now);
+  return normalizeGoalRun({ ...value, ...patch, status, elapsedMs, ...(status === 'running' ? { startedAt: now } : { startedAt: undefined }) }, now);
+}
+
 function normalizeConversationGoal(value) {
   return typeof value === 'string' ? value : '';
 }
@@ -15,4 +51,11 @@ function validateConversationGoal(value) {
   return { objective, error: '' };
 }
 
-module.exports = { MAX_CONVERSATION_GOAL_CHARS, normalizeConversationGoal, validateConversationGoal };
+module.exports = {
+  MAX_CONVERSATION_GOAL_CHARS,
+  goalElapsedMs,
+  normalizeConversationGoal,
+  normalizeGoalRun,
+  transitionGoalRun,
+  validateConversationGoal,
+};

@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Clipboard, FileCode2, FileText, LoaderCircle, Maximize2, MessageSquareText, WrapText, X } from 'lucide-react';
+import { Check, Clipboard, FileCode2, FileText, LoaderCircle, Maximize2, MessageSquareText, Pause, ShieldAlert, WrapText, X } from 'lucide-react';
 import { currentPlanStep, formatCompletionTime, formatDuration, messageDisplayEntries, messageProgressLabel, messageProgressState, modelWaitElapsedMs, parseInline, parseMessageBlocks, progressElapsedMs, reviewTranscriptEntry, showTranscriptProgress } from '../lib/message-presentation.js';
 import { AgentApproval, TranscriptEvent, TranscriptEventGroup, TranscriptOverview, ModelQualityNotice } from './transcript-events.jsx';
 import { HighlightedCode } from './highlighted-code.jsx';
@@ -148,9 +148,11 @@ export function MessageProgress({ message }) {
   const inferred = !message.pending && !Number.isFinite(message.elapsedMs) && !Number.isFinite(message.stoppedAfter) && elapsed !== null;
   const finishedAt = !message.pending && Number.isFinite(Date.parse(message.finishedAt)) ? Date.parse(message.finishedAt) : null;
   if (state === 'complete' && elapsed === null && finishedAt === null) return null;
-  return <div className="message-progress" data-state={state}>
+  const StatusIcon = message.approval ? ShieldAlert : message.inputQuestion ? MessageSquareText
+    : message.phase === 'paused' ? Pause : LoaderCircle;
+  return <div className="message-progress" data-state={state} data-attention={message.pending && StatusIcon !== LoaderCircle ? true : undefined}>
     {(state !== 'complete' || elapsed !== null) && <span className="message-progress-label" role={state === 'complete' ? undefined : 'status'}>
-      {message.pending && !message.approval && !message.inputQuestion && message.phase !== 'paused' && <LoaderCircle size={14} className="spin" aria-hidden="true" />}<span>{label}</span>
+      {message.pending && <StatusIcon size={14} className={StatusIcon === LoaderCircle ? 'spin' : undefined} aria-hidden="true" />}<span>{label}</span>
     </span>}
     {elapsed !== null && <span className="message-elapsed" title={inferred ? '根据历史操作记录起止时间计算' : phaseTiming ? '本次上下文压缩用时' : '本条回复的实际处理时长'}>
       {waiting !== null && `等待 ${formatDuration(waiting)} · 总用时 `}{formatDuration(elapsed)}{inferred && <span className="message-time-note">（操作耗时）</span>}

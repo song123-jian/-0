@@ -11,17 +11,23 @@ const { readOffice } = require('../electron/office-artifacts.cjs');
 
 const [exeArg, outputArg, ...flags] = process.argv.slice(2);
 const priorArgs = flags.filter(flag => /^--from=.+/.test(flag));
+const benchmarkArgs = flags.filter(flag => /^--d01-cases=.+/.test(flag));
 const bundledOnly = flags.includes('--bundled-only');
 const editorOnly = flags.includes('--editor-only');
 const stagedCitations = flags.includes('--staged-citations');
 const reopenCitations = flags.includes('--reopen-citations');
-const modes = Number(editorOnly) + Number(stagedCitations) + Number(reopenCitations);
+const reopenBenchmarkSave = flags.includes('--reopen-d01-save');
+const modes = Number(editorOnly) + Number(stagedCitations) + Number(reopenCitations) + Number(reopenBenchmarkSave);
 if (!exeArg || !outputArg || priorArgs.length > 1 || (editorOnly || reopenCitations) && !priorArgs.length
     || stagedCitations && priorArgs.length || modes > 1
-    || flags.length !== priorArgs.length + Number(bundledOnly) + modes) {
-  throw Error('Usage: node tests/offline-home-office-ui.cjs <formal-exe> <new-report.json> [--from=<prior-report.json>] [--bundled-only] [--editor-only|--staged-citations|--reopen-citations]');
+    || benchmarkArgs.length > 1 || benchmarkArgs.length && !bundledOnly
+    || reopenBenchmarkSave && (!benchmarkArgs.length || !priorArgs.length)
+    || benchmarkArgs.length && !reopenBenchmarkSave && (priorArgs.length || modes)
+    || flags.length !== priorArgs.length + benchmarkArgs.length + Number(bundledOnly) + modes) {
+  throw Error('Usage: node tests/offline-home-office-ui.cjs <formal-exe> <new-report.json> [--from=<prior-report.json>] [--bundled-only] [--editor-only|--staged-citations|--reopen-citations] [--d01-cases=<cases.json> [--reopen-d01-save]]');
 }
 const [priorArg] = priorArgs;
+const [benchmarkArg] = benchmarkArgs;
 const executable = path.resolve(exeArg), output = path.resolve(outputArg);
 const json = JSON.stringify;
 const composer = '[aria-label="输入工作内容"]';
@@ -31,6 +37,13 @@ const digest = bytes => createHash('sha256').update(bytes).digest('hex');
 
 async function run() {
   const prior = priorArg ? JSON.parse(await fs.readFile(path.resolve(priorArg.slice('--from='.length)), 'utf8')) : null;
+  const benchmarkFile = benchmarkArg && path.resolve(benchmarkArg.slice('--d01-cases='.length));
+  const benchmarkBytes = benchmarkFile && await fs.readFile(benchmarkFile);
+  const benchmark = benchmarkBytes && JSON.parse(benchmarkBytes).cases.find(item => item.id === 'D01-04');
+  if (benchmarkFile) {
+    assert.equal(typeof benchmark?.prompt, 'string');
+    assert.deepEqual(benchmark.inputs, ['inputs/notes.md', 'inputs/stock.csv']);
+  }
   const temp = await fs.realpath(os.tmpdir());
   const fixture = prior ? await fs.realpath(prior.fixture) : await fs.mkdtemp(path.join(temp, 'scodex-home-office-'));
   if (prior) {
@@ -44,6 +57,16 @@ async function run() {
     ['notes.md', '# 盘点纪要\n复核编号 QX-2719，第二批待复核。\n'],
     ['stock.csv', '批次,数量\n第一批,13\n第二批,24\n'],
   ]);
+  if (benchmark) {
+    const fixtureRoot = path.dirname(benchmarkFile);
+    const manifest = JSON.parse(await fs.readFile(path.join(fixtureRoot, 'input-hashes.json'), 'utf8'));
+    assert.equal(digest(benchmarkBytes), manifest.items.find(item => item.file === path.basename(benchmarkFile))?.sha256);
+    for (const input of benchmark.inputs) {
+      const bytes = await fs.readFile(path.join(fixtureRoot, input));
+      assert.equal(digest(bytes), manifest.items.find(item => item.file === input)?.sha256, input);
+      fixtures.set(path.basename(input), new TextDecoder('utf-8', { fatal: true }).decode(bytes));
+    }
+  }
   if (!prior) {
     await fs.mkdir(project);
     for (const [name, body] of fixtures) await fs.writeFile(path.join(project, name), body, { flag: 'wx' });
@@ -57,6 +80,18 @@ async function run() {
   }
   const report = { status: '未测试', executable, fixture, workspace: project,
     checks: prior?.checks || [], operations: prior?.operations || [], metrics: [] };
+  if (benchmark) {
+    report.benchmark = { caseId: benchmark.id, corpusSha256: digest(benchmarkBytes), promptSha256: digest(benchmark.prompt),
+      attachments: Object.fromEntries([...fixtures].map(([name, body]) => [name, digest(body)])) };
+  }
+  if (reopenBenchmarkSave) {
+    assert.equal(prior.status, '成功');
+    assert.equal(prior.benchmark?.caseId, report.benchmark.caseId);
+    assert.equal(prior.benchmark.corpusSha256, report.benchmark.corpusSha256);
+    assert.equal(prior.benchmark.promptSha256, report.benchmark.promptSha256);
+    assert.deepEqual(prior.benchmark.attachments, report.benchmark.attachments);
+    assert.equal(prior.output?.path, document);
+  }
   if (prior) {
     report.scenes = prior.scenes;
     report.priorReport = path.resolve(priorArg.slice('--from='.length));
@@ -130,6 +165,7 @@ async function run() {
     await page.command('DOM.setFileInputFiles', { nodeId, files: [...fixtures.keys()].map(name => path.join(project, name)) });
     await wait(() => page.evaluate('document.body.innerText.includes("notes.md") && document.body.innerText.includes("stock.csv")'), 'Two attachment names');
     ack('资料入口调用文件选择器，工作台接收了 Markdown 与 CSV。');
+    if (benchmark) return benchmark.prompt;
     return taskTemplate + '\n整理两份附件的盘点信息。将复核编号、待办和两批数量合计写入 worklog.docx。'
       + (stagedCitations ? '这轮只保存正文。' : '最后增加“出处”小节，在 DOCX 正文逐条写明 notes.md 第 2 行、stock.csv 第 2 至 3 行。')
       + '创建后用 artifact_read 回读这个文档，最后简报。';
@@ -155,6 +191,50 @@ async function run() {
   }
 
   const preview = '.document-preview-dialog[open]';
+  async function verifyBenchmarkPreview() {
+    await click('[aria-label="查看任务结果"]');
+    await click('[aria-label="任务产物"] button[title="worklog.docx"]');
+    await click('[aria-label="产物预览"] .task-result-actions button', '预览文档');
+    const body = await wait(() => page.evaluate('document.querySelector(' + json(preview + ' iframe')
+      + ')?.srcdoc'), 'Open DOCX from task results');
+    for (const text of ['QX-2719', '37', 'notes.md', 'stock.csv']) assert.ok(body.includes(text), text);
+    await click('[aria-label="关闭文档预览"]');
+    report.benchmark.openedFromResults = true;
+    report.benchmark.previewVerifiedAt = new Date().toISOString();
+  }
+
+  async function verifyBenchmarkSave(chat) {
+    const request = chat?.messages.find(message => message.id === prior.benchmark.requestId);
+    assert.ok(request && !request.pending, 'Open the same completed benchmark conversation');
+    const source = (await verifyDocument()).output;
+    assert.equal(source.sha256, prior.output.sha256);
+    const destination = path.join(path.dirname(output), path.parse(output).name + '.docx');
+    assert.notEqual(destination, document);
+    await assert.rejects(fs.lstat(destination), { code: 'ENOENT' });
+    await verifyBenchmarkPreview();
+    await click('[aria-label="产物预览"] .task-result-actions button', '另存为');
+    const helper = spawn('powershell.exe', ['-NoProfile', '-NonInteractive', '-ExecutionPolicy', 'RemoteSigned',
+      '-File', path.join(__dirname, 'task-result-save-dialog.ps1'), '-TargetPid', String(child.pid),
+      '-Action', 'Save', '-Destination', destination], { windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    let dialogError = '';
+    helper.stderr.on('data', bytes => { dialogError += bytes.toString('utf8'); });
+    helper.stdout.resume();
+    const timer = setTimeout(() => helper.kill(), 20_000);
+    try {
+      const [code] = await once(helper, 'close');
+      assert.equal(code, 0, dialogError);
+    } finally { clearTimeout(timer); }
+    await wait(() => page.evaluate('document.querySelector(\'[aria-label="产物预览"] [role="status"]\')?.textContent.includes("已保存副本")'), 'Saved copy confirmation');
+    const bytes = await fs.readFile(destination);
+    assert.equal(digest(bytes), source.sha256, 'The result page copy contains the actual saved document');
+    assert.equal((await verifyDocument()).output.sha256, source.sha256, 'Saving a copy preserves the original document and attachments');
+    report.output = source;
+    report.benchmark.requestId = request.id;
+    report.benchmark.originalConversationReopened = true;
+    report.benchmark.savedCopy = { path: destination, sha256: digest(bytes), bytes: bytes.length };
+    ack('从原任务结果页通过系统另存，副本与原 DOCX 摘要相同，原附件未变。');
+    report.status = '成功';
+  }
   const documentBody = preview + ' .document-content-editor > section:last-of-type textarea';
 
   async function openDocument() {
@@ -239,6 +319,7 @@ async function run() {
   async function submit(task) {
     await page.evaluate('window.__homeEvents.length = 0');
     await set(composer, task);
+    if (benchmark) report.benchmark.submittedAt = new Date().toISOString();
     await click('[aria-label="发送消息"]');
     const final = await wait(() => page.evaluate('(() => { const approval = document.querySelector(".agent-approval");'
       + ' const approve = approval?.querySelector(".agent-approval-actions .primary-button");'
@@ -252,6 +333,11 @@ async function run() {
     const writeIndex = operations.findIndex(op => ['artifact_write', 'artifact_patch'].includes(op.name)
       && op.status === 'succeeded' && op.path === document);
     assert.ok(writeIndex >= 0, 'The current turn saved the real document');
+    if (benchmark) {
+      report.benchmark.requestId = final.requestId;
+      report.benchmark.firstCommittedAt = operations[writeIndex].endedAt;
+      report.benchmark.terminalAt = new Date().toISOString();
+    }
     assert.ok(operations.slice(writeIndex + 1).some(op => op.name === 'artifact_read'
       && op.status === 'succeeded' && op.path === document), 'The current turn read back the saved document');
     await wait(async () => (await state()).library.conversations.some(chat =>
@@ -266,6 +352,7 @@ async function run() {
     report.executableSha256 = digest(await fs.readFile(executable));
     assert.equal(opened.model, 'Qwen3-4B');
     assert.equal(opened.localModelActive, true);
+    if (benchmark) report.benchmark.model = opened.model;
     assert.equal(opened.cloudConnection.hasCredential, false);
     if (bundledOnly) {
       const skills = await page.evaluate('window.scodex.listSkills().then(items => items.map(({ id, name, originScope }) => ({ id, name, originScope })))');
@@ -293,6 +380,10 @@ async function run() {
       await verifyReopenedCitations(priorChat);
       return;
     }
+    if (reopenBenchmarkSave) {
+      await verifyBenchmarkSave(priorChat);
+      return;
+    }
     const task = prior ? citationsTask : await setupOfficeScene();
     await page.evaluate('window.__homeEvents = []; window.scodex.onChatEvent(event => window.__homeEvents.push(event))');
     let final = await submit(task);
@@ -308,6 +399,7 @@ async function run() {
     }
     const saved = await verifyDocument();
     report.output = saved.output;
+    if (benchmark) await verifyBenchmarkPreview();
     if (original) {
       assert.ok(saved.text.trim().startsWith(original), 'The citation edit retains the original body');
       assert.notEqual(saved.output.sha256, report.originalOutputSha256);
@@ -318,6 +410,7 @@ async function run() {
     await launch();
     assert.ok((await state()).library.conversations.some(chat => chat.messages.some(message => message.id === final.requestId)));
     assert.equal(digest(await fs.readFile(document)), report.output.sha256);
+    if (benchmark) report.benchmark.originalConversationReopened = true;
     ack('重开后保留原任务和可编辑 DOCX，原资料内容一致。');
     report.status = '成功';
   } catch (error) {

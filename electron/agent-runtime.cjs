@@ -7,7 +7,9 @@ const { redact } = require('./model-team.cjs');
 const { createModelAdapter } = require('./model-adapter.cjs');
 const { outputDetailInstruction } = require('./agent-settings.cjs');
 const { createModelQualityMonitor } = require('./model-quality.cjs');
-const { compressContext, normalizeCapacity, messagePayloadTokens } = require('./context-compression.cjs');
+const { compressContext, estimateContextInput, estimateTokens, normalizeCapacity, messagePayloadTokens } = require('./context-compression.cjs');
+const { groupsForTools } = require('./context-tool-router.cjs');
+const { modelOutputReservation, reachedAutoCompaction, resolveStandaloneModelContext } = require('./app-server-model-context.cjs');
 const { createTurnCompactor, responsesBinding } = require('./context-compaction.cjs');
 const { completion: channelCompletion, sendModelRequest, normalizeCompactedWindow, RESPONSES_REPLAY } = require('./model-api-channel.cjs');
 const { createModelLoopGuard, completedEffectKey, MAX_RECOVERIES } = require('./model-loop-guard.cjs');
@@ -97,14 +99,19 @@ function httpError(response, usingTools, detail = '') {
   return new Error(`模型请求失败（HTTP ${response.status}）。${detail ? '服务信息：' + detail : '已执行的操作不会自动回滚。'}`);
 }
 
+function directContextPolicy(connection) {
+  const policy = resolveStandaloneModelContext(connection);
+  return policy.maxInputTokens === undefined ? null : policy;
+}
+
 function isContextLengthFailure(detail) {
   return /(?:context[_ -]length|context[_ -]window|maximum.{0,40}context|context.{0,40}(?:limit|window|length)|prompt.{0,30}(?:too long|too many tokens)|input.{0,30}(?:too long|too many tokens)|(?:too many|max(?:imum)?).{0,20}tokens|上下文.{0,12}(?:长度|窗口|上限|超出)|(?:输入|提示词).{0,16}(?:过长|超过).{0,12}token)/i.test(String(detail || ''));
 }
 
 function contextLimitFromError(detail) {
-  const match = /(?:maximum context length (?:is|of)|context window(?: size)?(?: of| is)?|maximum input tokens(?: is| of)?)\s*[:=]?\s*([0-9][0-9,]*)/i.exec(detail);
-  const limit = Number(match?.[1].replaceAll(',', ''));
-  return Number.isSafeInteger(limit) && limit > 0 ? limit : undefined;
+  const match = /(?:maximum context length(?: is| of)?|context window(?: size)?(?: of| is)?|(?:maximum|max) input tokens(?: is| of)?)\s*[:=]?\s*([0-9][0-9,]*)/i.exec(detail);
+  const tokens = Number(match?.[1].replaceAll(',', ''));
+  return Number.isSafeInteger(tokens) && tokens > 0 ? { tokens, inputOnly: /input tokens/i.test(match[0]) } : null;
 }
 
 function responsesRejection(detail) {
@@ -434,6 +441,8 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
           if (++planOnlyFinals > 2) throw Object.assign(new Error('实施请求没有成功执行实施操作，不能把只读检查、方案或承诺当作已完成结果。'), { code: 'IMPLEMENTATION_REVIEW_BLOCKED' });
           return { ok: false, error: '尚无成功的实施操作。请实际实施并核对结果；如确实受阻，请用 blocked 报告原因。' };
         }
+        const missingVerification = writeVerification?.missing();
+        if (missingVerification) return { ok: false, error: verificationFollowUp(missingVerification) };
         const review = await finalReview(args.summary + '\n' + args.evidence);
         if (review) return { ok: false, requires_implementation_review: true, reason: review, activity: { title: '实现复审待整改', output: review } };
       }
@@ -460,10 +469,22 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
       if (item.role === 'system' || item.role === 'developer' || protectedInputs.has(item)) preservedMessageIndices.add(index);
     }
   };
-  let contextPolicy = activeCompaction?.policy;
+  let contextPolicy = activeCompaction?.policy ?? directContextPolicy(connection);
+  let policyMs = activeCompaction?.policyMs || 0;
+  let outputTokens = modelOutputReservation(connection, contextPolicy?.capacity);
   const samplingCapacity = () => contextPolicy?.usable === undefined ? normalizeCapacity(connection.contextWindowTokens)
-    : Math.min(contextPolicy.capacity, contextPolicy.usable + (connection.maxOutputTokens || 0));
+    : Math.min(contextPolicy.capacity, contextPolicy.usable + outputTokens);
   let dynamicContextWindowTokens = samplingCapacity();
+  let gatewayInputLimit = Infinity;
+  const strictBudget = () => contextPolicy?.maxInputTokens !== undefined;
+  const retainedIndices = indices => {
+    if (!strictBudget()) return indices;
+    const fixed = new Set(indices);
+    conversation.forEach((message, index) => {
+      if (message.role === 'tool' || message.tool_calls?.length) fixed.add(index);
+    });
+    return fixed;
+  };
   const turnCompactor = !preserveInput && activeCompaction?.summarize
     ? createTurnCompactor({ ...activeCompaction, summarize: input => activeCompaction.summarize({ ...input, connection }), signal, emit }) : null;
   let responsesKey = responsesBinding(connection);
@@ -495,10 +516,11 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
     return { messages: kept, protectedIndices: keptProtected };
   };
   const compactBetweenRequests = async (force = false, { stage, protectedIndices = preservedMessageIndices, prefixEnd,
-    capacityTokens = Math.min(contextPolicy?.capacity ?? Infinity, dynamicContextWindowTokens) } = {}) => {
-    const compacted = await turnCompactor?.compact({ messages: conversation, protectedIndices,
-      capacityTokens, reserveOutputTokens: connection.maxOutputTokens,
-      tools: roundTools, tokenAdjustment: reportedAdjustment, policy: contextPolicy, prefixTokens, force, stage, prefixEnd, cycle });
+    capacityTokens = dynamicContextWindowTokens, budgetPressure = false, reserveOutputTokens = outputTokens } = {}) => {
+    const compacted = await turnCompactor?.compact({ messages: conversation, protectedIndices: retainedIndices(protectedIndices),
+      capacityTokens, summaryCapacityTokens: Math.min(capacityTokens, gatewayInputLimit), reserveOutputTokens,
+      tools: roundTools, tokenAdjustment: reportedAdjustment, policy: contextPolicy, prefixTokens,
+      force, budgetPressure, stage, prefixEnd, cycle });
     if (compacted) { responseWindow = null; reportedAdjustment = 0; prefixTokens = undefined; }
     if (cycle || compacted) await recordContext();
     return compacted;
@@ -506,6 +528,13 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
   let attemptedResponseCut = 0;
   const compactAtBoundary = async stage => {
     if (!turnCompactor || activeCompaction.timeoutOnly) return;
+    const current = strictBudget() ? fitSamplingContext() : null;
+    const budgetPressure = current && (current.overBudget
+      || reachedAutoCompaction(contextPolicy, current.finalTokens - outputTokens + Math.max(0, reportedAdjustment)));
+    if (budgetPressure && (!responsesKey || remoteDisabled || !cycle?.ready(contextPolicy.threshold))) {
+      await compactBetweenRequests(false, { stage, budgetPressure });
+      return;
+    }
     if (!cycle) {
       if (!responsesKey || remoteDisabled) await compactBetweenRequests(false, { stage });
       return;
@@ -515,9 +544,9 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
     const window = activeWindow();
     // Keep the current user requirements and live tool pairs next to the remote window.
     const start = activeCompaction.historyStart ?? 1;
-    const current = conversation.findIndex(item => protectedInputs.has(item));
+    const firstProtected = conversation.findIndex(item => protectedInputs.has(item));
     const covered = Math.max(start, window?.source.length || 0);
-    const cut = current > covered ? current : conversation.length;
+    const cut = firstProtected > covered ? firstProtected : conversation.length;
     if (responsesKey && !remoteDisabled && cut > Math.max(attemptedResponseCut, covered)) {
       const prefix = conversation.slice(covered, cut).filter((item, index) =>
         !preservedMessageIndices.has(covered + index) && !['system', 'developer'].includes(item.role));
@@ -525,7 +554,7 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
         attemptedResponseCut = cut;
         const id = crypto.randomUUID();
         const event = { mode: 'auto', stage: 'responses', id, binding: responsesKey,
-          historyCount: cut === current && activeCompaction.bindHistory ? cut - start : 0 };
+          historyCount: cut === firstProtected && activeCompaction.bindHistory ? cut - start : 0 };
         emit({ type: 'context-compacting', mode: event.mode, stage: event.stage, compactionId: id });
         let items;
         try {
@@ -553,7 +582,7 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
         }
       }
     }
-    await compactBetweenRequests(false, { stage });
+    await compactBetweenRequests(false, { stage, budgetPressure });
   };
   let protocolBase = null;
   const installRoundInstructions = () => {
@@ -593,10 +622,46 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
     onPartialText?.('');
   };
   const awaitingSteeringReceipts = new Map();
-  const fitSamplingContext = (capacity = dynamicContextWindowTokens, protectedIndices = preservedMessageIndices) => {
-    const sampling = samplingContext(protectedIndices);
-    return compressContext(sampling.messages, { contextWindowTokens: capacity,
-      reserveOutputTokens: connection.maxOutputTokens, tools: roundTools, preserveMessageIndices: sampling.protectedIndices });
+  const presentationFor = () => ({
+    verbosity: (connection.apiProtocol === 'responses' || (connection.apiProtocol || 'chat') === 'chat' && !connection.localModel)
+      && !unsupportedPresentation.has('verbosity') && responsePreferences.outputDetail !== 'default' ? responsePreferences.outputDetail : undefined,
+    summary: responsesKey && !unsupportedPresentation.has('summary') && responsePreferences.reasoningSummary !== 'none'
+      ? responsePreferences.reasoningSummary : undefined,
+  });
+  const wireWithPresentation = (items, presentation) => {
+    const detail = !presentation.verbosity && outputDetailInstruction(responsePreferences.outputDetail);
+    const messages = detail ? items.map((item, index) => index === 0 && item.role === 'system'
+      ? { ...item, content: item.content + '\n\n' + detail } : item) : items;
+    return structured ? jsonToolWireMessages(messages) : messages;
+  };
+  const fitSamplingContext = (capacity = dynamicContextWindowTokens, protectedIndices = preservedMessageIndices, reserve = outputTokens) => {
+    const started = performance.now();
+    const sampling = samplingContext(retainedIndices(protectedIndices));
+    const presentation = presentationFor();
+    const requestTools = !structured && connection.apiProtocol === 'anthropic' && continuation ? [] : roundTools || [];
+    const wireTools = structured ? [] : requestTools;
+    const toolsInMessages = structured && requestTools.length > 0;
+    const toolTokens = toolsInMessages ? estimateTokens(JSON.stringify(requestTools.map(item => item.function)))
+      : estimateContextInput([], wireTools);
+    const catalogOutsideMessages = toolsInMessages ? 0 : toolTokens;
+    let wireMessages = wireWithPresentation(sampling.messages, presentation);
+    let messageTokens = estimateContextInput(wireMessages);
+    const estimatedTokens = messageTokens + catalogOutsideMessages + reserve;
+    let compressedUnits = 0;
+    if (!strictBudget() && estimatedTokens > capacity) {
+      // Compress the original message structure so tool calls and results stay paired.
+      const wireOverhead = messageTokens - estimateContextInput(sampling.messages);
+      const fitted = compressContext(sampling.messages, { contextWindowTokens: Math.max(1, capacity - wireOverhead),
+        reserveOutputTokens: reserve, tools: wireTools, preserveMessageIndices: sampling.protectedIndices });
+      wireMessages = wireWithPresentation(fitted.messages, presentation);
+      messageTokens = estimateContextInput(wireMessages);
+      compressedUnits = fitted.compressedUnits;
+    }
+    const sentTokens = messageTokens + catalogOutsideMessages;
+    const finalTokens = sentTokens + reserve;
+    return { wireMessages, requestTools, estimatedTokens, finalTokens, capacityTokens: capacity, sentTokens, messageTokens,
+      toolTokens, toolTokensIncludedInMessages: toolsInMessages, compressedUnits, overBudget: finalTokens > capacity,
+      budgetMs: performance.now() - started };
   };
   const deferSteering = () => {
     for (const [item, id] of awaitingSteeringReceipts) {
@@ -669,8 +734,12 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
     attemptedResponseCut = 0;
     adapter = createModelAdapter(connection, { hasTools: Boolean(tools?.length) });
     structured = adapter.toolProtocol === 'json';
-    contextPolicy = await activeCompaction?.resolveContextPolicy?.(connection) ?? contextPolicy;
+    const policyStarted = performance.now();
+    contextPolicy = await activeCompaction?.resolveContextPolicy?.(connection) ?? directContextPolicy(connection);
+    policyMs = performance.now() - policyStarted;
+    outputTokens = modelOutputReservation(connection, contextPolicy?.capacity);
     dynamicContextWindowTokens = samplingCapacity();
+    gatewayInputLimit = Infinity;
     reportedAdjustment = 0;
     prefixTokens = undefined;
     turnCompactor?.resetAttempt();
@@ -686,8 +755,7 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
     conversation.push({ role: 'user', content: update.continuationNote || '用户已在运行中切换执行模型。继续同一任务，核对下面保留的真实工具结果和文件最新状态；不要重新执行已成功的文件修改或命令。' });
     return true;
   };
-  // Keep complete tool pairs internally so changing a service's protocol loses no evidence.
-  const wireMessages = items => structured ? jsonToolWireMessages(items) : items;
+  let boundedContextRetry = false;
   await recordContext();
   for (let round = 0; round < maxRounds; round += 1) {
     await waitIfPaused();
@@ -721,13 +789,15 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
         deferSteering();
         requestContext = fitSamplingContext(dynamicContextWindowTokens, protectedIndices());
       }
-      if (requestContext.overBudget && turnCompactor
+      if (requestContext.overBudget && turnCompactor && (!strictBudget() || attempt > 0)
         && await compactBetweenRequests(true, { stage: 'capacity-recovery', protectedIndices: protectedIndices() })) {
         requestContext = fitSamplingContext(dynamicContextWindowTokens, protectedIndices());
       }
       if (requestContext.overBudget) {
-        throw new Error(`上下文容量不足：保留系统指令、当前需求和完整工具调用配对后仍超过已配置窗口；请求未发送（估算 ${requestContext.finalTokens} / ${requestContext.capacityTokens} tokens）。请改用容量更大的模型，或拆分当前任务。`);
+        throw Object.assign(new Error(`上下文容量不足：保留系统指令、当前需求和完整工具调用配对后仍超过已配置窗口；请求未发送（估算 ${requestContext.finalTokens} / ${requestContext.capacityTokens} tokens）。请改用容量更大的模型，或拆分当前任务。`),
+          { resumable: true });
       }
+      const requestOutputTokens = outputTokens;
       const started = performance.now(); let usage = null; let firstTokenMs = null, firstToolCallMs = null, firstTextMs = null, firstByteMs = null, responseHeadersMs = null; let httpStatus = null; let status = 'failed'; let retry = false, adapting = false, networkErrorCode = null, transportFallback = null;
       let preferDirectOnNextRequest;
       const elapsed = () => Math.max(0, Math.round(performance.now() - started));
@@ -776,15 +846,7 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
       const responses = responsesKey ? { binding: responsesKey, window: window?.items,
         threshold: !preserveInput && !remoteDisabled && !cycle && Number.isSafeInteger(threshold) ? threshold : undefined } : null;
       let responsesOutput;
-      const apiProtocol = connection.apiProtocol || 'chat';
-      const nativeVerbosity = apiProtocol === 'responses' || apiProtocol === 'chat' && !connection.localModel;
-      const presentation = {
-        verbosity: nativeVerbosity && !unsupportedPresentation.has('verbosity') && responsePreferences.outputDetail !== 'default'
-          ? responsePreferences.outputDetail : undefined,
-        summary: responses && !unsupportedPresentation.has('summary') && responsePreferences.reasoningSummary !== 'none'
-          ? responsePreferences.reasoningSummary : undefined,
-      };
-      const detailInstruction = !presentation.verbosity && outputDetailInstruction(responsePreferences.outputDetail);
+      const presentation = presentationFor();
       let summaryId, summaryText = '';
       const rejectsCompaction = field => (responses?.threshold && field === 'threshold') || (window && field === 'window');
       const retryWithSummary = async () => {
@@ -802,13 +864,11 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
         const body = { model: connection.model, stream: true,
           ...(Number.isFinite(connection.temperature) ? { temperature: connection.temperature } : {}),
           ...(connection.reportUsage ? { stream_options: { include_usage: true } } : {}),
-          ...(connection.maxOutputTokens ? { max_tokens: connection.maxOutputTokens } : {}),
+          ...(outputTokens ? { max_tokens: outputTokens } : {}),
           ...(requestedEffort ? { reasoning_effort: requestedEffort } : {}),
-          messages: wireMessages(detailInstruction
-            ? requestContext.messages.map((item, index) => index === 0 && item.role === 'system'
-              ? { ...item, content: item.content + '\n\n' + detailInstruction } : item)
-            : requestContext.messages),
-          ...(roundTools?.length && !structured ? { tools: roundTools, tool_choice: continuation ? 'none' : 'auto', parallel_tool_calls: false } : {}) };
+          messages: requestContext.wireMessages,
+          ...(requestContext.requestTools.length && !structured ? { tools: requestContext.requestTools,
+            tool_choice: continuation ? 'none' : 'auto', parallel_tool_calls: false } : {}) };
         const requestOptions = { signal: requestSignal, redirect: 'error',
           ...(connection.fallbackOnGatewayError === false ? { fallbackOnGatewayError: false } : {}),
           onSystemResponse: preferDirect => { preferDirectOnNextRequest = preferDirect; },
@@ -840,21 +900,29 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
           watch.close();
           const gatewayTimeout = response.status === 524;
           const contextRejected = !gatewayTimeout && !isAuthenticationFailure(detail) && isContextLengthFailure(detail);
+          const reportedCapacity = contextRejected ? contextLimitFromError(detail) : null;
+          if (reportedCapacity?.inputOnly) gatewayInputLimit = Math.min(gatewayInputLimit, reportedCapacity.tokens);
           if (!signal?.aborted && [400, 422].includes(response.status) && !isAuthenticationFailure(detail)
             && rejectsCompaction(responsesRejection(detail))) await retryWithSummary();
-          if (!retry && !signal?.aborted && contextRejected && !semanticRetry) {
+          if (!retry && !signal?.aborted && contextRejected && !semanticRetry && !(strictBudget() && boundedContextRetry)) {
             semanticRetry = true;
+            boundedContextRetry ||= strictBudget();
             // An HTTP rejection has not streamed text or executed a tool.
             // Use the rejected request's size, even if the saved limit is larger.
-            const reportedCapacity = contextLimitFromError(detail);
+            const totalLimit = reportedCapacity?.inputOnly ? contextPolicy?.capacity ?? Infinity
+              : reportedCapacity?.tokens ?? Infinity;
+            const nextOutput = totalLimit < outputTokens && strictBudget() ? modelOutputReservation(connection, totalLimit) : outputTokens;
+            const reportedTotal = reportedCapacity
+              ? Math.min(totalLimit, reportedCapacity.tokens + (reportedCapacity.inputOnly ? nextOutput : 0)) : undefined;
             const nextCapacity = Math.max(1, Math.floor(Math.min(
-              dynamicContextWindowTokens, requestContext.finalTokens - 1, reportedCapacity ?? requestContext.finalTokens * 0.8,
+              dynamicContextWindowTokens, requestContext.finalTokens - 1, reportedTotal ?? requestContext.finalTokens * 0.8,
             )));
             const compacted = await compactBetweenRequests(true, { stage: 'provider-limit', capacityTokens: nextCapacity,
-              protectedIndices: protectedIndices() });
-            const nextContext = fitSamplingContext(nextCapacity, protectedIndices());
-            if (!nextContext.overBudget && nextContext.finalTokens < requestContext.finalTokens) {
+              protectedIndices: protectedIndices(), reserveOutputTokens: nextOutput });
+            const nextContext = fitSamplingContext(nextCapacity, protectedIndices(), nextOutput);
+            if (!nextContext.overBudget && nextContext.finalTokens - nextOutput < requestContext.finalTokens - requestOutputTokens) {
               dynamicContextWindowTokens = nextCapacity;
+              outputTokens = nextOutput;
               retry = adapting = true;
               if (!compacted) {
                 const now = new Date().toISOString();
@@ -876,6 +944,10 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
                 retry = adapting = true;
               }
             }
+          }
+          if (contextRejected && strictBudget() && !retry) {
+            throw Object.assign(new Error('模型网关拒绝了当前上下文，已保存任务断点。可拆分输入或降低所选路由的窗口后继续。'),
+              { httpStatus: response.status, resumable: true });
           }
           const rejectedControl = !retry && !signal?.aborted && !isAuthenticationFailure(detail)
             && rejectedPresentationParameter(response.status, detail, rejectedParameter, presentation);
@@ -981,7 +1053,7 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
           }
           if (cycle) charge({ ...message, content: structured && !continuation ? message.content : receivedContent });
           status = 'succeeded'; adapter.accepted();
-          const estimatedInput = requestContext.finalTokens - (connection.maxOutputTokens || 0);
+          const estimatedInput = requestContext.finalTokens - outputTokens;
           if (contextPolicy?.scope === 'body_after_prefix') prefixTokens ??= usage?.inputTokens || estimatedInput;
           if (installedWindow) reportedAdjustment = 0;
           else if (turnCompactor && usage?.inputTokens > 0) {
@@ -1047,9 +1119,17 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
           status: status === 'succeeded' ? 'completed' : 'discarded' });
         if (usage) { for (const key of ['inputTokens', 'outputTokens', 'totalTokens']) totalUsage[key] += usage[key]; totalUsage.reportedRequests++; } else totalUsage.unknownRequests++;
         emit({ type: 'request-metrics', model: connection.model, requestKind: 'model', delivery, toolProtocol: requestProtocol, reasoningEffort: requestedEffort, status, httpStatus, networkErrorCode, transportFallback, firstTokenMs, firstToolCallMs, firstTextMs, firstVisibleTextMs, firstByteMs, responseHeadersMs, durationMs: elapsed(), usage,
+          toolCount: requestContext.requestTools.length, enabledToolGroups: [...groupsForTools(requestContext.requestTools)],
           contextCompression: { estimatedTokens: requestContext.estimatedTokens,
-            sentTokens: requestContext.finalTokens - (contextPolicy ? connection.maxOutputTokens || 0 : 0),
-            capacityTokens: contextPolicy?.usable === undefined ? requestContext.capacityTokens : Math.min(contextPolicy.usable, requestContext.capacityTokens),
+            sentTokens: requestContext.sentTokens ?? requestContext.finalTokens - requestOutputTokens,
+            messageTokens: requestContext.messageTokens,
+            toolTokens: requestContext.toolTokens,
+            toolTokensIncludedInMessages: requestContext.toolTokensIncludedInMessages === true,
+            reservedOutputTokens: requestOutputTokens,
+            reserveOutputTokens: requestOutputTokens,
+            budgetMs: Math.round(policyMs + requestContext.budgetMs),
+            capacityTokens: Math.min(contextPolicy?.usable ?? Infinity, Math.max(0, requestContext.capacityTokens - requestOutputTokens)),
+            windowTokens: requestContext.capacityTokens,
             ...(contextPolicy && Number.isFinite(contextPolicy.threshold) && { autoCompactTokens: contextPolicy.threshold }),
             compressedUnits: requestContext.compressedUnits, overBudget: requestContext.overBudget } });
       }

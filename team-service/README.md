@@ -2,30 +2,26 @@
 
 负责人可以为项目添加成员、指派任务、退回修改和审批。指派成员从任务列表查看待办，提交文件并继续处理退回的工作。双方可以查看任务历史和下载历次提交。
 
-桌面候选版 1.3.188 的「团队任务」和本机 CLI 共用 `E:\GDP\Scodex\data\team-collaboration\team.sqlite`。CLI 的 HTTP 服务默认监听 `127.0.0.1:4186`。桌面可直接使用 SQLite，HTTP 服务仅需在 CLI 调用时启动。SQLite 日志保存在同一 E 盘资料目录。通过 Windows 文件权限管理此目录，具备目录写权限的操作员可以签发凭据。
+桌面 1.3.188 的「团队任务」和本机 CLI 共用 本地团队资料目录。CLI 的 HTTP 服务默认监听 `127.0.0.1:4186`。桌面可直接使用 SQLite，HTTP 服务仅需在 CLI 调用时启动。SQLite 日志保存在同一资料目录。通过 Windows 文件权限管理此目录，具备目录写权限的操作员可以签发凭据。
 
 ## 桌面操作
 
-1. 从 Scodex 1.3.188 桌面候选程序的左栏打开「团队任务」，输入管理员签发的个人成员凭据。负责人创建项目、添加成员并指派任务。
+1. 打开 Scodex 后，在左栏选择「团队任务」，输入管理员签发的个人成员凭据。负责人创建项目、添加成员并指派任务。
 2. 成员按状态筛选或重新打开任务。点「在聊天中处理」生成可编辑草稿，由成员核对并决定何时发送。已有未发送草稿时，先处理原草稿。执行期间会重新核对当前指派，任务在写入前被重新指派时，原执行会停止且不会写入文件。
 3. 工作完成后回到团队任务，点「提交成果」选择文件。负责人在「变更与成果」查看记录并下载指定版本，可填写意见后「退回修改」，也可点「通过审批」。退回后成员从原任务提交新版。
 
-[候选桌面验收](../docs/TEST_HANDOFF.md#scodex-1-3-188-desktop-candidate)
+[当前桌面验收范围](../docs/TEST_HANDOFF.md)
 
 ## 启动服务
 
-在 PowerShell 中定位 E 盘已安装的 Node.js 24.11.0，再进入维护源码目录。
+从源码目录打开 PowerShell，使用已安装的 Node.js 24.11.0。
 
 ```powershell
-$workbench = 'E:\GDP\Scodex'
-$toolRoot = Join-Path $workbench 'workspace-tools'
-$runtime = Get-Content -LiteralPath (Join-Path $toolRoot 'active.json') -Raw | ConvertFrom-Json
-$teamNode = Join-Path (Join-Path $toolRoot $runtime.directory) 'node-v24.11.0-win-x64\node.exe'
-Set-Location (Join-Path $workbench 'Scodex-source-app-server-1.3.115')
+$teamNode = (Get-Command node -ErrorAction Stop).Source
 & $teamNode team-service/server.cjs serve
 ```
 
-启动成功后输出版本、实际地址和资料目录名。使用 `serve <端口>` 更换端口时，在客户端终端设同一个 `SCODEX_TEAM_PORT`。用 `Ctrl+C` 停止服务。执行样例时可在各个终端先设 `$env:SCODEX_TEAM_PROFILE = 'team-collaboration-demo'`，以启用独立的 E 盘演示资料。服务和凭据签发命令应使用同一资料目录。
+启动成功后输出版本、实际地址和资料目录名。使用 `serve <端口>` 更换端口时，在客户端终端设同一个 `SCODEX_TEAM_PORT`。用 `Ctrl+C` 停止服务。执行样例时可在各个终端先设 `$env:SCODEX_TEAM_PROFILE = 'team-collaboration-demo'`，以启用独立的演示资料。服务和凭据签发命令应使用同一资料目录。
 
 ## 领取成员凭据
 
@@ -60,7 +56,7 @@ $env:SCODEX_TEAM_TOKEN = $memberToken
 & $teamNode team-service/client.cjs tasks $project open
 $current = & $teamNode team-service/client.cjs task $project $task | ConvertFrom-Json
 $artifact = [guid]::NewGuid().ToString()
-& $teamNode team-service/client.cjs submit $project $task $current.version $artifact 'E:\GDP\Scodex\data\盘点.xlsx'
+& $teamNode team-service/client.cjs submit $project $task $current.version $artifact './盘点.xlsx'
 ```
 
 负责人读取历史和最新任务版本，再审核当前提交。`approve` 完成任务。使用 `return` 并给出修改意见可重新打开任务，下一次提交会保留为新版本。发生版本冲突时先重新读取任务。
@@ -69,10 +65,10 @@ $artifact = [guid]::NewGuid().ToString()
 $env:SCODEX_TEAM_TOKEN = $leadToken
 $current = & $teamNode team-service/client.cjs task $project $task | ConvertFrom-Json
 & $teamNode team-service/client.cjs review $project $task $current.version approve '总数核对通过。'
-& $teamNode team-service/client.cjs download $project $task $artifact 'E:\GDP\Scodex\data\盘点-已审批.xlsx'
+& $teamNode team-service/client.cjs download $project $task $artifact './盘点-已审批.xlsx'
 ```
 
-`remove-member <项目> <账号>` 撤销成员对该项目的访问。移交未完成任务时，负责人先将接手人加入项目，再用 `reassign <项目> <任务> <当前版本> <接手账号>` 指派。已提交但仍待审批的任务先退回再移交。产物提交上限为 8 MiB。下载校验 SHA-256，目标目录需已存在并支持硬链接（E 盘 NTFS 支持），目标文件名应可用。
+`remove-member <项目> <账号>` 撤销成员对该项目的访问。移交未完成任务时，负责人先将接手人加入项目，再用 `reassign <项目> <任务> <当前版本> <接手账号>` 指派。已提交但仍待审批的任务先退回再移交。产物提交上限为 8 MiB。下载校验 SHA-256，目标目录需已存在并支持硬链接，目标文件名应可用。
 
 ## 命令索引
 
@@ -95,4 +91,4 @@ $current = & $teamNode team-service/client.cjs task $project $task | ConvertFrom
 
 ## 运行验证与范围
 
-在维护源码目录执行 `& $teamNode --test tests/team-service-http.test.mjs`。用例会启动实际回环服务、签发独立的测试凭据、从命令行提交并下载合成 XLSX、重启服务并检查 E 盘数据库。用例仅使用新建测试目录，运行后清理。备份资料前停止服务和操作员命令，再完整备份 `team-collaboration` 目录。团队 CLI/HTTP、成果审批和 SQLite 持久化已于 1.3.186 验收，服务实现沿用该版本。本轮 1.3.188 候选桌面回归 7/7，通过任务管理、协作草稿、两版成果和重启检查。跨设备登录、组织隔离和与 App Server 执行器联动在后续阶段验收。[路线图](../../Scodex迁移与产品迭代.md#迭代阶段) · [测试](../tests/team-service-http.test.mjs)
+在维护源码目录执行 `& $teamNode --test tests/team-service-http.test.mjs`。用例会启动实际回环服务、签发独立的测试凭据、从命令行提交并下载合成 XLSX、重启服务并检查测试数据库。用例仅使用新建测试目录，运行后清理。备份资料前停止服务和操作员命令，再完整备份 `team-collaboration` 目录。1.3.188 已在正式桌面和本机 CLI 验证任务、成果、审批及重启持久化。跨设备登录、组织隔离和与 App Server 执行器联动在后续阶段验收。[测试](../tests/team-service-http.test.mjs)

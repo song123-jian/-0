@@ -2,14 +2,16 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 
-const { snapshot: portableSnapshot, mergeSnapshots } = require('./sync-snapshot.cjs');
+const { snapshot: portableSnapshot, snapshotFingerprint, mergeSnapshots } = require('./sync-snapshot.cjs');
 const MAX_SYNC_BYTES = 16 * 1024 * 1024;
 const { sealSnapshot, openSnapshot } = require('./sync-crypto.cjs');
 const TABLE = 'scodex_sync_records';
+const SYNC_ADDRESS_FRAGMENT = '#scodex-sync-v1=';
 const DEFAULT_SUPABASE_SYNC = {
   projectUrl: '',
   syncId: 'default',
   enabled: false,
+  autoSync: false,
 };
 
 function clean(value, limit = 512) {
@@ -25,6 +27,11 @@ function normalizeProjectUrl(value, required = false) {
   let url;
   try { url = new URL(text); } catch { throw new Error('Supabase 项目地址必须是 HTTPS 地址。'); }
   if (!(url.protocol === 'https:' || url.protocol === 'http:' && ['127.0.0.1', 'localhost', '[::1]'].includes(url.hostname)) || url.username || url.password || url.search || url.hash) throw new Error('Supabase 项目地址必须是 HTTPS 地址，且不能包含账号、查询参数或片段。');
+  if (url.hostname === 'supabase.com') {
+    const project = /^\/dashboard\/project\/([a-z0-9]{20})(?:\/|$)/.exec(url.pathname);
+    if (!project || url.origin !== 'https://supabase.com') throw new Error('请填写 Supabase 项目地址或该项目的 Dashboard 链接。');
+    return 'https://' + project[1] + '.supabase.co';
+  }
   url.pathname = url.pathname.replace(/\/rest\/v1\/?$/i, '').replace(/\/+$/, '');
   return url.href.replace(/\/+$/, '');
 }
@@ -40,13 +47,42 @@ function normalizeSupabaseConfig(input = DEFAULT_SUPABASE_SYNC) {
   const value = { ...DEFAULT_SUPABASE_SYNC, ...input };
   const enabled = Boolean(value.enabled);
   const projectUrl = normalizeProjectUrl(value.projectUrl, enabled);
-  return { projectUrl, syncId: normalizeSyncId(value.syncId), enabled };
+  return { projectUrl, syncId: normalizeSyncId(value.syncId), enabled, autoSync: enabled && value.autoSync === true };
 }
 
 function keyValue(value) {
   const key = clean(value, 8192);
   if (!key || /[\r\n]/.test(key)) throw new Error('Supabase Key 格式无效。');
+  const publicKeyError = '请填写 Supabase 公钥（publishable 或 anon）。';
+  if (key.startsWith('sb_secret_')) throw new Error(publicKeyError);
+  if (/^[\w-]+\.[\w-]+\.[\w-]+$/.test(key)) {
+    let role;
+    try { role = JSON.parse(Buffer.from(key.split('.')[1], 'base64url').toString('utf8')).role; } catch {}
+    if (role !== 'anon') throw new Error(publicKeyError);
+  }
   return key;
+}
+
+function validateSyncSecret(secret) {
+  if (typeof secret !== 'string' || secret.length < 16 || secret.length > 512) throw new Error('同步口令须为16至512字符。');
+  return secret;
+}
+
+function parseSyncAddress(value) {
+  if (!value) return null;
+  const address = typeof value === 'string' ? value.trim() : '';
+  if (!address) throw new Error('同步口令格式无效。');
+  const fragmentIndex = address.indexOf('#');
+  const fragment = address.slice(fragmentIndex);
+  const encoded = fragment.slice(SYNC_ADDRESS_FRAGMENT.length);
+  const invalid = '同步口令无效，请从已连接的设备重新复制。';
+  if (!fragment.startsWith(SYNC_ADDRESS_FRAGMENT) || encoded.length > 16384 || !/^[A-Za-z0-9_-]+$/.test(encoded)) throw new Error(invalid);
+  const projectUrl = normalizeProjectUrl(address.slice(0, fragmentIndex), true);
+  try {
+    const pairing = JSON.parse(Buffer.from(encoded, 'base64url').toString('utf8'));
+    if (pairing.projectUrl !== projectUrl || typeof pairing.syncId !== 'string') throw new Error(invalid);
+    return { projectUrl, syncId: normalizeSyncId(pairing.syncId), syncSecret: validateSyncSecret(pairing.syncSecret) };
+  } catch { throw new Error(invalid); }
 }
 
 function createSupabaseSync(file, { encryption, fetchImpl = fetch, timeoutMs = 15000 } = {}) {
@@ -59,9 +95,16 @@ function createSupabaseSync(file, { encryption, fetchImpl = fetch, timeoutMs = 1
     if (state) return;
     try {
       const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+      const config = normalizeSupabaseConfig(saved.config);
+      // Pre-dashboard settings retain their encrypted credentials and merge base until connected.
+      if (saved.dashboardConnected !== true) {
+        config.enabled = false;
+        config.autoSync = false;
+      }
       state = {
-        config: normalizeSupabaseConfig(saved.config),
-        base: saved.base || null,
+        config,
+        dashboardConnected: saved.dashboardConnected === true,
+        base: saved.base ? portableSnapshot(saved.base) : null,
         encryptedSecret: clean(saved.encryptedSecret, 32768),
         encryptedKey: clean(saved.encryptedKey, 32768),
         version: Number.isSafeInteger(saved.version) && saved.version >= 0 ? saved.version : 0,
@@ -93,11 +136,27 @@ function createSupabaseSync(file, { encryption, fetchImpl = fetch, timeoutMs = 1
     }
   };
 
+  const setVersion = async (version) => {
+    if (state.version === version) return;
+    const previous = state.version;
+    state.version = version;
+    try { await persist(); } catch (error) { state.version = previous; throw error; }
+  };
+
   const decryptKey = () => {
-    if (!state.encryptedKey) throw new Error('请先在设置中填写 Supabase anon key。');
+    if (!state.encryptedKey) throw new Error('请先在设置中连接 Supabase 项目。');
     if (!encryption.isEncryptionAvailable()) throw new Error('当前 Windows 用户的凭据加密不可用。');
-    try { return encryption.decryptString(Buffer.from(state.encryptedKey, 'base64')); }
-    catch { throw new Error('当前 Windows 用户无法解密 Supabase Key，请重新填写。'); }
+    let key;
+    try { key = encryption.decryptString(Buffer.from(state.encryptedKey, 'base64')); }
+    catch { throw new Error('当前 Windows 用户无法解密 Supabase 公钥，请重新连接项目。'); }
+    return keyValue(key);
+  };
+
+  const decryptSecret = () => {
+    if (state.encryptedSecret && encryption.isEncryptionAvailable()) {
+      try { return validateSyncSecret(encryption.decryptString(Buffer.from(state.encryptedSecret, 'base64'))); } catch {}
+    }
+    throw new Error('无法读取同步口令，请从已连接的设备重新复制。');
   };
 
   const request = async (url, options, key, remoteId = state.config.syncId) => {
@@ -110,7 +169,7 @@ function createSupabaseSync(file, { encryption, fetchImpl = fetch, timeoutMs = 1
         redirect: 'error',
         headers: {
           apikey: key,
-          authorization: `Bearer ${key}`,
+          ...(!key.startsWith('sb_publishable_') && { authorization: `Bearer ${key}` }),
           'x-scodex-sync-id': remoteId,
           ...(options?.headers || {}),
         },
@@ -144,7 +203,7 @@ function createSupabaseSync(file, { encryption, fetchImpl = fetch, timeoutMs = 1
     return record;
   };
 
-  const push = async (snapshot, remoteId) => {
+  const push = async (snapshot, remoteId, knownRemote) => {
     await ensure();
     if (readError) throw new Error(readError);
     if (!state.config.enabled) throw new Error('请先在设置中启用 Supabase 应用同步。');
@@ -156,7 +215,7 @@ function createSupabaseSync(file, { encryption, fetchImpl = fetch, timeoutMs = 1
     const serialized = JSON.stringify(payload);
     if (Buffer.byteLength(serialized, 'utf8') > MAX_SYNC_BYTES) throw new Error('同步内容超过16MB上限；请先归档或减少附件。');
     const key = decryptKey();
-    const remote = await readRemote(key, remoteId);
+    const remote = knownRemote === undefined ? await readRemote(key, remoteId) : knownRemote;
     if (remote && Number(remote.version) !== expectedVersion) return { status: 'conflict', expectedVersion, remote };
     const next = { sync_id: remoteId, version: expectedVersion + 1, payload };
     let result;
@@ -174,32 +233,68 @@ function createSupabaseSync(file, { encryption, fetchImpl = fetch, timeoutMs = 1
     }
     const saved = Array.isArray(result) ? result[0] : null;
     if (!saved || saved.version !== next.version) throw new Error('远端未确认写入，未推进本地同步版本。');
-    state.version = saved.version;
-    await persist();
+    await setVersion(saved.version);
     return { status: 'synced', version: state.version, record: saved || next };
   };
 
   return {
-    async get() { await ensure(); return publicState(); },
+    async get() { await queue; await ensure(); return publicState(); },
+    async getSyncAddress() {
+      await queue;
+      await ensure();
+      if (readError) throw new Error(readError);
+      const { projectUrl, syncId, enabled } = state.config;
+      if (!enabled) throw new Error('请先连接 Supabase 项目。');
+      const pairing = { projectUrl, syncId, syncSecret: decryptSecret() };
+      return projectUrl + SYNC_ADDRESS_FRAGMENT + Buffer.from(JSON.stringify(pairing)).toString('base64url');
+    },
     save(input) {
       const operation = queue.then(async () => {
         await ensure();
         if (readError) throw new Error(readError);
-        const config = normalizeSupabaseConfig(input);
-        if (input?.anonKey !== undefined && typeof input.anonKey !== 'string') throw new Error('Supabase Key 格式无效。');
-        let encryptedKey = config.projectUrl !== state.config.projectUrl ? '' : state.encryptedKey;
-        if (input?.anonKey?.trim()) {
-          if (!encryption.isEncryptionAvailable()) throw new Error('Windows 凭据加密不可用，未保存 Supabase Key。');
-          encryptedKey = encryption.encryptString(keyValue(input.anonKey)).toString('base64');
-        } else if (config.enabled && !encryptedKey) {
-          throw new Error('启用 Supabase 同步前请填写 anon key。');
-        }
-        let encryptedSecret = config.projectUrl !== state.config.projectUrl || config.syncId !== state.config.syncId ? '' : state.encryptedSecret;
-        if (input.syncSecret) { if (typeof input.syncSecret !== 'string' || input.syncSecret.length < 16 || input.syncSecret.length > 512) throw new Error('同步口令须为16至512字符。'); if (!encryption.isEncryptionAvailable()) throw new Error('凭据加密不可用。'); encryptedSecret = encryption.encryptString(input.syncSecret).toString('base64'); }
+        if (!input || typeof input !== 'object' || Array.isArray(input)) throw new Error('Supabase 配置格式无效。');
         const previous = state;
-        const changed = config.syncId !== previous.config.syncId || config.projectUrl !== previous.config.projectUrl;
-        const nextState = { config, encryptedKey, encryptedSecret, version: changed ? 0 : previous.version, base: changed ? null : previous.base };
+        const projectUrl = normalizeProjectUrl(input.projectUrl, Boolean(input.enabled));
+        const pairing = parseSyncAddress(input.pairing);
+        if (pairing && pairing.projectUrl !== projectUrl) throw new Error('同步口令属于另一个 Supabase 项目，请选择对应项目。');
+        const options = pairing ? { ...input, ...pairing } : input;
+        const sameProject = projectUrl === previous.config.projectUrl;
+        const config = normalizeSupabaseConfig({ ...options, projectUrl,
+          syncId: options.syncId ?? (sameProject ? previous.config.syncId : undefined) });
+        const targetChanged = !sameProject || config.syncId !== previous.config.syncId;
+        let encryptedKey = sameProject ? previous.encryptedKey : '';
+        if (options.anonKey !== undefined && typeof options.anonKey !== 'string') throw new Error('Supabase 公钥格式无效。');
+        if (options.anonKey?.trim()) {
+          if (!encryption.isEncryptionAvailable()) throw new Error('Windows 凭据加密不可用，未保存 Supabase 公钥。');
+          encryptedKey = encryption.encryptString(keyValue(options.anonKey)).toString('base64');
+        } else if (config.enabled && !encryptedKey) {
+          throw new Error('首次连接需要从 Supabase 项目读取公钥。');
+        }
+        let encryptedSecret = targetChanged ? '' : previous.encryptedSecret;
+        if (options.syncSecret !== undefined || (config.enabled && !encryptedSecret)) {
+          if (!encryption.isEncryptionAvailable()) throw new Error('Windows 凭据加密不可用。');
+          const secret = options.syncSecret === undefined ? crypto.randomBytes(32).toString('base64url') : validateSyncSecret(options.syncSecret);
+          let savedSecret = '';
+          try { if (encryptedSecret) savedSecret = decryptSecret(); } catch {}
+          if (secret !== savedSecret) encryptedSecret = encryption.encryptString(secret).toString('base64');
+        }
+        const changed = targetChanged || encryptedSecret !== previous.encryptedSecret;
+        const nextState = { config, dashboardConnected: config.enabled, encryptedKey, encryptedSecret,
+          version: changed ? 0 : previous.version, base: changed ? null : previous.base };
         state = nextState;
+        try { await persist(); } catch (error) { state = previous; throw error; }
+        return publicState();
+      });
+      queue = operation.catch(() => {});
+      return operation;
+    },
+    disconnect() {
+      const operation = queue.then(async () => {
+        await ensure();
+        if (readError) throw new Error(readError);
+        if (!state.config.enabled) return publicState();
+        const previous = state;
+        state = { ...previous, dashboardConnected: false, config: { ...previous.config, enabled: false, autoSync: false } };
         try { await persist(); } catch (error) { state = previous; throw error; }
         return publicState();
       });
@@ -211,22 +306,31 @@ function createSupabaseSync(file, { encryption, fetchImpl = fetch, timeoutMs = 1
       const operation = queue.then(async () => {
         await ensure(); if (readError) throw new Error(readError);
         if (!state.config.enabled) throw new Error('请先启用同步。');
-        if (!state.encryptedSecret || !encryption.isEncryptionAvailable()) throw new Error('请先设置所有设备共用的同步口令。');
-        const secret = encryption.decryptString(Buffer.from(state.encryptedSecret, 'base64'));
+        const secret = decryptSecret();
         const remoteId = crypto.createHmac('sha256', secret).update('scodex-sync:' + state.config.syncId).digest('hex');
-        const local = portableSnapshot(input), remote = await readRemote(decryptKey(), remoteId);
-        const merged = remote ? mergeSnapshots(state.base, local, await openSnapshot(remote.payload, secret)) : { snapshot: local, conflicts: 0 };
+        const local = portableSnapshot(input);
+        const remote = await readRemote(decryptKey(), remoteId);
+        const remoteSnapshot = remote ? portableSnapshot(await openSnapshot(remote.payload, secret)) : null;
+        const merged = remoteSnapshot ? mergeSnapshots(state.base, input, remoteSnapshot) : { snapshot: local, conflicts: 0 };
+        if (remoteSnapshot && snapshotFingerprint(merged.snapshot) === snapshotFingerprint(remoteSnapshot)) {
+          await setVersion(remote.version);
+          return { status: 'synced', version: remote.version, ...merged };
+        }
+
         const sealed = await sealSnapshot(merged.snapshot, secret);
-        const result = await push({ ...sealed, version: remote?.version || 0 }, remoteId);
+        const result = await push({ ...sealed, version: remote?.version || 0 }, remoteId, remote);
         if (result.status === 'conflict') return { status: 'conflict' };
 
-        return { status: 'synced', version: result.version, conflicts: merged.conflicts, snapshot: merged.snapshot };
+        return { status: 'synced', version: result.version, ...merged };
       }); queue = operation.catch(() => {}); return operation;
     },
     accept(version, snapshot) {
       const operation = queue.then(async () => {
         await ensure(); if (state.version !== version) throw new Error('同步版本已变化，未推进合并基线。');
-        const previous = state.base; state.base = portableSnapshot(snapshot);
+        const previous = state.base;
+        const next = portableSnapshot(snapshot);
+        if (previous && snapshotFingerprint(previous) === snapshotFingerprint(next)) return;
+        state.base = next;
         try { await persist(); } catch (error) { state.base = previous; throw error; }
       }); queue = operation.catch(() => {}); return operation;
     },

@@ -3,6 +3,7 @@ import appIcon from '../build/icon.png';
 const { connectionCapability, compatibleEffort } = modelCapabilities;
 import { MODEL_MODES, chatModelMode, connectionModels, chatModel, modelModeError, modeRoutingError, singleModeDirectMode, availableModelMode } from './lib/model-list.js';
 import architectureRouting from '../electron/architecture-routing.cjs';
+import conversationGoals from '../electron/conversation-goals.cjs';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { DocumentPreview } from './components/document-preview.jsx';
 import { CodeEditor } from './components/code-editor.jsx';
@@ -25,6 +26,7 @@ import { MAX_CHAT_IMAGES, prepareChatImage } from './lib/chat-images.js';
 import { clipboardFiles } from './lib/clipboard-files.js';
 import { sameLocation, recordLocation, findLocation } from './lib/navigation.js';
 import { Dashboard, ModeIcon, RecentPanel } from './components/workbench-panels.jsx';
+import { DesktopWorkbenchPanel } from './components/desktop-workbench-panel.jsx';
 import { canManageRecentTask } from './lib/recent-tasks.js';
 import { PluginCenterPanel, ScheduledTasksPanel } from './components/task-panels.jsx';
 import { TeamPanel } from './components/team-panel.jsx';
@@ -33,7 +35,7 @@ import { ModelConnectionDialog } from './components/model-connection-dialog.jsx'
 import { MessageTimeline } from './components/message-timeline.jsx';
 import { ChatSummaryPanel } from './components/chat-summary-panel.jsx';
 import { getChatOutput, selectChatOutput } from './lib/chat-output.js';
-import { ComposerTools } from './components/composer-tools.jsx';
+import { ComposerTools, GoalRunStatusBar } from './components/composer-tools.jsx';
 import { ChatDraftScope } from './components/chat-draft-scope.jsx';
 import { ProjectCreateDialog } from './components/project-create-dialog.jsx';
 import { WorkspaceSwitcher } from './components/workspace-switcher.jsx';
@@ -67,16 +69,18 @@ import { WorkspaceContextMenu, WorkspaceActionDialog } from './components/worksp
 import { ActivityRail, BrowserPanel, EnvironmentOutput, TerminalPanel } from './components/shell-panels.jsx';
 import './components/terminal-dock.css';
 import { AppMenuBar } from './components/app-menu-bar.jsx';
-import { WorkbenchHelpDialog } from './components/workbench-help-dialog.jsx';
+import { WorkbenchHelpDialog, WorkflowGuidePrompt } from './components/workbench-help-dialog.jsx';
 import { WorkbenchConfetti } from './components/workbench-confetti.jsx';
 import { useProjectEnvironment } from './components/local-environments.jsx';
 import workbenchLogo from '../build/icon.svg';
 import { appearanceDefaults, appearancePreferences, appearancePresentation } from './lib/appearance.js';
 
 const { assertReplayTarget, isForkableAnswer, prepareTurnReplay, turnActions, turnStamp } = conversationTurns;
+const { transitionGoalRun, validateConversationGoal } = conversationGoals;
 
 const NAVIGATION = [
   { id: 'assistant', label: '项目', icon: FolderOpen },
+  { id: 'desktop', label: '电脑工作台', icon: Target },
   { id: 'recent', label: '最近', icon: Clock3 },
   { id: 'tasks', label: '定时任务', icon: CalendarClock },
   { id: 'team', label: '团队任务', icon: UsersRound },
@@ -105,6 +109,32 @@ const REASONING_EFFORT_LABELS = { none: 'none', minimal: 'minimal', low: '轻度
 
 function readableError(error) {
   return String(error?.message || error || '操作失败。').replace(/^Error invoking remote method '[^']+': /, '');
+}
+
+const RUN_EVENT_TYPES = new Set([
+  'run-prepared', 'phase', 'approval', 'input-question', 'paused', 'resumed', 'auto-handoff-state',
+  'executor-switch-queued', 'executor-changed', 'executor-switch-expired', 'steering-queued',
+  'steering-dispatching', 'steering-accepted', 'steering-deferred', 'goal-state', 'turn/completed',
+]);
+
+function summarizeRunEvent(event = {}) {
+  const at = typeof event.at === 'string' && Number.isFinite(Date.parse(event.at)) ? new Date(event.at).toISOString() : new Date().toISOString();
+  const summary = { type: String(event.type || 'event').slice(0, 80), at };
+  for (const key of ['phase', 'outcome', 'status', 'model', 'architecture', 'requestKind', 'restoreMode', 'restoreModel']) {
+    if (typeof event[key] === 'string' && event[key].trim()) summary[key] = event[key].trim().slice(0, 120);
+  }
+  if (Number.isSafeInteger(event.serial) && event.serial >= 0) summary.serial = event.serial;
+  return summary;
+}
+
+function recordRunEvent(request, event) {
+  if (!request || !event || !RUN_EVENT_TYPES.has(event.type)) return false;
+  const summary = summarizeRunEvent(event);
+  const previous = request.events?.at(-1);
+  if (previous && JSON.stringify(previous) === JSON.stringify(summary)) return false;
+  request.events = [...(request.events || []), summary].slice(-18);
+  request.lastEvent = summary;
+  return true;
 }
 
 function formatSize(bytes) {
@@ -211,6 +241,9 @@ function App() {
   const [modelDialogOpen, setModelDialogOpen] = useState(false);
   const storageBusyRef = useRef(false);
   const storageOperationRef = useRef(null);
+  const lastAppSync = useRef(null);
+  const [appSyncRevision, setAppSyncRevision] = useState(0);
+  const [appSyncStatus, setAppSyncStatus] = useState(null);
   const preferenceSaveQueue = useRef(Promise.resolve());
   const [preferences, setPreferences] = useState({ defaultMode: 'answer', railCollapsed: false, browserPanelOpen: false, browserPanelExpanded: false, ...appearanceDefaults, defaultFileOpen: 'vscode', terminalShell: 'powershell', closeConfirmation: 'busy', sendShortcut: 'enter', shortcuts: DEFAULT_SHORTCUTS, numberShortcutMode: 'tabs', showEditorStatusBar: true, defaultFullView: false, homeSuggestions: false, defaultIndependentChat: false, skillsEnabled: true, notifyOnComplete: true, notifyOnIssues: true, notifyOnQuestions: true, notifyOnPermissions: true, notificationSound: 'default', conversationDirectory: null, compressHistory: false, autoArchiveDays: 0 });
   const shortcutBindings = useMemo(() => normalizeShortcuts(preferences.shortcuts), [preferences.shortcuts]);
@@ -219,6 +252,7 @@ function App() {
   const [plugins, setPlugins] = useState([]);
   const [officeDocument, setOfficeDocument] = useState(null);
   const [scheduledState, setScheduledState] = useState({ version: 1, tasks: [], runs: [] });
+  const [capabilityContract, setCapabilityContract] = useState(null);
   const [scheduledBackgroundBusy, setScheduledBackgroundBusy] = useState(false);
   const [selectedSkill, setSelectedSkill] = useState(null);
   const [activeSkill, setActiveSkill] = useState(null);
@@ -342,6 +376,11 @@ function App() {
   const browserCapability = connectionCapability(appState?.connection);
   const browserEfforts = browserCapability.efforts.filter(effort => allowedEfforts.includes(effort));
   const composerMode = currentChat?.planMode ? 'plan' : 'answer';
+  const composerPermissionPolicy = alternateDraftProject === null ? appState?.permissionPolicy || agentSettings : scopedDraftSettings?.permissionPolicy;
+  const composerPermissionError = alternateDraftProject === null ? appState?.agentSettingsError
+    : scopedDraftSettings?.agentSettingsError || (!composerPermissionPolicy ? '正在核对此聊天的执行权限，请稍候。' : '');
+  const goalStartError = !canShareContext || composerPermissionPolicy?.sandboxMode === 'read-only'
+    ? '持续目标需要任务执行权限。' : composerMode === 'plan' ? '请先退出计划模式。' : composerPermissionError;
   const implementablePlanId = useMemo(() => findPlanProposal(currentChat?.messages)?.proposal.id, [currentChat?.messages]);
   const selectChatExecution = async (mode, model = chatModel(appState, currentChat, mode), effort = reasoningEffort,
     selection = 'manual', architecture = modelArchitecture) => {
@@ -435,8 +474,15 @@ function App() {
   const queueContinuationRef = useRef(new Set());
   const workflowBusyRef = useRef(false);
   const [workflowBusy, setWorkflowBusy] = useState(false);
+  const goalActionsRef = useRef(new Set());
+  const [goalEditRequest, setGoalEditRequest] = useState(null);
+  const onGoalEditOpened = useCallback(request => {
+    setGoalEditRequest(current => current === request ? null : current);
+  }, []);
+  useLayoutEffect(() => setGoalEditRequest(null), [screenshotDraft]);
   const [liveRequests, setLiveRequests] = useState([]);
   const currentRequest = liveRequests.find((request) => request.conversationId === currentChat?.id);
+  const currentGoalRequest = liveRequests.find((request) => request.conversationId === currentChat?.id && request.goalExecution);
   const sending = Boolean(currentRequest);
   const activeRequestId = currentRequest?.requestId;
   const anySending = liveRequests.length > 0;
@@ -447,6 +493,19 @@ function App() {
     setLiveRequests([...activeRequestsRef.current.values()]);
     if (chatDraftRef.current || libraryRef.current?.activeId !== request.conversationId) updateChat(() => ({ unreadResult: true }), request.conversationId);
   }, [updateChat]);
+  const updateGoalRunForRequest = useCallback((request, status, patch = {}) => {
+    const runId = request?.goalExecution?.runId;
+    if (!runId) return;
+    const now = Date.now();
+    updateChat(chat => chat.goalRun?.runId === runId
+      ? { goalRun: transitionGoalRun(chat.goalRun, status, now, patch) }
+      : {}, request.conversationId);
+  }, [updateChat]);
+  useEffect(() => {
+    if (!currentGoalRequest || currentGoalRequest.paused || currentChat?.goalRun?.status !== 'running') return undefined;
+    const timer = window.setInterval(() => updateGoalRunForRequest(currentGoalRequest, 'running'), 5000);
+    return () => window.clearInterval(timer);
+  }, [currentGoalRequest?.requestId, currentGoalRequest?.paused, currentChat?.goalRun?.status, updateGoalRunForRequest]);
   const restoreQueuedRequest = useCallback((request) => {
     const queueItem = request?.queueItem;
     if (!queueItem || request.queueItemRestored) return;
@@ -605,6 +664,7 @@ function App() {
       setAppState(state);
       setWorkspaceRoot(state.workspaceRoot);
       setScheduledState(state.scheduledTasks || { version: 1, tasks: [], runs: [] });
+      setCapabilityContract(state.capabilityContract || null);
       setLibrary(state.library);
       const unsent = state.library?.composerDraft;
       if (unsent?.text) {
@@ -644,16 +704,27 @@ function App() {
   }, [projectMenuOpen]);
 
   useEffect(() => {
-    if (activeView !== 'tasks') return undefined;
+    if (!['tasks', 'desktop'].includes(activeView)) return undefined;
     const refresh = () => window.scodex.listScheduledTasks().then(setScheduledState).catch(() => {});
     refresh();
     const timer = window.setInterval(refresh, 5000);
     return () => window.clearInterval(timer);
   }, [activeView]);
 
+  useEffect(() => {
+    if (activeView !== 'desktop') return undefined;
+    let active = true;
+    const refresh = () => window.scodex.getCapabilityContract().then(value => { if (active) setCapabilityContract(value); }).catch(() => {});
+    refresh();
+    const timer = window.setInterval(refresh, 15000);
+    return () => { active = false; window.clearInterval(timer); };
+  }, [activeView]);
+
   useEffect(() => window.scodex.onChatItemEvent((event) => {
     const request = activeRequestsRef.current.get(event.requestId);
     if (!request) return;
+    if (event.type === 'turn/started' && request.goalExecution) request.goalTurnStarted = true;
+    if (recordRunEvent(request, event)) setLiveRequests([...activeRequestsRef.current.values()]);
     const updateRequestMessages = (update) => setMessages(update, request.conversationId);
     const terminal = event.type === 'turn/completed';
     if (terminal) settleRequestSteering(request, event.outcome);
@@ -669,15 +740,25 @@ function App() {
     } else if (event.type === 'request-metrics' && event.requestKind !== 'compact' && event.contextCompression) {
       updateRequestMessages(items => items.map(item => item.id === event.requestId ? { ...item, contextUsage: {
         sentTokens: event.contextCompression.sentTokens, capacityTokens: Number.isFinite(event.contextCompression.capacityTokens) ? event.contextCompression.capacityTokens : null,
+        messageTokens: Number.isFinite(event.contextCompression.messageTokens) ? event.contextCompression.messageTokens : null,
+        toolTokens: Number.isFinite(event.contextCompression.toolTokens) ? event.contextCompression.toolTokens : null,
+        toolTokensIncludedInMessages: event.contextCompression.toolTokensIncludedInMessages === true,
+        reservedOutputTokens: Number.isFinite(event.contextCompression.reservedOutputTokens)
+          ? event.contextCompression.reservedOutputTokens : Number.isFinite(event.contextCompression.reserveOutputTokens) ? event.contextCompression.reserveOutputTokens : null,
+        compressedUnits: Number.isFinite(event.contextCompression.compressedUnits) ? event.contextCompression.compressedUnits : 0,
+        windowTokens: Number.isFinite(event.contextCompression.windowTokens) ? event.contextCompression.windowTokens : null,
+        model: event.model || '', configuredRoute: event.configuredRoute || '', executionRoute: event.executionRoute || '', architecture: event.architecture || '',
+        enabledToolGroups: Array.isArray(event.enabledToolGroups) ? event.enabledToolGroups : [], toolCount: Number.isFinite(event.toolCount) ? event.toolCount : null,
       } } : item));
     } else if (event.type === 'goal-state') {
-      updateChat(chat => ({ goalRun: { ...chat.goalRun, status: event.status, rounds: event.rounds } }), request.conversationId);
+      updateGoalRunForRequest(request, event.status, { rounds: event.rounds });
     } else if (event.type === 'paused' || event.type === 'resumed') {
       const active = activeRequestsRef.current.get(event.requestId);
       if (active) {
         if (event.type === 'paused') active.pausedPhase = active.phase || 'model';
         active.paused = event.type === 'paused';
         setLiveRequests([...activeRequestsRef.current.values()]);
+        if (active.goalExecution) updateGoalRunForRequest(active, event.type === 'paused' ? 'paused' : 'running');
       }
       updateRequestMessages(items => items.map((item) => item.id === event.requestId ? { ...item, phase: event.type === 'paused' ? 'paused' : activeRequestsRef.current.get(event.requestId)?.pausedPhase || item.phase } : item));
     } else if (event.type === 'auto-handoff-state') {
@@ -733,7 +814,10 @@ function App() {
       showNotice('补充需求超过当前上下文容量，将保留为待发送消息');
     } else if (event.type === 'phase') {
       const active = activeRequestsRef.current.get(event.requestId);
-      if (active) active.phase = event.phase;
+      if (active) {
+        active.phase = event.phase;
+        setLiveRequests([...activeRequestsRef.current.values()]);
+      }
       updateRequestMessages((items) => items.map((item) => item.id === event.requestId && item.pending ? applyTranscriptPhase(item, event) : item));
     } else if (event.type === 'approval') {
       updateRequestMessages((items) => items.map((item) => item.id === event.requestId ? { ...item, approval: event.approval } : item));
@@ -754,7 +838,7 @@ function App() {
       if (snapshot.imagePath?.toLowerCase() === event.path.toLowerCase() && !snapshot.imageDirty) imageLoaderRef.current?.(event.path, { background: true });
     } else if (terminal && event.outcome === 'complete') {
       if (!request.contextAction) queueContinuationRef.current.add(request.conversationId);
-      if (request.goalExecution) updateChat(chat => ({ goalRun: { ...chat.goalRun, status: event.goalStatus || 'paused', summary: event.goalSummary || '' } }), request.conversationId);
+      if (request.goalExecution) updateGoalRunForRequest(request, event.goalStatus || 'paused', { summary: event.goalSummary || '' });
       finishRequest(event.requestId);
       setApiState('connected');
       window.scodex.notify('complete').catch(() => {});
@@ -762,20 +846,20 @@ function App() {
       queueContinuationRef.current.delete(request.conversationId);
       restoreQueuedRequest(request);
       updateChat(() => ({ queuePaused: true }), request.conversationId);
-      if (request.goalExecution) updateChat(chat => ({ goalRun: { ...chat.goalRun, status: 'paused', summary: '已停止；已执行结果保留。' } }), request.conversationId);
+      if (request.goalExecution) updateGoalRunForRequest(request, 'paused', { summary: '已停止；已执行结果保留。' });
       finishRequest(event.requestId);
     } else if (terminal && event.outcome === 'error') {
       queueContinuationRef.current.delete(request.conversationId);
       restoreQueuedRequest(request);
       updateChat(() => ({ queuePaused: true }), request.conversationId);
-      if (request.goalExecution) updateChat(chat => ({ goalRun: { ...chat.goalRun, status: 'blocked', summary: event.message } }), request.conversationId);
+      if (request.goalExecution) updateGoalRunForRequest(request, 'blocked', { summary: event.message });
       finishRequest(event.requestId);
       if (/HTTP 401|HTTP 403/.test(event.message)) setApiState('invalid');
       else if (/HTTP 503/.test(event.message)) setApiState('unavailable');
       else setApiState('error');
       window.scodex.notify('issue').catch(() => {});
     }
-  }), [setMessages, finishRequest, restoreQueuedRequest, settleRequestSteering, updateChat]);
+  }), [setMessages, finishRequest, restoreQueuedRequest, settleRequestSteering, updateChat, updateGoalRunForRequest]);
 
   useEffect(() => {
     if (!library || !appState || appState.historyError || storageBusy) return;
@@ -913,19 +997,68 @@ function App() {
 
   const supabaseSyncSaved = (sync) => {
     setAppState((current) => current ? { ...current, supabaseSync: sync } : current);
+    setAppSyncStatus(null);
+    setAppSyncRevision(value => value + 1);
   };
 
-  const synchronizeApp = async () => {
-    if (storageBusyRef.current || activeRequestsRef.current.size || !libraryRef.current || appState?.historyError) throw new Error('当前聊天或存储仍在使用中。');
-    storageBusyRef.current = true; setStorageBusy(true);
-    const operation = window.scodex.syncSupabase({ library: libraryRef.current });
+  const historyError = appState?.historyError;
+  const synchronizeApp = useCallback(async ({ automatic = false } = {}) => {
+    if (storageBusyRef.current || storageOperationRef.current || activeRequestsRef.current.size || submittingDraft.current || !libraryRef.current || historyError) {
+      if (automatic) return { status: 'deferred' };
+      throw new Error('当前聊天或存储仍在使用中。');
+    }
+    storageBusyRef.current = true;
+    setStorageBusy(true);
+    lastAppSync.current = { revision: appSyncRevision, conversations: libraryRef.current.conversations, preferences };
+    setAppSyncStatus({ type: 'running', text: '正在同步…' });
+    const operation = preferenceSaveQueue.current.then(() => window.scodex.syncSupabase({ library: libraryRef.current, automatic }));
+    preferenceSaveQueue.current = operation.then(() => {}, () => {});
     storageOperationRef.current = operation;
     try {
       const result = await operation;
-      if (result.status === 'synced') { setLibrary(result.library); setPreferences(result.preferences); setHistoryStatus('saved'); }
+      if (result.status === 'synced') {
+        lastAppSync.current = { revision: appSyncRevision, conversations: result.library.conversations, preferences: result.preferences };
+        setLibrary(result.library);
+        setPreferences(result.preferences);
+        setHistoryStatus('saved');
+        setAppState(current => ({ ...current, supabaseSync: { ...current.supabaseSync, version: result.version } }));
+        const conflicts = result.conflicts ? `，保留 ${result.conflicts} 处冲突以本机为准` : '';
+        setAppSyncStatus({ type: 'ok', text: `双向同步完成，版本 ${result.version}${conflicts}。` });
+      } else if (result.status === 'conflict') {
+        setAppSyncStatus({ type: 'error', text: '远端版本已变化，正在等待下次同步。' });
+      } else {
+        setAppSyncStatus(null);
+      }
       return result;
-    } finally { storageOperationRef.current = null; storageBusyRef.current = false; setStorageBusy(false); }
-  };
+    } catch (error) {
+      setAppSyncStatus({ type: 'error', text: readableError(error) });
+      throw error;
+    } finally {
+      storageOperationRef.current = null;
+      storageBusyRef.current = false;
+      setStorageBusy(false);
+    }
+  }, [appSyncRevision, historyError, preferences, setLibrary]);
+
+  const autoSync = appState?.supabaseSync;
+  const autoSyncReady = Boolean(autoSync?.autoSync && autoSync.hasCredential && autoSync.hasSyncSecret && !historyError);
+  const syncConversations = library?.conversations;
+  useEffect(() => {
+    if (!autoSyncReady || !syncConversations || storageBusy || anySending || draftSubmitting) return;
+    const last = lastAppSync.current;
+    const configSaved = last?.revision !== appSyncRevision;
+    const changed = last?.conversations !== syncConversations || last?.preferences !== preferences;
+    let cancelled = false;
+    let timer;
+    const run = async () => {
+      try {
+        const result = await synchronizeApp({ automatic: true });
+        if (!cancelled && result.status === 'deferred') timer = window.setTimeout(run, 3000);
+      } catch { /* The settings page reports the error. Retry on the next scheduled sync. */ }
+    };
+    timer = window.setTimeout(run, configSaved ? 250 : changed ? 3000 : 60000);
+    return () => { cancelled = true; window.clearTimeout(timer); };
+  }, [autoSyncReady, syncConversations, preferences, prompt, storageBusy, anySending, draftSubmitting, appSyncRevision, synchronizeApp]);
 
   const configureChatStorage = async (update) => {
     if (storageBusyRef.current || activeRequestsRef.current.size || !libraryRef.current || appState?.historyError) return;
@@ -1026,6 +1159,7 @@ function App() {
     const next = id ? await window.scodex.updateScheduledTask(id, input) : await window.scodex.createScheduledTask(input);
     setScheduledState(next);
     showNotice(id ? '定时任务已更新' : '定时任务已创建');
+    return next;
   };
   const refreshScheduledTasks = async () => {
     setScheduledBackgroundBusy(true);
@@ -1056,6 +1190,22 @@ function App() {
     showNotice(run.status === 'succeeded' ? '定时任务已完成' : '定时任务执行失败，请查看运行记录');
     return run;
   };
+  const prepareDesktopRun = async (request) => window.scodex.prepareCapabilityRun({
+    platform: 'scodex',
+    capability: 'session',
+    taskId: request.conversationId,
+    revision: Number.isSafeInteger(request.revision) && request.revision > 0 ? request.revision : 1,
+    idempotencyKey: `desktop:${request.requestId}`,
+    input: { conversationId: request.conversationId, requestId: request.requestId, phase: request.phase || 'running' },
+  }).then((contract) => {
+    const active = activeRequestsRef.current.get(request.requestId);
+    if (active) {
+      active.runContract = contract;
+      recordRunEvent(active, { type: 'run-prepared', at: contract.createdAt });
+      setLiveRequests([...activeRequestsRef.current.values()]);
+    }
+    return contract;
+  });
 
   const resetWorkspaceEditors = () => {
     imageLoadTokenRef.current += 1;
@@ -1206,6 +1356,20 @@ function App() {
   const showContentTabs = () => savePreferences({ browserPanelOpen: true,
     browserPanelExpanded: fullViewForNewChatTabs && (!browserOpen || browserExpanded),
   });
+  const openSupabaseSync = async (options) => {
+    if (!browserOpen && !await savePreferences({ browserPanelOpen: true, browserPanelExpanded: false })) {
+      throw new Error('无法打开内置浏览器。');
+    }
+    await window.scodex.browserAction({ type: 'open-supabase-sync', ...options });
+    if (window.matchMedia('(max-width: 850px)').matches) navigateView('assistant');
+    setPanelRequest({ kind: 'browser', id: window.crypto.randomUUID() });
+  };
+  const supabaseProjectConnected = (sync) => {
+    supabaseSyncSaved(sync);
+    setSettingsSection({ id: 'sync' });
+    navigateView('settings');
+    showNotice('Supabase 项目已连接，自动同步已启用。');
+  };
   const toggleBrowser = () => savePreferences({ browserPanelOpen: !browserOpen,
     ...(fullViewForNewChatTabs ? { browserPanelExpanded: !browserOpen } : {}),
   });
@@ -2352,7 +2516,7 @@ function App() {
     const selected = selection.modelMode === requestModelMode && requestModels.includes(selection.model) ? selection.model : '';
     const requestModel = selected || chatModel(appState, targetChat, requestModelMode);
     const modelError = modelModeError(appState, requestModelMode) || (!requestModels.includes(requestModel) ? '所选模型已不在当前通道列表中，请在“模型与连接”中配置后重试。' : '');
-    if (modelError) { if (detached || replayAction) throw Error(modelError); showNotice(modelError); return; }
+    if (modelError) { if (detached || replayAction || goalExecution) throw Error(modelError); showNotice(modelError); return; }
     const requestedEffort = workflow?.queueItem?.reasoningEffort || (handoff ? (handoff.settings.availableReasoningEfforts.includes(targetChat.reasoningEffort) ? targetChat.reasoningEffort : handoff.settings.defaultReasoningEffort)
       : retryContent?.reasoningEffort && availableReasoningEfforts.includes(retryContent.reasoningEffort)
       ? retryContent.reasoningEffort : availableReasoningEfforts.includes(targetChat.reasoningEffort) ? targetChat.reasoningEffort : (newDraft ? composerSettings : agentSettings).defaultReasoningEffort);
@@ -2362,8 +2526,9 @@ function App() {
     const outgoingContext = !compactOnly && !resuming ? workflow?.queueItem?.fileContext || retryContent?.fileContext || formatAttachedContext(context) : '';
     if ((!resuming && !text && !outgoingImages.length && !outgoingAttachments.length && !outgoingContext) || attachmentReading.current || storageBusyRef.current || !targetChat) { if (detached) throw Error('工作台正在处理附件或聊天存储，请稍候。'); return; }
     if ([...activeRequestsRef.current.values()].some((request) => request.conversationId === targetChat.id)) { if (detached) throw Error('此聊天仍在运行。'); return; }
+    if (goalExecution && goalStartError) throw Error(goalStartError);
     if (!canShareContext && (outgoingImages.length || outgoingAttachments.length || outgoingContext)) { if (detached || replayAction) throw Error('当前为仅对话权限，请先更改权限再重试附件'); showNotice('当前为仅对话权限，请先更改权限再重试附件'); return; }
-    const outputDraft = !detached && !retryContent && !workflow && !handoff && !goalExecution && text === targetChat.draft.trim() ? getChatOutput(targetChat.draftOutputKind) : null;
+    const outputDraft = !detached && !retryContent && !workflow && !handoff && !goalExecution && text === targetChat.draft.trim() ? getChatOutput(targetChat.draftOutputKind, text) : null;
     const requestedMode = compactOnly ? targetChat.mode : workflow?.mode || continuation?.mode
       || (targetChat.planMode ? 'plan' : retryContent?.mode || outputDraft?.mode || inferWorkMode(text));
     const retryIndex = replay || !retryContent ? targetMessages.length : targetMessages.findIndex(item => item.id === retryContent.userId);
@@ -2387,6 +2552,9 @@ function App() {
     if (compactOnly) { userEntry.contextAction = true; assistantEntry.contextAction = true; }
     const requestProjectId = targetChat.projectId || '';
     if (targetChat.teamTask && !requestProjectId) throw Error('请先选择此团队任务使用的本地项目。');
+    const goalPatch = goalExecution
+      ? { goal: goalExecution.objective, goalRun: transitionGoalRun(goalExecution, 'paused') }
+      : {};
     let requestWorkspace = workspaceRoot;
     if (newDraft) {
       if (appState?.historyError) throw Error(appState.historyError);
@@ -2412,13 +2580,13 @@ function App() {
       // Publish the first turn and its chat together. Nothing before here enters history.
       const entries = [userEntry, assistantEntry];
       const record = { ...newDraft, title: firstMessageTitle(entries), mode: requestMode, createdAt: userEntry.createdAt,
-        updatedAt: userEntry.createdAt, draft: '', draftOutputKind: undefined, messages: entries };
+        updatedAt: userEntry.createdAt, draft: '', draftOutputKind: undefined, messages: entries, ...goalPatch };
       const addRecord = current => ({ ...current, activeId: record.id, conversations: [record, ...current.conversations] });
-      if (record.teamTask) {
+      if (record.teamTask || appState?.taskIntentRevisionEnabled) {
         submittingDraft.current = newDraft.id;
         setDraftSubmitting(true);
         storageBusyRef.current = true;
-        const save = window.scodex.saveHistory(addRecord(libraryRef.current), record.id);
+        const save = window.scodex.saveHistory(addRecord(libraryRef.current), record.teamTask ? record.id : undefined);
         storageOperationRef.current = save;
         try {
           await save;
@@ -2445,11 +2613,11 @@ function App() {
     else setMessages((current) => retryContent ? [...current.filter((item) => item.id !== retryContent.userId && item.id !== retryContent.assistantId), userEntry, assistantEntry] : [...current, userEntry, assistantEntry], targetChat.id);
     if (!newDraft && (!resuming || !explicitResume && !detached) && !replay && !workflow && (!compactOnly || prompt.trim() === '/compact')) updateChat(() => ({ draft: '', draftOutputKind: undefined, replyTo: undefined }), targetChat.id);
     if (!detached && !compactOnly && !explicitResume) { setImageAttachments([]); setAttachments([]); setFileContext(null); }
-    activeRequestsRef.current.set(requestId, { requestId, conversationId: targetChat.id, projectId: requestProjectId, goalExecution, contextAction: compactOnly, queueItem: workflow?.queueItem || null, queueItemRestored: false, phase: 'preparing', paused: false, steeringItems: new Map(),
+    activeRequestsRef.current.set(requestId, { requestId, conversationId: targetChat.id, projectId: requestProjectId, goalExecution, contextAction: compactOnly, queueItem: workflow?.queueItem || null, queueItemRestored: false, phase: 'preparing', revision: 1, paused: false, steeringItems: new Map(), events: [{ type: 'run-created', at: new Date().toISOString() }], lastEvent: { type: 'run-created', at: new Date().toISOString() },
       queueSelection: { mode: requestMode, modelMode: requestModelMode, model: requestModel, modelSelection: requestSelection,
         modelArchitecture: requestArchitecture, reasoningEffort: requestEffort,
         executionEnabled, scopeProjectId: requestProjectId, workspaceRoot: requestWorkspace } });
-    if (goalExecution) updateChat(() => ({ goalRun: { ...goalExecution, status: 'running', rounds: 0, summary: '' } }), targetChat.id);
+    if (goalExecution && !newDraft) updateChat(() => goalPatch, targetChat.id);
     setLiveRequests([...activeRequestsRef.current.values()]);
     const dispatch = async () => { try {
       const history = priorMessages.filter((item) => includesModelHistory(item) && (item.role === 'user' || item.role === 'assistant') && (item.content || item.error || item.cancelled || item.resumable || item.images?.length || item.attachments?.length || item.fileContext || item.operations?.length))
@@ -2463,7 +2631,7 @@ function App() {
         executionEnabled,
         ...(handoff ? { requestKind: 'collaboration' } : replayAction ? { requestKind: 'revision' } : {}),
         mode: requestMode,
-        goal: targetChat.goal || '',
+        goal: goalExecution?.objective || targetChat.goal || '',
         ...(goalExecution ? { goalExecution } : {}),
         reasoningEffort: requestEffort,
         modelMode: requestModelMode,
@@ -2493,7 +2661,7 @@ function App() {
         restoreQueuedRequest(request);
         updateChat(() => ({ queuePaused: true }), targetChat.id);
         finishRequest(requestId);
-        if (goalExecution) updateChat(chat => ({ goalRun: { ...chat.goalRun, status: 'blocked', summary: readableError(error) } }), targetChat.id);
+        if (goalExecution) updateGoalRunForRequest(request, 'blocked', { summary: readableError(error) });
         setMessages((items) => items.map((item) => item.id === requestId ? settleChatItemTurn(item, { outcome: 'error', message: readableError(error) }) : item), targetChat.id);
       }
     } };
@@ -2515,7 +2683,7 @@ function App() {
     }
     const completion = dispatch();
     if (newDraft && preferences.defaultIndependentChat) openTargetWindow('chat', targetChat.id).catch(error => showNotice(readableError(error)));
-    if (detached) return { started: true, requestId, conversationId: targetChat.id };
+    if (detached || goalExecution) return { started: true, requestId, conversationId: targetChat.id };
     await completion;
   };
 
@@ -2629,6 +2797,80 @@ function App() {
     pauseQueue(activeRequestsRef.current.get(requestId).conversationId);
     await window.scodex.cancelMessage(requestId).catch((error) => showNotice(readableError(error)));
   };
+
+  const goalChat = (conversationId) => {
+    const draft = chatDraftRef.current;
+    const chat = draft?.id === conversationId ? draft : libraryRef.current?.conversations.find(item => item.id === conversationId);
+    if (!chat || chat.archivedAt) throw Error('目标所属对话已不可用。');
+    return chat;
+  };
+
+  const withGoalAction = async (conversationId, action) => {
+    if (!conversationId || goalActionsRef.current.has(conversationId)) return false;
+    if (storageBusyRef.current || workflowBusyRef.current) throw Error('正在保存对话，请稍后操作目标。');
+    goalActionsRef.current.add(conversationId);
+    try { return await action(); }
+    finally { goalActionsRef.current.delete(conversationId); }
+  };
+
+  const stopGoalExecution = async (conversationId) => {
+    const request = [...activeRequestsRef.current.values()].find(item => item.conversationId === conversationId && item.goalExecution);
+    if (!request) return;
+    const isActive = () => activeRequestsRef.current.get(request.requestId) === request;
+    const deadline = Date.now() + 10000;
+    let cancelSent = false;
+    while (isActive() && Date.now() < deadline) {
+      if (request.goalTurnStarted && !cancelSent) {
+        cancelSent = true;
+        await window.scodex.cancelMessage(request.requestId);
+      }
+      if (isActive()) await new Promise(resolve => window.setTimeout(resolve, 50));
+    }
+    if (isActive()) throw Error('目标任务尚未安全停止，请稍后重试。');
+  };
+
+  const editGoal = (conversationId) => withGoalAction(conversationId, async () => {
+    await stopGoalExecution(conversationId);
+    if (currentDraftKey.current !== screenshotDraft) return false;
+    const chat = goalChat(conversationId);
+    if (!chat.goal) return false;
+    setGoalEditRequest({ conversationId, goal: chat.goal });
+    return true;
+  });
+
+  const changeGoal = (conversationId, goal) => withGoalAction(conversationId, async () => {
+    const previousGoal = goalChat(conversationId).goal || '';
+    if (goal === previousGoal) return true;
+    await stopGoalExecution(conversationId);
+    if (storageBusyRef.current || workflowBusyRef.current) throw Error('正在保存对话，请稍后操作目标。');
+    if ((goalChat(conversationId).goal || '') !== previousGoal) throw Error('目标已变化，请重新打开后再保存。');
+    updateChat(chat => ({
+      goal,
+      goalRun: goal && chat.goalRun ? transitionGoalRun({ ...chat.goalRun, runId: crypto.randomUUID() }, 'paused') : undefined,
+    }), conversationId);
+    return true;
+  });
+
+  const startGoalExecution = (conversationId, text) => withGoalAction(conversationId, async () => {
+    if (currentDraftKey.current !== screenshotDraft) return false;
+    const chat = goalChat(conversationId);
+    const { objective, error } = validateConversationGoal(text);
+    if (goalStartError || error) throw Error(goalStartError || error);
+    if ([...activeRequestsRef.current.values()].some(item => item.conversationId === conversationId)) throw Error('此聊天仍在运行。');
+    if (attachmentReading.current || loadingDraftRef.current === screenshotDraft || draftOptimization.isWorking() || submittingDraft.current) {
+      throw Error('正在处理草稿或附件，请稍后开始目标执行。');
+    }
+    if (chat.draft?.trim() || fileContext || attachments.length || imageAttachments.length || replyTarget || activeSkill) {
+      throw Error('请先发送或清空当前草稿，再开始目标执行。');
+    }
+    const resume = chat.goal === objective && Boolean(chat.goalRun && chat.goalRun.status !== 'completed');
+    const resumeMessageId = resume ? goalResumeMessageId(chat, objective) : undefined;
+    const goalExecution = { ...(resume ? chat.goalRun : {}), runId: crypto.randomUUID(), objective };
+    const goalPrompt = (resume ? '继续此目标：' : '开始此目标：') + objective + '\n先核对已有结果，保留已完成的修改，完成或受阻时提供证据。';
+    const result = await sendMessage(goalPrompt, null, chatDraftRef.current?.id === conversationId ? null : conversationId,
+      null, null, goalExecution, null, resumeMessageId);
+    return result?.started === true;
+  });
 
   const pauseRequest = async (requestId = activeRequestId) => {
     if (!activeRequestsRef.current.has(requestId)) return;
@@ -2886,7 +3128,7 @@ function App() {
     else if (currentChat) { setContextTarget(null); setSummaryPreviewChat(currentChat.id); }
   };
   const canCreateSummaryOutput = Boolean(currentChat && canShareContext && !sending && !storageBusy && !workflowBusy);
-  const summaryOutput = getChatOutput(currentChat?.draftOutputKind);
+  const summaryOutput = getChatOutput(currentChat?.draftOutputKind, prompt);
   const summaryPage = currentChat?.summaryPageOpen && typeof currentChat.summaryPage === 'string' ? {
     id: `summary-page-${currentChat.id}`, content: currentChat.summaryPage,
     onChange: content => updateChat(() => ({ summaryPage: content }), currentChat.id),
@@ -3067,7 +3309,7 @@ function App() {
     else if (action === 'back') goHistory(-1);
     else if (action === 'forward') goHistory(1);
     else if (action === 'tasks') navigateView('tasks');
-    else if (action.startsWith('help-')) setWorkbenchHelp(action);
+    else if (action.startsWith('help-')) setWorkbenchHelp({ action });
     else if (['settings', 'shortcuts', 'diagnostics', 'system-status', 'about'].includes(action)) {
       setSettingsSection({ id: { settings: 'general', shortcuts: 'shortcuts', diagnostics: 'agent', 'system-status': 'environment', about: 'about' }[action] });
       navigateView('settings');
@@ -3107,6 +3349,18 @@ function App() {
   const currentProject = appState?.projects?.find((project) => project.id === composerProjectId && !project.archivedAt);
   const currentProjectName = currentProject?.name || '普通对话';
   const openCalculator = () => window.scodex.openCalculator().catch(error => showNotice(readableError(error)));
+  const conversationGuide = messages.length || queuedMessages?.length ? 'conversation' : 'create';
+  const guideSection = activeView === 'recent' ? 'manage' : activeView === 'assistant' && currentChat && conversationGuide;
+  const workflowGuide = appState && library && guideSection && !preferences.dismissedWorkflowGuides?.includes(guideSection)
+    ? <WorkflowGuidePrompt key={guideSection} section={guideSection}
+        onOpen={() => setWorkbenchHelp({ action: 'help-docs', guideSection })}
+        onDismiss={async origin => {
+          const skip = await savePreferences({ dismissWorkflowGuide: guideSection });
+          if (!skip || (document.activeElement !== origin && document.activeElement !== document.body)) return;
+          const target = guideSection === 'manage' ? document.querySelector('.recent-task-filter select') : composerInputRef.current;
+          target?.focus({ preventScroll: true });
+        }} />
+    : null;
 
   return (
     <PlainTextEditor.Provider value={preferences.plainTextEditor !== false}>
@@ -3119,7 +3373,7 @@ function App() {
         sidebarExpanded={!railCollapsed} sidebarAvailable={activeView !== 'settings' && !browserExpanded && !(browserOpen && narrowWorkbench)}
         canGoBack={!attachmentLoading && !settingsDialogOpen && Boolean(findLocation(navigation, -1, canVisitLocation))}
         canGoForward={!attachmentLoading && !settingsDialogOpen && Boolean(findLocation(navigation, 1, canVisitLocation))} />
-        {workbenchHelp && <WorkbenchHelpDialog key={workbenchHelp} action={workbenchHelp} version={appState?.version || "—"} onClose={() => setWorkbenchHelp(null)} />}
+        {workbenchHelp && <WorkbenchHelpDialog key={workbenchHelp.action} {...workbenchHelp} version={appState?.version || "—"} onClose={() => setWorkbenchHelp(null)} />}
         {preferences.confettiEffects === true && confettiBurst > 0 && <WorkbenchConfetti key={confettiBurst} />}
       <ActivityRail onCommand={() => setCommandOpen(true)} activeView={activeView} onView={navigateView} entries={NAVIGATION} browserOpen={browserOpen} onBrowser={toggleBrowser} onReveal={revealWorkspace} />
       <aside className="rail" id="workbench-sidebar" inert={railCollapsed}>
@@ -3132,7 +3386,7 @@ function App() {
         <button type="button" className="reference-new-chat" aria-label="新聊天" disabled={attachmentLoading||storageBusy||!library||draftSubmitting} onClick={newConversation}><SquarePen size={16}/><span>新聊天</span></button>
 
         <button className="rail-command-search shell-secondary-entry" title={`搜索工具与聊天（${formatShortcut(shortcutBindings.commandPalette)}）`} aria-label="搜索工具与聊天" onClick={() => setCommandOpen(true)}><Search size={17} /><span>搜索工具与聊天</span><kbd>{formatShortcut(shortcutBindings.commandPalette)}</kbd></button>
-        <nav className="workbench-primary-nav shell-secondary-entry" aria-label="工作台功能">{NAVIGATION.filter((item) => ['tasks', 'plugins', 'skills', 'tools'].includes(item.id)).map(({ id, label, icon: Icon }) => <button key={id} className={'nav-item ' + (activeView === id ? 'active' : '')} title={label} aria-label={label} aria-current={activeView === id ? 'page' : undefined} onClick={() => navigateView(id)}><Icon size={18} /><span>{label}</span></button>)}</nav>
+        <nav className="workbench-primary-nav shell-secondary-entry" aria-label="工作台功能">{NAVIGATION.filter((item) => ['desktop', 'tasks', 'plugins', 'skills', 'tools'].includes(item.id)).map(({ id, label, icon: Icon }) => <button key={id} className={'nav-item ' + (activeView === id ? 'active' : '')} title={label} aria-label={label} aria-current={activeView === id ? 'page' : undefined} onClick={() => navigateView(id)}><Icon size={18} /><span>{label}</span></button>)}</nav>
         <div className="rail-section-head project-section-heading"><span>项目</span><button className="icon-button small" aria-label="创建项目" title="创建项目" disabled={draftSubmitting} onClick={() => openProjectDialog()}><Plus size={15} /></button></div>
         <div className="recent-list project-list" aria-label="项目列表">
           {sortedProjects.filter((project) => Boolean(project.archivedAt) === showArchivedProjects).map((project) => <React.Fragment key={project.id}><button data-project-id={project.id} className={'recent-item project-item '+(project.id===sidebarProjectId?'active ':'')+(project.archivedAt?'archived':'')}
@@ -3219,8 +3473,22 @@ function App() {
               )}
             </MessageTimeline>
             <div className={'composer-area' + (chatDraft ? ' has-draft-scope' : '')}>
+              {workflowGuide}
+              {currentChat?.goal && currentChat?.goalRun && <GoalRunStatusBar
+                goal={currentChat.goal}
+                goalRun={currentChat.goalRun}
+                mode={composerMode}
+                startError={goalStartError}
+                working={storageBusy || workflowBusy}
+                goalRequestActive={Boolean(currentGoalRequest)}
+                goalRequestPaused={Boolean(currentGoalRequest?.paused)}
+                onPause={() => currentGoalRequest ? pauseRequest(currentGoalRequest.requestId) : false}
+                onResume={() => currentGoalRequest?.paused ? resumeRequest(currentGoalRequest.requestId)
+                  : startGoalExecution(currentChat.id, currentChat.goal).catch(error => showNotice(readableError(error)))}
+                onEdit={() => editGoal(currentChat.id).catch(error => showNotice(readableError(error)))}
+                onClear={() => changeGoal(currentChat.id, '').catch(error => showNotice(readableError(error)))} />}
               {currentRequest?.handoffDetail && <p className="composer-handoff-status" role="status" data-state={currentRequest.handoffState}>{currentRequest.handoffDetail}</p>}
-              {composerMode === 'plan' && <p className="composer-handoff-status" role="status">计划模式 · 只读，输入 /plan 退出</p>}
+              {composerMode === 'plan' && <div className="composer-plan-status" role="status"><span>计划模式 · 只读 · 审阅执行路径后退出，再决定是否实施</span><button type="button" className="secondary-button" aria-label="退出计划模式" onClick={() => updateChat(() => ({ planMode: false }))}>退出计划模式</button></div>}
               {chatDraft && <ChatDraftScope key={chatDraft.id} projects={sortedProjects} projectId={composerProjectId}
                 requireProject={Boolean(chatDraft.teamTask)} disabled={draftSubmitting || storageBusy || attachmentLoading} onProject={chooseDraftProject}
                 onCreate={trigger => openProjectDialog(chatDraft.id, trigger)} />}
@@ -3275,7 +3543,7 @@ function App() {
                       if (sending && queueByDefault !== reverseFollowUp) queueCurrentDraft();
                       else sendMessage().catch(error => showNotice(readableError(error)));
                     }}
-                    placeholder={chatDraft ? '随心输入' : '和 Scodex 一起工作'}
+                    placeholder={chatDraft ? '输入消息' : '向 Scodex 发送消息'}
                     disabled={!currentChat || draftSubmitting}
                     rows={2}
                     aria-label="输入工作内容"
@@ -3285,7 +3553,7 @@ function App() {
                 <div className="composer-toolbar">
                   <div className="composer-tools">
                     <ComposerTools
-                      key={composerProjectId}
+                      key={composerProjectId + '\0' + (currentChat?.id || '')}
                       workspaceRoot={workspaceRoot}
                       directory={currentDirectory}
                       useWorkspace={composerInWorkspace}
@@ -3298,16 +3566,14 @@ function App() {
                       mode={composerMode}
                       goal={currentChat?.goal || ''}
                       goalRun={currentChat?.goalRun}
-                      onGoalStart={(text) => {
-                        if (prompt.trim() || fileContext || attachments.length || imageAttachments.length || replyTarget || activeSkill) { showNotice('请先发送或清空当前草稿，再开始目标执行。'); return; }
-                        const resume = currentChat?.goal === text && Boolean(currentChat?.goalRun && currentChat.goalRun.status !== 'completed');
-                        const resumeMessageId = resume ? goalResumeMessageId(currentChat, text) : undefined;
-                        updateChat(chat => ({ goal: text, goalRun: resume ? chat.goalRun : undefined }));
-                        sendMessage((resume ? '继续此目标：' : '开始此目标：') + text + '\n先核对已有结果，保留已完成的修改，完成或受阻时提供证据。', null, null, null, null, {}, null, resumeMessageId).catch(error => showNotice(readableError(error)));
-                      }}
+                      goalEditRequest={goalEditRequest}
+                      onGoalEditOpened={onGoalEditOpened}
+                      goalRequestActive={Boolean(currentGoalRequest)}
+                      goalStartError={goalStartError}
+                      onGoalStart={goal => startGoalExecution(currentChat?.id, goal)}
                       contextAccess={preferences.contextAccess}
-                      permissionPolicy={alternateDraftProject === null ? appState?.permissionPolicy || agentSettings : scopedDraftSettings?.permissionPolicy}
-                      permissionUnavailable={alternateDraftProject !== null && (!scopedDraftSettings?.permissionPolicy || Boolean(scopedDraftSettings.agentSettingsError))}
+                      permissionPolicy={composerPermissionPolicy}
+                      permissionUnavailable={Boolean(composerPermissionError)}
                       running={sending}
                       busy={!currentChat || storageBusy || attachmentLoading || workflowBusy || draftSubmitting}
                       onFile={(filePath) => filePath ? attachWorkspaceFile(filePath) : attachmentInputRef.current?.click()}
@@ -3315,7 +3581,7 @@ function App() {
                       onFolder={addFolderContext}
                       onWorkbench={composerInWorkspace ? addWorkbenchContext : undefined}
                       onMode={(mode) => updateChat(() => ({ planMode: mode === 'plan' }))}
-                      onGoal={(goal) => updateChat(chat => ({ goal, goalRun: goal === chat.goal ? chat.goalRun : undefined }))}
+                      onGoal={goal => changeGoal(currentChat?.id, goal)}
                       onSkill={selectSkill}
                       onChat={addChatContext}
                       onTool={runToolAction}
@@ -3325,42 +3591,72 @@ function App() {
                   </div>
                   <div className="composer-submit">
                     <div className="composer-model-controls">
-                      <button type="button" className="icon-button small" aria-label="模型与连接" title="模型与连接" disabled={storageBusy} onClick={() => setModelDialogOpen(true)}><Settings size={15} /></button>
-                      <select className="composer-model-mode" aria-label="选择执行模型" aria-busy={Boolean(currentRequest?.pendingModelMode)} data-pending-mode={currentRequest?.pendingModelMode || undefined} title={currentRequest?.pendingModelMode ? '模型切换已排队；暂停时在恢复后接续' : modelModeError(appState, modelMode) || (directModelMode ? '单模型直达' : '选择汇总与实施模型')} value={modelMode} disabled={!currentChat || currentRequest?.switchSubmitting || storageBusy || Boolean(directModelMode)} onChange={(event) => selectChatExecution(event.target.value)}>
-                        {MODEL_MODES.map((mode) => {
-                          const routeError = modeRoutingError(appState?.connection, mode.id);
-                          const label = routeError ? '（已关闭）' : modelModeError(appState, mode.id) ? '（未配置）' : '';
-                          return <option key={mode.id} value={mode.id} disabled={Boolean(routeError)}>{mode.label}{label}</option>;
-                        })}
-                      </select>
-                      <select className="composer-model-button" aria-label="选择模型" title="选择模型" value={selectedModel || ''} disabled={!availableModels.length || currentRequest?.switchSubmitting || storageBusy} onChange={(event) => selectChatExecution(modelMode, event.target.value)}>
-                        {!availableModels.length && <option value="">请先配置模型</option>}
-                        {availableModels.map((model) => <option key={model} value={model}>{model}</option>)}
-                      </select>
-                      <select className="composer-model-mode composer-architecture" aria-label="执行路线" title="执行路线"
-                        value={automaticModel ? 'auto' : modelArchitecture || 'configured'}
-                        disabled={!currentChat || storageBusy || currentRequest?.switchSubmitting}
-                        onChange={(event) => {
-                          const route = event.target.value;
-                          const mode = route === 'auto' ? automaticFallbackMode : modelMode;
-                          selectChatExecution(mode, chatModel(appState, currentChat, mode), reasoningEffort, route === 'auto' ? 'auto' : 'manual',
-                            architectureRouting.isArchitectureRoute(route) ? route : '');
+                      <details key={currentChat?.id} className="composer-execution-options"
+                        onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
+                        onKeyDown={(event) => {
+                          if (event.key !== 'Escape' || !event.currentTarget.open) return;
+                          event.preventDefault();
+                          event.stopPropagation();
+                          event.currentTarget.open = false;
+                          event.currentTarget.querySelector('summary')?.focus({ preventScroll: true });
                         }}>
-                        <option value="auto">自动选路</option>
-                        <option value="configured">按模型配置</option>
-                        {Object.entries(architectureRouting.ARCHITECTURE_NAMES).map(([route, label]) => <option key={route} value={route}>{label}</option>)}
-                      </select>
-                      {availableReasoningEfforts.length > 1 && <label className="composer-effort">
-                        <span className="visually-hidden">回答深度</span>
-                        <select aria-label="回答深度" title="回答深度" value={reasoningEffort || ''} disabled={currentRequest?.switchSubmitting || storageBusy} onChange={(event) => selectChatExecution(modelMode, selectedModel, event.target.value, automaticModel ? 'auto' : 'manual')}>
-                          {availableReasoningEfforts.map((effort) => <option key={effort} value={effort}>{REASONING_EFFORT_LABELS[effort] || effort}</option>)}
-                        </select>
-                      </label>}
+                        <summary aria-label="模型与执行选项" aria-description={[selectedModel, REASONING_EFFORT_LABELS[reasoningEffort]].filter(Boolean).join("，") || undefined}
+                          title={currentRequest?.pendingModelMode ? '模型切换已排队；暂停时在恢复后接续' : '模型与执行选项'}>
+                          <span className="composer-model-preview">{selectedModel || '选择模型'}</span>
+                          {reasoningEffort && <span className="composer-effort-preview">{REASONING_EFFORT_LABELS[reasoningEffort] || reasoningEffort}</span>}
+                          <ChevronDown size={14} aria-hidden="true" />
+                        </summary>
+                        <div className="composer-execution-popover" role="group" aria-label="模型与执行设置">
+                          <div className="composer-execution-heading">
+                            <strong>模型与执行</strong>
+                            <button type="button" className="secondary-button compact" aria-label="模型与连接" title="模型与连接" disabled={storageBusy} onClick={() => setModelDialogOpen(true)}><Settings size={14} />模型与连接</button>
+                          </div>
+                          <label className="composer-execution-option">
+                            <span>执行模型</span>
+                            <select className="composer-model-mode" aria-label="选择执行模型" aria-busy={Boolean(currentRequest?.pendingModelMode)} data-pending-mode={currentRequest?.pendingModelMode || undefined} title={currentRequest?.pendingModelMode ? '模型切换已排队；暂停时在恢复后接续' : modelModeError(appState, modelMode) || (directModelMode ? '单模型直达' : '选择汇总与实施模型')} value={modelMode} disabled={!currentChat || currentRequest?.switchSubmitting || storageBusy || Boolean(directModelMode)} onChange={(event) => selectChatExecution(event.target.value)}>
+                              {MODEL_MODES.map((mode) => {
+                                const routeError = modeRoutingError(appState?.connection, mode.id);
+                                const label = routeError ? '（已关闭）' : modelModeError(appState, mode.id) ? '（未配置）' : '';
+                                return <option key={mode.id} value={mode.id} disabled={Boolean(routeError)}>{mode.label}{label}</option>;
+                              })}
+                            </select>
+                          </label>
+                          <label className="composer-execution-option">
+                            <span>模型</span>
+                            <select className="composer-model-button" aria-label="选择模型" title="选择模型" value={selectedModel || ''} disabled={!availableModels.length || currentRequest?.switchSubmitting || storageBusy} onChange={(event) => selectChatExecution(modelMode, event.target.value)}>
+                              {!availableModels.length && <option value="">请先配置模型</option>}
+                              {availableModels.map((model) => <option key={model} value={model}>{model}</option>)}
+                            </select>
+                          </label>
+                          <label className="composer-execution-option">
+                            <span>执行路线</span>
+                            <select className="composer-model-mode composer-architecture" aria-label="执行路线" title="执行路线"
+                              value={automaticModel ? 'auto' : modelArchitecture || 'configured'}
+                              disabled={!currentChat || storageBusy || currentRequest?.switchSubmitting}
+                              onChange={(event) => {
+                                const route = event.target.value;
+                                const mode = route === 'auto' ? automaticFallbackMode : modelMode;
+                                selectChatExecution(mode, chatModel(appState, currentChat, mode), reasoningEffort, route === 'auto' ? 'auto' : 'manual',
+                                  architectureRouting.isArchitectureRoute(route) ? route : '');
+                              }}>
+                              <option value="auto">自动选路</option>
+                              <option value="configured">按模型配置</option>
+                              {architectureRouting.ARCHITECTURE_OPTIONS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+                            </select>
+                          </label>
+                          {availableReasoningEfforts.length > 1 && <label className="composer-execution-option">
+                            <span>回答深度</span>
+                            <select aria-label="回答深度" title="回答深度" value={reasoningEffort || ''} disabled={currentRequest?.switchSubmitting || storageBusy} onChange={(event) => selectChatExecution(modelMode, selectedModel, event.target.value, automaticModel ? 'auto' : 'manual')}>
+                              {availableReasoningEfforts.map((effort) => <option key={effort} value={effort}>{REASONING_EFFORT_LABELS[effort] || effort}</option>)}
+                            </select>
+                          </label>}
+                        </div>
+                      </details>
                     </div>
                     <div className="composer-run-actions">
                       {sending ? <>
                         <button type="button" className={"icon-button small" + (currentRequest?.pendingModelMode ? ' executor-switch-pending' : '')} aria-label="让所选模型接续当前任务" title="让所选模型接续当前任务（使用已保存的连接）" disabled={storageBusy || !selectedModel || Boolean(currentRequest?.switchSubmitting)} onClick={() => selectChatExecution(modelMode, selectedModel, reasoningEffort)}><ArrowRightLeft size={15} /></button>
-                        <button type="button" className="icon-button small pause-button" aria-label={currentRequest?.paused ? '恢复任务' : '暂停任务'} title={currentRequest?.paused ? '恢复任务' : '暂停任务'} disabled={workflowBusy} onClick={() => (currentRequest?.paused ? resumeRequest() : pauseRequest())}>
+                        <button type="button" className="icon-button small pause-button" data-paused={Boolean(currentRequest?.paused)} aria-label={currentRequest?.paused ? '恢复任务' : '暂停任务'} title={currentRequest?.paused ? '恢复任务' : '暂停任务'} disabled={workflowBusy} onClick={() => (currentRequest?.paused ? resumeRequest() : pauseRequest())}>
                           {currentRequest?.paused ? <Play size={15} /> : <Pause size={15} />}
                         </button>
                         {(prompt.trim() || imageAttachments.length || attachments.length || fileContext) && <>
@@ -3377,10 +3673,44 @@ function App() {
           </section>
         )}
 
+        {activeView === 'desktop' && <DesktopWorkbenchPanel
+          projectName={currentProjectName}
+          workspaceRoot={workspaceRoot}
+          projects={appState?.projects || []}
+          conversations={library?.conversations || []}
+          requests={liveRequests}
+          scheduledState={scheduledState}
+          capabilityContract={capabilityContract}
+          skills={skills}
+          enabledSkillIds={enabledSkills.map((skill) => skill.id)}
+          plugins={plugins}
+          inventory={inventory}
+          contextAccess={preferences.contextAccess}
+          hasCredential={Boolean(appState?.hasCredential)}
+          apiState={apiState}
+          modelName={appState?.model || ''}
+          connectionName={appState?.connection?.name || appState?.profile || ''}
+          localModelActive={Boolean(appState?.localModelActive)}
+          localModelAvailable={Boolean(appState?.localModelAvailable)}
+          onNewChat={newConversation}
+          onStartScenario={(promptText) => openChatDraft(sidebarProjectId || '', promptText)}
+          onReveal={revealWorkspace}
+          onRefreshContract={async () => setCapabilityContract(await window.scodex.getCapabilityContract())}
+          onSelectChat={(id) => { selectConversation(id); navigateView('assistant'); }}
+          onPause={pauseRequest}
+          onResume={resumeRequest}
+          onStop={cancelRequest}
+          onOpenTasks={() => navigateView('tasks')}
+          onOpenTool={runToolAction}
+          onOpenView={navigateView}
+          onRunScheduledTask={runScheduledTask}
+          onPrepareRun={prepareDesktopRun}
+        />}
+
         {activeView === 'recent' && <RecentPanel conversations={library?.conversations || []} projects={appState?.projects || []}
           activeProjectId={appState?.activeProjectId || ''} activeId={library?.activeId} busy={attachmentLoading || storageBusy || recentOpening}
           requests={liveRequests} filters={recentFilters} onFilters={update => setRecentFilters(current => ({ ...current, ...update }))}
-          archived={showArchivedChats} onToggleArchived={() => setShowArchivedChats(value => !value)}
+          guide={workflowGuide} archived={showArchivedChats} onToggleArchived={() => setShowArchivedChats(value => !value)}
           onManage={manageRecentChats} historyError={appState?.historyError}
           onContextMenu={(event, id) => openContextMenu(event, 'chat', id)} onContextKey={(event, id) => contextKeys(event, 'chat', id)}
           onSelect={openRecentConversation} onResult={id => openRecentConversation(id, undefined, 'results')} onNew={newConversation} projectName={currentProjectName} />}
@@ -3452,7 +3782,7 @@ function App() {
         {activeView === 'tasks' && <ScheduledTasksPanel state={scheduledState} projects={appState?.projects || []} activeProjectId={appState?.activeProjectId || ''} backgroundBusy={scheduledBackgroundBusy} onBackground={setScheduledBackgroundEnabled} onRefresh={refreshScheduledTasks} onCreate={(input) => saveScheduledTask(input)} onUpdate={(id, input) => saveScheduledTask(input, id)} onRemove={removeScheduledTask} onEnable={setScheduledTaskEnabled} onRun={runScheduledTask} />}
         {activeView === 'team' && <TeamPanel onContinue={continueTeamTask} />}
         {['plugins', 'skills', 'mcp'].includes(activeView) && <PluginCenterPanel key={activeView === 'mcp' ? 'mcp' : 'extensions'} section={activeView} skills={skills} plugins={plugins} preferences={preferences} selectedSkill={selectedSkill} activeSkill={activeSkill} onSelectSkill={setSelectedSkill} onToggleSkill={toggleSkill} onRefresh={refreshSkills} onInstallSkill={() => window.scodex.installSkill().then((installed) => installed && refreshSkills()).catch((error) => showNotice(readableError(error)))} onOpenConfig={() => window.scodex.openPluginConfig().catch((error) => showNotice(readableError(error)))} onUseSkill={selectSkill} onUseMcpContext={useMcpContext} />}
-        {activeView === 'settings' && <SettingsPanel onPreviewConfetti={previewConfetti} onAppSync={synchronizeApp} onImportClaude={importClaudeChats} onSyncClaude={syncClaudeChats} claudeSyncState={claudeSyncState} onOpenWorktree={openManagedWorktree} onOpenMini={() => openTargetWindow('chat', library?.activeId, 'mini')} onEnvironmentSaved={() => setEnvironmentRefreshKey(value => value + 1)} initialCategory={settingsSection} onModelConnectionSaved={modelConnectionSaved} onSupabaseSyncSaved={supabaseSyncSaved} onModalChange={setSettingsDialogOpen} library={library} chatBusy={anySending || storageBusy} onManageChats={manageStoredChats} appState={appState} workspaceRoot={workspaceRoot} preferences={preferences} resolvedTheme={resolvedTheme} agentSettings={agentSettings} onPreference={savePreferences} onAgentSetting={saveAgentSettings} onPermissionMode={(mode) => changePermissionMode(mode, null)} onIntegrationUpdate={saveIntegrationConfig} onPluginEnabled={setCodexPluginEnabled} onConfigureConversationStorage={configureChatStorage} onOpenCodexConfig={(scope) => window.scodex.openCodexConfig(scope).catch((error) => showNotice(readableError(error)))} onDiagnoseCodex={() => window.scodex.diagnoseCodex()} onOpenCodexDiagnostic={() => window.scodex.openCodexDiagnostic().catch((error) => showNotice(readableError(error)))} onUpdateCodex={() => window.scodex.updateCodex()} onReinstallTools={() => window.scodex.reinstallWorkspaceTools()} onChooseWorkspace={handleChooseWorkspace} onReveal={revealWorkspace} onCopyPath={() => navigator.clipboard.writeText(workspaceRoot).then(() => showNotice('工作区路径已复制')).catch(() => showNotice('复制失败'))} onRefreshSkills={refreshSkills} skills={skills} inventory={inventory} connectionLabel={apiStateLabel(apiState, appState?.hasCredential)} onView={navigateView} />}
+        {activeView === 'settings' && <SettingsPanel onPreviewConfetti={previewConfetti} onAppSync={synchronizeApp} appSyncStatus={appSyncStatus} onImportClaude={importClaudeChats} onSyncClaude={syncClaudeChats} claudeSyncState={claudeSyncState} onOpenWorktree={openManagedWorktree} onOpenMini={() => openTargetWindow('chat', library?.activeId, 'mini')} onEnvironmentSaved={() => setEnvironmentRefreshKey(value => value + 1)} initialCategory={settingsSection} onModelConnectionSaved={modelConnectionSaved} onSupabaseSyncSaved={supabaseSyncSaved} onOpenSupabaseSync={openSupabaseSync} onModalChange={setSettingsDialogOpen} library={library} chatBusy={anySending || storageBusy} onManageChats={manageStoredChats} appState={appState} workspaceRoot={workspaceRoot} preferences={preferences} resolvedTheme={resolvedTheme} agentSettings={agentSettings} onPreference={savePreferences} onAgentSetting={saveAgentSettings} onPermissionMode={(mode) => changePermissionMode(mode, null)} onIntegrationUpdate={saveIntegrationConfig} onPluginEnabled={setCodexPluginEnabled} onConfigureConversationStorage={configureChatStorage} onOpenCodexConfig={(scope) => window.scodex.openCodexConfig(scope).catch((error) => showNotice(readableError(error)))} onDiagnoseCodex={() => window.scodex.diagnoseCodex()} onOpenCodexDiagnostic={() => window.scodex.openCodexDiagnostic().catch((error) => showNotice(readableError(error)))} onUpdateCodex={() => window.scodex.updateCodex()} onReinstallTools={() => window.scodex.reinstallWorkspaceTools()} onChooseWorkspace={handleChooseWorkspace} onReveal={revealWorkspace} onCopyPath={() => navigator.clipboard.writeText(workspaceRoot).then(() => showNotice('工作区路径已复制')).catch(() => showNotice('复制失败'))} onRefreshSkills={refreshSkills} skills={skills} inventory={inventory} connectionLabel={apiStateLabel(apiState, appState?.hasCredential)} onView={navigateView} />}
         {(bottomDock.open || bottomDock.terminal) && <section className="workbench-bottom-dock" aria-label="底部面板" hidden={!bottomDock.open || activeView === 'settings'}>
           <div className="workbench-bottom-tabs" role="group" aria-label="底部面板标签">
             <button type="button" aria-pressed={bottomDock.kind === 'terminal'} onClick={() => showBottomDock('terminal')}>终端</button>
@@ -3465,7 +3795,7 @@ function App() {
       </main>
       {officeDocument && <DocumentPreview document={officeDocument} onClose={() => setOfficeDocument(null)} />}
       {modelDialogOpen && <ModelConnectionDialog connection={appState?.cloudConnection || appState?.connection} onSaved={modelConnectionSaved} busy={storageBusy} onClose={() => setModelDialogOpen(false)} />}
-      <BrowserPanel requestedTool={panelRequest} summaryPage={summaryPage} taskResults={taskResults} environmentRun={environmentRun} panelWidth={panelWidth ?? preferences.browserPanelWidth ?? 400} onWidthChange={setPanelWidth} onWidthCommit={(width) => { setPanelWidth(null); savePreferences({ browserPanelWidth: width }); }} preferences={preferences} onAiOpen={() => runToolAction('browser')} suspended={Boolean(officeDocument) || storageBusy || settingsDialogOpen || modelDialogOpen || commandOpen || projectDialogOpen || Boolean(collaborationSource) || Boolean(library?.conversations.some((chat) => chat.messages.some((message) => message.approval)))} desktopMenuOpen={desktopMenuOpen || contextTarget?.variant === 'header'} open={browserOpen} expanded={browserExpanded} workspaceRoot={workspaceRoot} model={appState?.model || ''} reasoningOptions={(browserEfforts.length ? ['', ...browserEfforts] : []).map((effort) => ({ value: effort, label: REASONING_EFFORT_LABELS[effort] || effort }))} defaultReasoningEffort={compatibleEffort(reasoningEffort, browserCapability)} contextAccess={preferences.contextAccess} onContextPermission={changeContextPermission} screenshotDraft={screenshotDraft} onAttachScreenshot={async (file, target) => { const attached = await attachChatFiles([file], target); if (attached && target.isCurrent()) navigateView('assistant'); return attached; }} onOpenFile={openWorkspaceFile} onReveal={revealWorkspace} onToggle={toggleBrowser} onExpand={() => savePreferences({ browserPanelExpanded: !browserExpanded })} onView={navigateView} onTerminal={openTerminal} onError={(error) => showNotice(readableError(error))} />
+      <BrowserPanel onSupabaseConnected={supabaseProjectConnected} requestedTool={panelRequest} summaryPage={summaryPage} taskResults={taskResults} environmentRun={environmentRun} panelWidth={panelWidth ?? preferences.browserPanelWidth ?? 400} onWidthChange={setPanelWidth} onWidthCommit={(width) => { setPanelWidth(null); savePreferences({ browserPanelWidth: width }); }} preferences={preferences} onAiOpen={() => runToolAction('browser')} suspended={Boolean(officeDocument) || storageBusy || settingsDialogOpen || modelDialogOpen || commandOpen || projectDialogOpen || Boolean(collaborationSource) || Boolean(library?.conversations.some((chat) => chat.messages.some((message) => message.approval)))} desktopMenuOpen={desktopMenuOpen || contextTarget?.variant === 'header'} open={browserOpen} expanded={browserExpanded} workspaceRoot={workspaceRoot} model={appState?.model || ''} reasoningOptions={(browserEfforts.length ? ['', ...browserEfforts] : []).map((effort) => ({ value: effort, label: REASONING_EFFORT_LABELS[effort] || effort }))} defaultReasoningEffort={compatibleEffort(reasoningEffort, browserCapability)} contextAccess={preferences.contextAccess} onContextPermission={changeContextPermission} screenshotDraft={screenshotDraft} onAttachScreenshot={async (file, target) => { const attached = await attachChatFiles([file], target); if (attached && target.isCurrent()) navigateView('assistant'); return attached; }} onOpenFile={openWorkspaceFile} onReveal={revealWorkspace} onToggle={toggleBrowser} onExpand={() => savePreferences({ browserPanelExpanded: !browserExpanded })} onView={navigateView} onTerminal={openTerminal} onError={(error) => showNotice(readableError(error))} />
       {commandOpen && <CommandPalette shortcuts={shortcutBindings} conversations={library?.conversations || []} projects={appState?.projects || []}
         onAction={runToolAction} onSelectChat={openPaletteChat} onClose={() => setCommandOpen(false)} />}
       {collaborationSource && library && <TaskCollaborationDialog library={library} projects={appState?.projects || []} runningIds={liveRequests.map(r => r.conversationId)} sourceId={collaborationSource} canExecute={canShareContext} onClose={() => setCollaborationSource('')}

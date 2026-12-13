@@ -4,7 +4,7 @@ import modeDefinitions from '../../electron/model-modes.cjs';
 import routing from '../../electron/architecture-routing.cjs';
 
 const { MODEL_MODES, labelForMode, modeField } = modeDefinitions;
-const { ARCHITECTURE_NAMES, architectureProfiles } = routing;
+const { ARCHITECTURE_NAMES, ARCHITECTURE_OPTIONS, architectureProfiles } = routing;
 const resumeLabel = { passed: '完成原任务', failed: '续接后未通过', 'no-tool': '未建立断点', unavailable: '未取得断点' };
 const latency = value => Number.isFinite(value) ? value + ' ms' : '—';
 
@@ -35,7 +35,7 @@ export function ArchitectureRoutingSettings({ form, update, disabled, working, o
     {profiles.map(profile => <div className="model-field" key={profile.mode}>
       <label htmlFor={'architecture-' + profile.mode}>{labelForMode(profile.mode)} · {profile.model} 的任务路线</label>
       <select id={'architecture-' + profile.mode} value={profile.type} onChange={event => changeArchitecture(profile, event.target.value)}>
-        {Object.entries(ARCHITECTURE_NAMES).map(([type, label]) => <option key={type} value={type}>{label}</option>)}
+        {ARCHITECTURE_OPTIONS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
       </select>
     </div>)}
     <p>任务对比向每条已保存路线发送相同的代码和摘要样例。代码质量按用例通过数计算。时延从执行开始计到首段可见正文和本次响应结束。多段流式正文显示字符/秒。</p>

@@ -83,8 +83,11 @@ function fillLoginFields(expectedUrl, expectedOrigin, username, password) {
   const target = passwords[0];
   const tokens = autocomplete(target);
   if (target.value || !tokens.includes('current-password') || !eligibleForm(target.form)) return false;
-  const users = [...target.form.elements].filter(element => element instanceof HTMLInputElement
-    && ['text', 'email', 'tel'].includes(element.type) && visible(element) && autocomplete(element).includes('username'));
+  const accountFields = [...target.form.elements].filter(element => element instanceof HTMLInputElement
+    && ['text', 'email', 'tel'].includes(element.type) && visible(element));
+  const explicitUsers = accountFields.filter(element => autocomplete(element).includes('username'));
+  const users = explicitUsers.length ? explicitUsers
+    : accountFields.filter(element => element.type === 'email' && autocomplete(element).includes('email'));
   if (users.length !== 1) return false;
   const user = users[0];
   if ((user.value && user.value !== username) || (user.maxLength >= 0 && username.length > user.maxLength)

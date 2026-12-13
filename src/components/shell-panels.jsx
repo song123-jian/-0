@@ -31,7 +31,7 @@ export function ActivityRail({ onCommand, activeView, onView, browserOpen, onBro
     <button type="button" className={'activity-button ' + (activeView === 'assistant' ? 'active' : '')} aria-label="主页" title="主页" aria-current={activeView === 'assistant' ? 'page' : undefined} onClick={() => view('assistant')}><House size={19} fill={activeView === 'assistant' ? 'currentColor' : 'none'}/></button>
     <button type="button" className={'activity-button ' + (activeView === 'recent' ? 'active' : '')} aria-label="最近" title="最近" aria-current={activeView === 'recent' ? 'page' : undefined} onClick={() => view('recent')}><Clock3 size={18}/></button>
     <button type="button" className={'activity-button ' + (activeView === 'tasks' ? 'active' : '')} aria-label="定时任务" title="定时任务" aria-current={activeView === 'tasks' ? 'page' : undefined} onClick={() => view('tasks')}><AlarmClock size={18}/></button>
-    {entries.filter(item => item.id === 'team').map(({ id, label, icon: Icon }) => <button key={id} type="button" className={'activity-button ' + (activeView === id ? 'active' : '')} aria-label={label} title={label} aria-current={activeView === id ? 'page' : undefined} onClick={() => view(id)}><Icon size={18}/></button>)}
+    {entries.filter(item => ['desktop', 'team'].includes(item.id)).map(({ id, label, icon: Icon }) => <button key={id} type="button" className={'activity-button ' + (activeView === id ? 'active' : '')} aria-label={label} title={label} aria-current={activeView === id ? 'page' : undefined} onClick={() => view(id)}><Icon size={18}/></button>)}
     <div className="activity-more" ref={menuRef}>
       <button ref={moreButton} type="button" className={'activity-button ' + (moreOpen ? 'active' : '')} aria-label="更多" title="更多" aria-expanded={moreOpen} aria-controls="activity-more-menu" onClick={() => setMoreOpen(value => !value)}><Ellipsis size={20}/></button>
       {moreOpen && <nav id="activity-more-menu" className="activity-menu" aria-label="更多工作台功能">
@@ -241,7 +241,7 @@ export function EnvironmentOutput({ run }) {
   </section>;
 }
 
-export function BrowserPanel({ requestedTool, summaryPage, taskResults, environmentRun, panelWidth = 400, onWidthChange, onWidthCommit, open, expanded, suspended = false, desktopMenuOpen = false, preferences, workspaceRoot, model = 'grok-4.7', reasoningOptions = [], defaultReasoningEffort = 'max', contextAccess, onContextPermission, onOpenFile, onReveal, onToggle, onExpand, onView, onTerminal, onError, onAiOpen, screenshotDraft, onAttachScreenshot }) {
+export function BrowserPanel({ requestedTool, summaryPage, taskResults, environmentRun, panelWidth = 400, onWidthChange, onWidthCommit, open, expanded, suspended = false, desktopMenuOpen = false, preferences, workspaceRoot, model = 'grok-4.7', reasoningOptions = [], defaultReasoningEffort = 'max', contextAccess, onContextPermission, onOpenFile, onReveal, onToggle, onExpand, onView, onTerminal, onError, onAiOpen, screenshotDraft, onAttachScreenshot, onSupabaseConnected }) {
   const [state, setState] = useState({ tabs: [], activeId: null });
   const [contactScope, setContactScope] = useState(null);
   const [loginScope, setLoginScope] = useState(null);
@@ -250,6 +250,8 @@ export function BrowserPanel({ requestedTool, summaryPage, taskResults, environm
   const [addressFocused, setAddressFocused] = useState(false);
   const [menuOpen, setMenuOpen] = useState(false);
   const [actionError, setActionError] = useState('');
+  const [supabaseConnecting, setSupabaseConnecting] = useState(false);
+  const [supabaseError, setSupabaseError] = useState(null);
   const [toolTabs, setToolTabs] = useState([]);
   const [activeToolId, setActiveToolId] = useState(null);
   const [fileRequest, setFileRequest] = useState(null);
@@ -271,6 +273,16 @@ export function BrowserPanel({ requestedTool, summaryPage, taskResults, environm
   const resultsTabRef = useRef(null);
   const focusedResultsRequest = useRef(null);
   const tab = state.tabs.find((item) => item.id === state.activeId);
+  const connectSupabase = async () => {
+    setSupabaseConnecting(true);
+    setSupabaseError(null);
+    try {
+      const settings = await window.scodex.connectSupabaseProject(tab.id);
+      onSupabaseConnected?.(settings);
+    } catch (error) {
+      setSupabaseError({ tabId: tab.id, text: String(error?.message || error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') });
+    } finally { setSupabaseConnecting(false); }
+  };
   const contactPageScope = JSON.stringify([workspaceRoot, tab?.id, tab?.url]);
   const choosingContact = contactScope === contactPageScope;
   useLayoutEffect(() => { contactContext.current = contactPageScope; }, [contactPageScope]);
@@ -327,7 +339,7 @@ export function BrowserPanel({ requestedTool, summaryPage, taskResults, environm
     window.addEventListener('resize', layout);
     layout();
     return () => { cancelAnimationFrame(frame); observer.disconnect(); window.removeEventListener('resize', layout); };
-  }, [open, expanded, suspended, desktopMenuOpen, menuOpen, capture, actionError, activeTool?.id, tab?.id, tab?.url, tab?.error]);
+  }, [open, expanded, suspended, desktopMenuOpen, menuOpen, capture, actionError, activeTool?.id, tab?.id, tab?.url, tab?.error, tab?.sqlEditorSignIn, tab?.supabaseSyncSetup, supabaseError]);
   const canCapture = tab?.url && !tab.ai && !tab.loading && !captureWorking;
   const canAttach = contextAccess !== 'chat-only' && Boolean(screenshotDraft?.chatId);
   const screenshotActions = preferences?.browserScreenshotAction === 'attach' ? ['attach', 'annotate'] : ['annotate', 'attach'];
@@ -489,6 +501,20 @@ export function BrowserPanel({ requestedTool, summaryPage, taskResults, environm
       <button type="button" className="icon-button" aria-label="标签页选项" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}><Ellipsis size={18} /></button>
     </form>}
     {!activeTool && tab?.ai && <div className="browser-ai-status"><Globe size={15} /><span>AI 独立会话 · 操作前逐次审批</span></div>}
+    {!activeTool && tab?.supabaseSyncSetup && <div className="browser-ai-notice browser-login-return">
+      <span role="status">{tab.supabaseProjectRef ? '确认后读取此项目的公钥并启用云同步。' : '请在 Supabase 完成注册或登录，再打开要同步的项目。'}</span>
+      <button className="secondary-button" type="button" disabled={suspended || supabaseConnecting || tab.loading || Boolean(tab.error) || !tab.supabaseProjectRef} onClick={connectSupabase}>
+        {supabaseConnecting ? '读取项目中…' : '连接此项目'}
+      </button>
+      {supabaseError?.tabId === tab.id && <span role="alert">{supabaseError.text}</span>}
+    </div>}
+    {!activeTool && tab?.sqlEditorSignIn && <div className="browser-ai-notice browser-login-return">
+      <span role="status">请在网页登录并确认授权。登录后可返回原 SQL Editor。</span>
+      <button type="button" className="secondary-button" disabled={tab.loading || suspended}
+        onClick={() => action('return-supabase-sql', { id: tab.id })}>返回 SQL Editor</button>
+      <button type="button" className="text-tool" disabled={suspended}
+        onClick={() => action('dismiss-supabase-sql', { id: tab.id })}>关闭提示</button>
+    </div>}
     {!activeTool && tab?.notice && <p className="browser-ai-notice" role="status">{tab.notice}</p>}
     <div className="browser-content" id="browser-tab-content" role="tabpanel" ref={contentRef} aria-label={activeTool?.title || tab?.title || '新标签页'}>
       {activeTool?.kind === 'summary-page' && <textarea key={summaryPage.id} ref={summaryPageRef} className="browser-summary-page" aria-label="页面正文" placeholder="空白页面" maxLength={128_000} value={summaryPage.content} onChange={event => summaryPage.onChange(event.target.value)} />}

@@ -27,15 +27,15 @@ function activityIssues(operations) {
   }).join('、');
 }
 
-function TranscriptDisclosure({ className, group, operation, Icon, caption, preview, previewOnly, note, issues, label, open, onOpenChange, children }) {
+function TranscriptDisclosure({ className, group, operation, Icon, caption, preview, previewOnly, note, issues, label, state, live, open, onOpenChange, children }) {
   const bodyId = useId();
-  return <details open={open} className={'transcript-disclosure ' + className} data-group={group} data-operation-name={operation}>
+  return <details open={open} className={'transcript-disclosure ' + className} data-group={group} data-state={state} data-operation-name={operation}>
     <summary onClick={onOpenChange && (event => {
       event.preventDefault();
       onOpenChange(!open);
     })} aria-label={label || (preview ? `${caption} ${preview}` : undefined)} aria-controls={bodyId}>
       <Icon size={15} className={Icon === LoaderCircle ? 'agent-operation-status spin' : 'agent-operation-status'} aria-hidden="true" />
-      <span className="agent-operation-title">
+      <span className="agent-operation-title" aria-live={live ? 'polite' : undefined}>
         {!previewOnly && <span>{caption}</span>}
         {preview && <small title={preview}>{preview}</small>}
         {note && <span className="transcript-note">{note}</span>}
@@ -64,8 +64,9 @@ export function TranscriptEventGroup({ entry, active, renderEntry }) {
     otherCount > 0 && otherCount + (commandCount || searchCount || textSearchCount ? ' 项其他操作' : ' 项操作'),
   ].filter(Boolean).join(' · ');
   const issues = activityIssues(operations);
+  const state = running ? 'running' : issues ? 'attention' : 'complete';
   return <TranscriptDisclosure className="agent-operation-group" group="steps" Icon={running ? LoaderCircle : Activity}
-    caption={caption} note={running ? '进行中' : undefined} issues={issues}
+    caption={caption} state={state} live={running} note={running ? '进行中' : undefined} issues={issues}
     label={[caption, issues, running && '进行中'].filter(Boolean).join('，')} open={open} onOpenChange={setOpen}>
     {entries.map(renderEntry)}
   </TranscriptDisclosure>;

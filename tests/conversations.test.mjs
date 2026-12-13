@@ -58,6 +58,28 @@ test('conversation round trip keeps selection, mode, drafts, names and failed or
   assert.deepEqual(normalizeLibrary(JSON.parse(JSON.stringify(library))), library);
 });
 
+test('request context budget survives storage with legacy and invalid records', () => {
+  const contextUsage = {
+    sentTokens: 1903, capacityTokens: 271488, messageTokens: 802, toolTokens: 1101,
+    toolTokensIncludedInMessages: false, reservedOutputTokens: 512, compressedUnits: 3, windowTokens: 272000,
+    model: 'context-fixture-model', configuredRoute: 'current', executionRoute: 'app-server', architecture: 'current',
+    enabledToolGroups: ['core', 'question'], toolCount: 4,
+  };
+  const legacy = { sentTokens: 234, capacityTokens: null };
+  const input = { conversations: [{ messages: [
+    { role: 'assistant', content: 'answer', contextUsage },
+    { role: 'assistant', content: 'legacy', contextUsage: legacy },
+    { role: 'assistant', content: 'invalid', contextUsage: { sentTokens: -15, capacityTokens: 0, toolTokens: -1,
+      toolCount: 0, model: 'invalid model', configuredRoute: '__proto__', enabledToolGroups: ['core', 'core', 'invalid'] } },
+    { role: 'user', content: 'prompt', contextUsage },
+  ] }] };
+  const library = normalizeLibrary(input);
+  assert.deepEqual(library.conversations[0].messages.map(message => message.contextUsage), [
+    contextUsage, legacy, { sentTokens: 0, capacityTokens: null, toolTokens: null, toolCount: 0, enabledToolGroups: ['core'] }, undefined,
+  ]);
+  assert.deepEqual(normalizeLibrary(JSON.parse(JSON.stringify(library))), library);
+});
+
 test('project assignment survives normalization and keeps recent conversations scoped', () => {
   const library = normalizeLibrary({ conversations: [{ ...createConversation('answer'), projectId: 'project-second' }] });
   assert.equal(library.conversations[0].projectId, 'project-second');

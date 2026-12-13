@@ -44,7 +44,7 @@ export function Dashboard({ projectName, draft = false, onProject, onCalculator,
 }
 
 export function RecentPanel({ conversations, projects, activeProjectId, activeId, busy, requests, filters, onFilters,
-  onSelect, onResult, onNew, projectName, archived, onToggleArchived, onManage, historyError, onContextMenu, onContextKey }) {
+  onSelect, onResult, onNew, projectName, archived, onToggleArchived, onManage, historyError, onContextMenu, onContextKey, guide }) {
   const [search, setSearch] = useState('');
   const [batchMode, setBatchMode] = useState(false);
   const [selection, setSelection] = useState([]);
@@ -85,35 +85,40 @@ export function RecentPanel({ conversations, projects, activeProjectId, activeId
       <button className="primary-button" onClick={onNew} disabled={busy}><Plus size={16} />新建对话</button>
     </div>
     <div className="history-content">
-      <div className="recent-task-controls">
-        <label className="recent-task-filter"><span>项目范围</span>
-          <select value={scope} onChange={event => updateFilters({ scope: event.target.value })}>
-            <option value="current">{activeProjectId ? '当前项目及普通对话' : '普通对话'}</option>
-            <option value="all">所有项目及普通对话</option>
-          </select>
-        </label>
-        {!archived && <label className="recent-task-filter"><span>任务状态</span>
-          <select value={state} onChange={event => updateFilters({ state: event.target.value })}>
-            {recentTaskStates.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
-          </select>
-        </label>}
-        <button type="button" className="secondary-button recent-archive-toggle" onClick={() => { setSelection([]); onToggleArchived(); }} disabled={busy}>
-          <Archive size={16} aria-hidden="true" />{archived ? '返回最近聊天' : '已归档聊天'}
-        </button>
-        <button type="button" className="secondary-button recent-batch-toggle" aria-pressed={batchMode} disabled={busy}
-          onClick={() => { setSelection([]); setBatchMode(value => !value); }}>批量管理</button>
-      </div>
-      <div className="history-search recent-search">
-        <Search size={17} aria-hidden="true" />
-        <input ref={searchInput} type="search" aria-label="搜索对话" placeholder="搜索标题或对话内容" value={search} maxLength={200} onChange={event => changeSearch(event.target.value)} onKeyDown={event => {
-          if (event.key === 'Escape' && search && !event.nativeEvent.isComposing) {
-            event.preventDefault();
-            event.stopPropagation();
-            clearSearch();
-          }
-        }} />
-        {search && <button type="button" className="icon-button small" aria-label="清除搜索" title="清除搜索" onClick={clearSearch}><X size={15} aria-hidden="true" /></button>}
-        <span role="status">{rows.length} 个对话</span>
+      {guide}
+      <div className="recent-toolbar" role="group" aria-label="筛选与搜索">
+        <div className="recent-task-controls">
+          <label className="recent-task-filter"><span>项目范围</span>
+            <select value={scope} onChange={event => updateFilters({ scope: event.target.value })}>
+              <option value="current">{activeProjectId ? '当前项目及普通对话' : '普通对话'}</option>
+              <option value="all">所有项目及普通对话</option>
+            </select>
+          </label>
+          {!archived && <label className="recent-task-filter"><span>任务状态</span>
+            <select value={state} onChange={event => updateFilters({ state: event.target.value })}>
+              {recentTaskStates.map(([id, label]) => <option key={id} value={id}>{label}</option>)}
+            </select>
+          </label>}
+          {!archived && <button type="button" className="secondary-button" aria-pressed={state === 'attention'}
+            onClick={() => updateFilters({ state: state === 'attention' ? 'all' : 'attention' })}>待处理</button>}
+          <button type="button" className="secondary-button recent-archive-toggle" onClick={() => { setSelection([]); onToggleArchived(); }} disabled={busy}>
+            <Archive size={16} aria-hidden="true" />{archived ? '返回最近聊天' : '已归档聊天'}
+          </button>
+          <button type="button" className="secondary-button recent-batch-toggle" aria-pressed={batchMode} disabled={busy}
+            onClick={() => { setSelection([]); setBatchMode(value => !value); }}>批量管理</button>
+        </div>
+        <div className="history-search recent-search">
+          <Search size={17} aria-hidden="true" />
+          <input ref={searchInput} type="search" aria-label="搜索对话" placeholder="搜索标题或对话内容" value={search} maxLength={200} onChange={event => changeSearch(event.target.value)} onKeyDown={event => {
+            if (event.key === 'Escape' && search && !event.nativeEvent.isComposing) {
+              event.preventDefault();
+              event.stopPropagation();
+              clearSearch();
+            }
+          }} />
+          {search && <button type="button" className="icon-button small" aria-label="清除搜索" title="清除搜索" onClick={clearSearch}><X size={15} aria-hidden="true" /></button>}
+          <span role="status">{rows.length} 个对话</span>
+        </div>
       </div>
       {batchMode && <div className="recent-batch-actions" role="group" aria-label="批量操作">
         <button type="button" className="secondary-button" disabled={busy || !manageableIds.size}

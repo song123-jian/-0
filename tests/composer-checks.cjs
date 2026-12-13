@@ -49,16 +49,16 @@ module.exports = async ({ cdp, socket, clickByText, replaceFocusedText, waitFor,
   await open();
   for (const label of ['添加', '文件和文件夹', '附加 Scodex 工作台', '目标', '计划模式', '绘图', '插件', '插件中心', '全部技能', '更多工具', '图片', '浏览工作区文件夹', '浏览器', '终端', '运行与预览', '文件和聊天']) assert.ok(await cdp.evaluate(`document.querySelector(${JSON.stringify(toolPanel)}).textContent.includes(${JSON.stringify(label)})`), label);
   assert.deepEqual(await cdp.evaluate("[...document.querySelectorAll('.composer-menu-group > .composer-menu-caption[role=heading]')].map((item) => item.textContent.trim())"), ['本轮技能', '更多工具'], 'Composer separates selected skills from plugin configuration and tool shortcuts');
-  assert.deepEqual(await cdp.evaluate("[...document.querySelectorAll('.composer-primary-actions .composer-item-copy > span')].map((item) => item.textContent.trim())"), ['文件和文件夹', '附加 Scodex 工作台', '目标', '计划模式', '绘图'], 'Primary actions follow the Codex desktop menu order');
+  assert.deepEqual(await cdp.evaluate("[...document.querySelectorAll('.composer-primary-actions .composer-item-copy > span')].map((item) => item.textContent.trim())"), ['文件和文件夹', '项目文件夹', '计算器', '附加 Scodex 工作台', '目标', '计划模式', '绘图'], 'Primary actions follow the current Scodex menu order');
   assert.equal(await cdp.evaluate("document.querySelector('.composer-popover-heading strong')?.textContent"), '添加', 'The menu title matches the Codex add menu');
   assert.equal(await cdp.evaluate("document.querySelector('.composer-menu-scroll').scrollHeight > document.querySelector('.composer-menu-scroll').clientHeight"), true, 'The menu scrolls without moving the search footer');
   await cdp.evaluate("document.querySelector('.composer-menu-item').focus()");
   await press('ArrowDown');
-  assert.ok(await cdp.evaluate("document.activeElement.textContent.includes('附加 Scodex 工作台')"));
+  assert.ok(await cdp.evaluate("document.activeElement.textContent.includes('项目文件夹')"));
   await press('Escape', 'Escape', 27);
   await closed();
   assert.equal(await cdp.evaluate('document.activeElement.getAttribute("aria-label")'), '添加工具和上下文');
-  await open(); await mouseClick('.breadcrumb'); await closed();
+  await open(); await mouseClick('.rail-spacer'); await closed();
   await open(); await click('添加工具和上下文'); await closed();
   await open(); await cdp.evaluate("document.querySelector('input[aria-label=\"搜索文件或聊天\"]').focus()");
   for (let index = 0; index < 40 && await cdp.evaluate(`Boolean(document.querySelector(${JSON.stringify(toolPanel)}))`); index += 1) await press('Tab', 'Tab', 9);
@@ -91,9 +91,12 @@ module.exports = async ({ cdp, socket, clickByText, replaceFocusedText, waitFor,
   console.log('Composer tool shortcuts opened the browser, integrated terminal and idle services panel.');
 
   await open(); await clickByText(cdp, '.composer-menu-item', '计划模式'); await closed();
-  await open();
-  assert.equal(await cdp.evaluate("Boolean([...document.querySelectorAll('.composer-menu-item')].find((item) => item.textContent.includes('计划模式'))?.querySelector('.composer-item-check'))"), true, 'Plan mode remains selected');
-  await clickByText(cdp, '.composer-menu-item', '计划模式'); await closed();
+  assert.match(await cdp.evaluate("document.querySelector('.composer-plan-status')?.innerText || ''"), /计划模式 · 只读/u);
+  assert.equal(await cdp.evaluate("document.querySelector('.composer-plan-status [aria-label=\\\"退出计划模式\\\"]')?.textContent"), '退出计划模式');
+  const planMessagesBeforeExit = await cdp.evaluate('window.scodex.getAppState().then(({ library }) => library.conversations.find(item => item.id === library.activeId).messages.length)');
+  await click('退出计划模式');
+  await waitFor(() => cdp.evaluate('!document.querySelector(".composer-plan-status")'), 'explicit Plan exit');
+  assert.equal(await cdp.evaluate('window.scodex.getAppState().then(({ library }) => library.conversations.find(item => item.id === library.activeId).messages.length)'), planMessagesBeforeExit, 'Exiting Plan sends no model request or message');
   await open();
   assert.equal(await cdp.evaluate("Boolean([...document.querySelectorAll('.composer-menu-item')].find((item) => item.textContent.includes('计划模式'))?.querySelector('.composer-item-check'))"), false, 'Answer mode is restored');
   await click('添加工具和上下文'); await closed();
@@ -107,14 +110,42 @@ module.exports = async ({ cdp, socket, clickByText, replaceFocusedText, waitFor,
   await open();
   assert.match(await cdp.evaluate("document.querySelector('.composer-goal-entry .composer-item-copy small')?.textContent || ''"), /编辑当前对话目标/);
   await click('添加工具和上下文'); await closed();
-  for (const [status, expected] of [['running', '目标已暂停 · 2 轮'], ['completed', '目标已完成 · 2 轮'], ['blocked', '目标需要处理 · 2 轮'], ['paused', '目标已暂停 · 2 轮'], ['budget', '目标已暂停 · 2 轮']]) {
-    await cdp.evaluate(`window.scodex.getAppState().then(({ library }) => { const chat = library.conversations.find((item) => item.goal === ${JSON.stringify(goal)}); if (!chat) throw new Error('Goal fixture missing'); chat.goalRun = { status: ${JSON.stringify(status)}, rounds: 2, summary: 'isolated UI state' }; return window.scodex.saveHistory(library); })`);
+  for (const [status, expected] of [['running', '目标已暂停 · 2 轮'], ['completed', '目标已完成 · 2 轮'], ['blocked', '目标需要处理 · 2 轮'], ['paused', '目标已暂停 · 2 轮'], ['budget', '目标已达到执行上限 · 2 轮']]) {
+    await cdp.evaluate(`window.scodex.getAppState().then(({ library }) => { const chat = library.conversations.find((item) => item.goal === ${JSON.stringify(goal)}); if (!chat) throw new Error('Goal fixture missing'); chat.goalRun = { status: ${JSON.stringify(status)}, runId: 'goal-ui-seeded-run', rounds: 2, elapsedMs: 65000, summary: 'isolated UI state' }; return window.scodex.saveHistory(library); })`);
     await cdp.command('Page.reload');
     await waitFor(() => cdp.evaluate("document.querySelector('.history-save-state')?.textContent === '已保存到本机'"), 'goal fixture restored for ' + status);
     await open();
     assert.equal(await cdp.evaluate("document.querySelector('.composer-goal-entry .composer-item-copy small')?.textContent"), expected);
     await click('添加工具和上下文'); await closed();
   }
+
+  const goalBar = await cdp.evaluate(`(() => { const bar=document.querySelector('.composer-goal-run-bar'); return bar && {
+    label:bar.getAttribute('aria-label'), text:bar.innerText,
+    controls:[...bar.querySelectorAll('button')].map(button=>button.getAttribute('aria-label')),
+    overflow:bar.scrollWidth>bar.clientWidth
+  }; })()`);
+  assert.equal(goalBar.label, '持续目标状态');
+  assert.match(goalBar.text, /完成本次桌面工作台任务/u);
+  assert.match(goalBar.text, /1m 5s/u);
+  assert.deepEqual(goalBar.controls, ['继续持续目标', '编辑持续目标', '清除持续目标']);
+  assert.equal(goalBar.overflow, false);
+  await click('编辑持续目标');
+  await waitFor(() => cdp.evaluate("document.querySelector('#composer-goal')?.value === " + JSON.stringify(goal)), 'Goal editor opened with current objective');
+  const editedGoal = '编辑后目标，保留既有完成时长';
+  await replaceFocusedText(cdp, '#composer-goal', editedGoal);
+  await clickByText(cdp, '.composer-goal-form button', '保存目标'); await closed();
+  await waitFor(async () => JSON.parse(await fs.readFile(path.join(profileRoot, 'conversations.json'), 'utf8')).conversations.some((chat) => chat.goal === editedGoal), 'edited goal persisted');
+  const editedGoalState = await cdp.evaluate(`window.scodex.getAppState().then(({ library }) => { const chat = library.conversations.find((item) => item.goal === ${JSON.stringify(editedGoal)}); return chat?.goalRun; })`);
+  assert.equal(editedGoalState.status, 'paused');
+  assert.notEqual(editedGoalState.runId, 'goal-ui-seeded-run');
+  assert.equal(editedGoalState.rounds, 2);
+  assert.equal(editedGoalState.elapsedMs, 65000);
+  assert.match(await cdp.evaluate("document.querySelector('.composer-goal-run-bar')?.innerText || ''"), /编辑后目标/u);
+  assert.match(await cdp.evaluate("document.querySelector('.composer-goal-run-bar')?.innerText || ''"), /已暂停 · 1m 5s · 2 轮/u);
+  await click('清除持续目标'); await closed();
+  await waitFor(async () => JSON.parse(await fs.readFile(path.join(profileRoot, 'conversations.json'), 'utf8')).conversations.some((chat) => chat.goal === ''), 'goal cleared');
+  assert.equal(await cdp.evaluate("Boolean(document.querySelector('.composer-goal-run-bar'))"), false);
+  assert.equal(await cdp.evaluate('window.scodex.getAppState().then(({ library }) => library.conversations.find((chat) => chat.id === library.activeId)?.goalRun)'), undefined);
 
   await captureDraft();
   await click('移除图片 Scodex 工作台截图.jpg');

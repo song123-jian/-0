@@ -74,17 +74,33 @@ async function readModelContext(referenceRoot, connection) {
   }
 }
 
-// Numeric snapshot of the local Codex profile used for the Scodex comparison.
-// Keeping the matching model entries here also supports installs without Codex.
+// Model context defaults used when a route has no explicit capacity metadata.
+// Keeping the matching entries here supports installs without a Codex profile.
+const solModel = 'gpt-6.2-sol';
+const solLimits = Object.freeze({ capacity: 1_050_000, maxInputTokens: 922_000, maxOutputTokens: 128_000, threshold: 829_500 });
 const comparisonModels = new Map([
-  ['gpt-6.2-sol', { context_window: 272_000, auto_compact_token_limit: 244_800 }],
   ['gpt-6.2-astra', { context_window: 272_000, auto_compact_token_limit: 244_800 }],
 ]);
+
+function modelOutputReservation(connection, capacity = Infinity) {
+  const requested = positive(connection.maxOutputTokens) ? connection.maxOutputTokens : 0;
+  if (connection.model !== solModel) return requested;
+  const reserve = Math.min(requested || solLimits.maxOutputTokens, solLimits.maxOutputTokens);
+  return reserve < capacity ? reserve : Math.max(1, Math.floor(capacity / 5));
+}
 
 function resolveStandaloneModelContext(connection, reference = {}) {
   const config = reference.config || {};
   const model = reference.catalog?.models[0] || (!positive(connection.contextWindowTokens) && comparisonModels.get(connection.model)) || {};
-  const capacity = [connection.contextWindowTokens, config.model_context_window, model.context_window, model.max_context_window].find(positive);
+  const configuredCapacity = [connection.contextWindowTokens, config.model_context_window, model.context_window, model.max_context_window].find(positive);
+  if (connection.model === solModel) {
+    const capacity = Math.min(configuredCapacity || Infinity, solLimits.capacity);
+    const usable = Math.min(solLimits.threshold, solLimits.maxInputTokens, capacity,
+      positive(model.effective_context_window_percent) ? Math.floor(capacity * model.effective_context_window_percent / 100) : Infinity);
+    const threshold = Math.min(usable, ...[config.model_auto_compact_token_limit, model.auto_compact_token_limit].filter(positive));
+    return { capacity, usable, threshold, scope: 'total', maxInputTokens: solLimits.maxInputTokens, maxOutputTokens: solLimits.maxOutputTokens };
+  }
+  const capacity = configuredCapacity;
   const percent = model.effective_context_window_percent ?? 95;
   const scope = config.model_auto_compact_token_limit_scope === 'body_after_prefix' ? 'body_after_prefix' : 'total';
   const configured = config.model_auto_compact_token_limit;
@@ -106,4 +122,4 @@ function reachedAutoCompaction(policy, tokens, prefixTokens) {
   return counted >= policy.threshold;
 }
 
-module.exports = { readModelContext, resolveStandaloneModelContext, reachedAutoCompaction };
+module.exports = { readModelContext, resolveStandaloneModelContext, reachedAutoCompaction, modelOutputReservation };

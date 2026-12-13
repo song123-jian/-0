@@ -346,7 +346,7 @@ async function main() {
     const planModeBefore = records.length;
     const verificationLogBeforePlan = await fs.readFile(path.join(workspace, 'verified.txt'), 'utf8');
     await value('[aria-label="输入工作内容"]', '/plan'); await click('[aria-label="发送消息"]');
-    await wait(() => page.evaluate('document.querySelector(".composer-handoff-status")?.innerText.includes("计划模式")'), 'Plan mode enabled');
+    await wait(() => page.evaluate('document.querySelector(".composer-plan-status")?.innerText.includes("计划模式")'), 'Plan mode enabled');
     assert.equal(records.length, planModeBefore, '/plan must not send a model request');
     let planChatId;
     await check('PLANMODE：/plan 本地切换且计划保持只读', async () => {
@@ -365,10 +365,19 @@ async function main() {
       await wait(() => page.evaluate(`Boolean([...document.querySelectorAll('.recent-item[data-chat-id]')].find(item=>item.dataset.chatId===${json(planChatId)}))`), 'Saved plan conversation');
       await page.evaluate(`(()=>{const item=[...document.querySelectorAll('.recent-item[data-chat-id]')].find(entry=>entry.dataset.chatId===${json(planChatId)});if(!item)throw Error('Plan conversation missing');item.click();})()`);
       await wait(() => page.evaluate(`document.querySelector('[data-chat-id][aria-current=true]')?.dataset.chatId===${json(planChatId)}&&document.querySelector('.message-list')?.innerText.includes('推荐第一版')`), 'Restored plan conversation');
-      assert.match(await page.evaluate('document.querySelector(".composer-handoff-status")?.innerText || ""'), /计划模式/u);
+      assert.match(await page.evaluate('document.querySelector(".composer-plan-status")?.innerText || ""'), /计划模式/u);
       assert.ok(await page.evaluate('Boolean(document.querySelector("[aria-label=按此计划执行]"))'));
       assert.equal(records.length, before);
       return { planModePersisted: true, planPersisted: true, additionalRequests: records.length - before };
+    });
+    await check('PLANMODE：显式退出只改变本地状态，不触发执行请求', async () => {
+      const before = records.length;
+      await click('[aria-label="退出计划模式"]');
+      await wait(() => page.evaluate('!document.querySelector(".composer-plan-status")'), 'Plan mode exit');
+      assert.equal(records.length, before, 'Leaving Plan must not send an implementation request');
+      assert.equal(await fs.readFile(path.join(workspace, fileFor('PLANMODE')), 'utf8'), beforeText);
+      assert.equal(await fs.readFile(path.join(workspace, 'verified.txt'), 'utf8'), verificationLogBeforePlan);
+      return { planModeExited: true, additionalRequests: 0, filesUnchanged: true };
     });
     await check('PLANMODE：仅点击该方案的执行操作后才修改并验证', async () => {
       const before = records.length; await click('[aria-label="按此计划执行"]');
@@ -389,7 +398,7 @@ async function main() {
         assert.equal(permission.approvalPolicy, 'on-request');
         assert.equal(permission.networkAccess, false);
       }
-      await wait(() => page.evaluate('!document.querySelector(".composer-handoff-status")'), 'Plan mode exited after implementation');
+      await wait(() => page.evaluate('!document.querySelector(".composer-plan-status")'), 'Plan mode exited after implementation');
       return { routed, actualFileChange: true, userDataPreserved: true, planModeExited: true };
     });
     for (const [scenario, prompt] of [['READONLY', '只解释按推荐实施的步骤，不要修改代码'], ['WAIT', '先给出方案，等待确认后再实施']]) {

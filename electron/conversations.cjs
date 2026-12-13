@@ -6,7 +6,7 @@ const { MAX_VISUALIZATIONS_PER_MESSAGE, normalizeVisualizationHtml, normalizeWid
 const { normalizeCheckpoint } = require('./context-compaction.cjs');
 const { normalizeContextCycle } = require('./context-cycle.cjs');
 const { MODEL_MODES } = require('./model-modes.cjs');
-const { normalizeConversationGoal } = require('./conversation-goals.cjs');
+const { normalizeConversationGoal, normalizeGoalRun } = require('./conversation-goals.cjs');
 const { cloneHistoricalMessages } = require('./conversation-turns.cjs');
 const { isLegacyRecoverableNetworkMessage } = require('./model-network-errors.cjs');
 const { ACCOUNT, RESOURCE_ID } = require('../team-service/store.cjs');
@@ -17,6 +17,7 @@ const SUMMARY_PAGE_LIMIT = 128_000;
 const OPERATION_SCREENSHOT_BYTES = 8 * 1024 * 1024;
 const validMode = (mode) => MODES.includes(mode) ? mode : 'answer';
 const { isArchitectureRoute } = require('./architecture-routing.cjs');
+const { GROUP_ORDER } = require('./context-tool-router.cjs');
 
 function executionSelection(value) {
   return {
@@ -109,10 +110,31 @@ function normalizeReasoningSummaries(value) {
   return reasoningSummaries.length ? { reasoningSummaries } : null;
 }
 
+function normalizeContextUsage(usage) {
+  if (!Number.isFinite(usage?.sentTokens)) return null;
+  const tokens = value => Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
+  const capacity = tokens(usage.capacityTokens);
+  const contextUsage = { sentTokens: Math.max(0, Math.floor(usage.sentTokens)), capacityTokens: capacity || null };
+  for (const field of ['messageTokens', 'toolTokens', 'reservedOutputTokens', 'compressedUnits', 'windowTokens', 'toolCount']) {
+    if (Object.hasOwn(usage, field)) contextUsage[field] = tokens(usage[field]);
+  }
+  if (typeof usage.toolTokensIncludedInMessages === 'boolean') contextUsage.toolTokensIncludedInMessages = usage.toolTokensIncludedInMessages;
+  const model = validModel(usage.model);
+  if (model) contextUsage.model = model;
+  if (isArchitectureRoute(usage.configuredRoute)) contextUsage.configuredRoute = usage.configuredRoute;
+  if (isArchitectureRoute(usage.executionRoute) || usage.executionRoute === 'standalone') contextUsage.executionRoute = usage.executionRoute;
+  if (isArchitectureRoute(usage.architecture)) contextUsage.architecture = usage.architecture;
+  if (Array.isArray(usage.enabledToolGroups)) {
+    contextUsage.enabledToolGroups = GROUP_ORDER.filter(group => usage.enabledToolGroups.includes(group));
+  }
+  return contextUsage;
+}
+
 function normalizeMessage(message) {
   if (!message || !['user', 'assistant'].includes(message.role) || typeof message.content !== 'string') return null;
   const images = normalizeChatImages(message.images);
   const elapsed = normalizeElapsed(message);
+  const contextUsage = message.role === 'assistant' ? normalizeContextUsage(message.contextUsage) : null;
   let attachments = [];
   try { attachments = normalizeAttachmentRecords(message.attachments); } catch { /* Keep the message if an old attachment is invalid. */ }
   return {
@@ -125,10 +147,7 @@ function normalizeMessage(message) {
     ...(message.contextAction === true ? { contextAction: true } : {}),
     ...(message.role === 'assistant' && normalizeContextCycle(message.contextCycle) && { contextCycle: normalizeContextCycle(message.contextCycle) }),
     ...(message.role === 'assistant' && normalizeCheckpoint(message.contextCheckpoint) ? { contextCheckpoint: normalizeCheckpoint(message.contextCheckpoint) } : {}),
-    ...(message.role === 'assistant' && message.contextUsage && Number.isFinite(message.contextUsage.sentTokens) ? { contextUsage: {
-      sentTokens: Math.max(0, Math.floor(message.contextUsage.sentTokens)),
-      capacityTokens: Number.isFinite(message.contextUsage.capacityTokens) && message.contextUsage.capacityTokens > 0 ? Math.floor(message.contextUsage.capacityTokens) : null,
-    } } : {}),
+    ...(contextUsage && { contextUsage }),
     ...(message.role === 'user' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(message.steering?.id || '') && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(message.steering?.requestId || '') ? { steering: {
       id: message.steering.id, requestId: message.steering.requestId,
       status: ['accepted', 'expired', 'failed'].includes(message.steering.status) ? message.steering.status
@@ -216,6 +235,7 @@ function normalizeLibrary(value, now = new Date().toISOString()) {
     const messages = (Array.isArray(entry.messages) ? entry.messages : []).map(normalizeMessage).filter(Boolean);
     const queuedMessages = normalizeQueuedMessages(entry.queuedMessages, now);
     const teamTask = normalizeTeamTask(entry.teamTask);
+    const goalRun = normalizeGoalRun(entry.goalRun, now, true);
     return {
       id, title: String(entry.title || messages.find((item) => item.role === 'user')?.content || '新对话').replace(/[\r\n]+/g, ' ').slice(0, 100),
       createdAt: Number.isFinite(Date.parse(entry.createdAt)) ? entry.createdAt : now,
@@ -229,7 +249,7 @@ function normalizeLibrary(value, now = new Date().toISOString()) {
       ...(queuedMessages.length ? { queuedMessages, queuePaused: true } : {}),
       ...(entry.executionEnabled === true ? { executionEnabled: true } : {}),
       goal: normalizeConversationGoal(entry.goal),
-      ...(entry.goalRun && typeof entry.goalRun === 'object' ? { goalRun: { status: ['completed','blocked','paused'].includes(entry.goalRun.status) ? entry.goalRun.status : 'paused', rounds: Math.max(0, Math.floor(Number(entry.goalRun.rounds) || 0)), summary: String(entry.goalRun.summary || '') } } : {}),
+      ...(goalRun && { goalRun }),
       ...(validEffort(entry.reasoningEffort) ? { reasoningEffort: entry.reasoningEffort } : {}),
       modelMode: validModelMode(entry.modelMode),
       ...executionSelection(entry),

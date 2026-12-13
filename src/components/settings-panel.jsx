@@ -558,59 +558,67 @@ function AppearanceSettings({ preferences, resolvedTheme, backdropSupported, onP
   </>;
 }
 
-function SupabaseSyncSettings({ appState, chatBusy, onSaved, onSync }) {
-  const initial = appState?.supabaseSync || { projectUrl: '', syncId: 'default', enabled: false, hasCredential: false, version: 0 };
-  const [savedState, setSavedState] = useState(initial);
-  const current = savedState;
-  const [form, setForm] = useState({ projectUrl: current.projectUrl || '', syncId: current.syncId || 'default', enabled: Boolean(current.enabled) });
-  const [anonKey, setAnonKey] = useState('');
-  const [syncSecret, setSyncSecret] = useState('');
+function SupabaseSyncSettings({ appState, chatBusy, onSaved, onOpen, onSync, syncStatus }) {
+  const current = appState?.supabaseSync;
+  const connected = Boolean(current?.enabled);
+  const [pairing, setPairing] = useState('');
   const [working, setWorking] = useState('');
   const [status, setStatus] = useState(null);
-  useEffect(() => {
-    setSavedState(initial);
-    setForm({ projectUrl: initial.projectUrl || '', syncId: initial.syncId || 'default', enabled: Boolean(initial.enabled) });
-  }, [initial.projectUrl, initial.syncId, initial.enabled, initial.version, initial.hasCredential]);
 
-  const save = async () => {
-    setWorking('save');
+  const perform = async (operation, action) => {
+    setWorking(operation);
     setStatus(null);
     try {
-      const saved = await window.scodex.saveSupabaseSync({ ...form, ...(anonKey.trim() ? { anonKey } : {}), ...(syncSecret ? { syncSecret } : {}) });
-      setAnonKey(''); setSyncSecret('');
-      setSavedState(saved);
-      onSaved?.(saved);
-      setForm({ projectUrl: saved.projectUrl || '', syncId: saved.syncId || 'default', enabled: Boolean(saved.enabled) });
-      setStatus({ type: 'ok', text: saved.enabled ? '同步配置已保存；可执行手动同步。' : '同步配置已保存，当前未启用。' });
+      await action();
     } catch (error) {
-      setStatus({ type: 'error', text: String(error?.message || error) });
+      setStatus({ type: 'error', text: String(error?.message || error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '') });
     } finally { setWorking(''); }
   };
-
-  const syncNow = async () => {
-    setWorking('sync');
-    setStatus(null);
-    try {
-      const result = await onSync();
-      if (result.status === 'conflict') setStatus({ type: 'conflict', text: '发现远端版本冲突，已保留本地和远端数据，未覆盖任何一方。' });
-      else { setSavedState((value) => ({ ...value, version: result.version })); onSaved?.({ ...current, version: result.version }); setStatus({ type: 'ok', text: `双向同步完成，版本 ${result.version}；保留 ${result.conflicts || 0} 个冲突副本。` }); }
-    } catch (error) {
-      setStatus({ type: 'error', text: String(error?.message || error) });
-    } finally { setWorking(''); }
-  };
+  const open = (register) => perform('open', async () => {
+    await onOpen({ register, pairing: pairing.trim() });
+    setPairing('');
+  });
+  const disconnect = () => perform('disconnect', async () => {
+    onSaved(await window.scodex.disconnectSupabaseSync());
+    setStatus({ type: 'ok', text: '已切换到本机模式。' });
+  });
+  const copyPairing = () => perform('copy', async () => {
+    await window.scodex.copySupabaseSyncPairing();
+    setStatus({ type: 'ok', text: '同步口令已复制。' });
+  });
 
   return <>
-    <SettingsGroup title="Supabase 应用级同步">
-      <SettingRow label="启用同步" description="双向同步聊天、目标、聊天附件内容和外观偏好；密钥、本机权限与项目路径留在本机。"><Switch label="启用 Supabase 应用同步" checked={form.enabled} disabled={working !== ''} onChange={(enabled) => setForm((value) => ({ ...value, enabled }))} /></SettingRow>
-      <SettingRow label="Supabase 项目地址" description="填写项目根地址，例如 https://your-project.supabase.co。"><input className="integration-prefix" aria-label="Supabase 项目地址" value={form.projectUrl} disabled={working !== ''} onChange={(event) => setForm((value) => ({ ...value, projectUrl: event.target.value }))} /></SettingRow>
-      <SettingRow label="同步空间" description="同一项目内用于区分应用副本，只能使用字母、数字、点、下划线和连字符。"><input className="integration-prefix" aria-label="Supabase 同步空间" value={form.syncId} disabled={working !== ''} onChange={(event) => setForm((value) => ({ ...value, syncId: event.target.value }))} /></SettingRow>
-      <SettingRow label="Supabase anon key" description={current.hasCredential ? '已保存加密凭据；留空表示继续使用现有凭据。' : '只在本机加密保存，不会显示或写入普通设置文件。'}><input className="integration-prefix" aria-label="Supabase anon key" type="password" value={anonKey} disabled={working !== ''} autoComplete="new-password" onChange={(event) => setAnonKey(event.target.value)} /></SettingRow>
-      <SettingRow label="端到端同步口令" description={current.hasSyncSecret ? '已加密保存。所有设备使用同一口令；留空沿用。云端只保存密文。' : '输入至少16字符的共享口令；丢失口令将无法解密远端记录。'}><input aria-label="同步加密口令" className="integration-prefix" type="password" autoComplete="new-password" value={syncSecret} maxLength={512} onChange={event => setSyncSecret(event.target.value)} /></SettingRow>
-      <SettingRow label="保存配置" description={`当前远端版本：${current.version ?? 0}。保存只更新本机配置，不会立即写入 Supabase。`}><button className="secondary-button" type="button" disabled={working !== ''} onClick={save}>{working === 'save' ? '保存中…' : '保存配置'}</button></SettingRow>
-      <SettingRow label="手动同步" description="三方合并本地与远端修改；并发编辑保存冲突副本，远端再次变化时停止本轮写入。"><button className="primary-button" type="button" disabled={working !== '' || chatBusy || !current.enabled || !current.hasCredential || !current.hasSyncSecret} onClick={syncNow}><RefreshCw size={16} />{working === 'sync' ? '同步中…' : '立即同步'}</button></SettingRow>
+    <SettingsGroup title="Supabase 应用同步">
+      <SettingRow label={connected ? '云同步已启用' : '仅使用本机'} description={connected
+        ? '自动同步聊天和可同步的偏好，冲突以本机为准。'
+        : '聊天、草稿和设置自动保存到本机。要跨设备同步，请连接 Supabase。'}>
+        {connected
+          ? <button className="secondary-button" type="button" disabled={working !== '' || chatBusy} onClick={disconnect}>仅使用本机</button>
+          : <div className="setting-actions">
+            <button className="secondary-button" type="button" disabled={working !== ''} onClick={() => open(true)}>注册 Supabase</button>
+            <button className="primary-button" type="button" disabled={working !== ''} onClick={() => open(false)}>登录 Supabase</button>
+          </div>}
+      </SettingRow>
+      {!connected && <SettingRow label="已有同步口令（可选）" description="连接另一台设备时，可在登录前粘贴原设备生成的口令。">
+        <input className="integration-prefix" aria-label="已有同步口令" type="password" autoComplete="off" spellCheck={false}
+          maxLength={16384} value={pairing} disabled={working !== ''} onChange={event => setPairing(event.target.value)} />
+      </SettingRow>}
+      {connected && <>
+        <SettingRow label="Supabase 项目地址" description={current.projectUrl} />
+        <SettingRow label="连接其他设备" description="同步口令可访问此同步空间，请仅在自己的设备之间传递。">
+          <button className="secondary-button" type="button" disabled={working !== '' || !current.hasSyncSecret} onClick={copyPairing}><Clipboard size={16} />复制同步口令</button>
+        </SettingRow>
+        <SettingRow label="手动同步" description={'远端版本 ' + current.version + '。'}>
+          <button className="secondary-button" type="button" disabled={working !== '' || chatBusy} onClick={() => perform('sync', onSync)}>
+            <RefreshCw size={16} />{working === 'sync' ? '同步中…' : '立即同步'}
+          </button>
+        </SettingRow>
+      </>}
     </SettingsGroup>
-    {status && <section className="settings-config-status" aria-live="polite"><p className={status.type === 'error' ? 'settings-agent-error' : ''} role={status.type === 'error' ? 'alert' : 'status'}>{status.text}</p></section>}
-    <p className="settings-footnote">同步只使用专用表 `scodex_sync_records`；不会修改 Supabase 其他业务表。首次启用前请先在独立测试项目执行本轮 SQL。</p>
+    {(status || syncStatus) && <section className="settings-config-status" aria-live="polite">
+      {status && <p className={status.type === 'error' ? 'settings-agent-error' : ''} role={status.type === 'error' ? 'alert' : 'status'}>{status.text}</p>}
+      {syncStatus && syncStatus.text !== status?.text && <p className={syncStatus.type === 'error' ? 'settings-agent-error' : ''} role={syncStatus.type === 'error' ? 'alert' : 'status'}>{syncStatus.text}</p>}
+    </section>}
   </>;
 }
 
@@ -787,7 +795,7 @@ function ReasoningEffortSelect({ value, onChange }) {
   </details>;
 }
 
-export function SettingsPanel({ onAppSync, onPreviewConfetti, onImportClaude, onSyncClaude, claudeSyncState, onOpenWorktree, onOpenMini, onEnvironmentSaved, initialCategory, onModelConnectionSaved, onSupabaseSyncSaved, onModalChange, appState, workspaceRoot, preferences, resolvedTheme, agentSettings: effectiveAgentSettings, onPreference, onAgentSetting, onPermissionMode, onIntegrationUpdate, onPluginEnabled, onConfigureConversationStorage, onOpenCodexConfig, onDiagnoseCodex, onOpenCodexDiagnostic, onUpdateCodex, onReinstallTools, onChooseWorkspace, onReveal, onCopyPath, onRefreshSkills, skills = [], inventory, connectionLabel, onView, library, chatBusy, onManageChats }) {
+export function SettingsPanel({ onAppSync, appSyncStatus, onPreviewConfetti, onImportClaude, onSyncClaude, claudeSyncState, onOpenWorktree, onOpenMini, onEnvironmentSaved, initialCategory, onModelConnectionSaved, onSupabaseSyncSaved, onOpenSupabaseSync, onModalChange, appState, workspaceRoot, preferences, resolvedTheme, agentSettings: effectiveAgentSettings, onPreference, onAgentSetting, onPermissionMode, onIntegrationUpdate, onPluginEnabled, onConfigureConversationStorage, onOpenCodexConfig, onDiagnoseCodex, onOpenCodexDiagnostic, onUpdateCodex, onReinstallTools, onChooseWorkspace, onReveal, onCopyPath, onRefreshSkills, skills = [], inventory, connectionLabel, onView, library, chatBusy, onManageChats }) {
   const [selected, setSelected] = useState(initialCategory?.id || 'general');
   const [desktopError, setDesktopError] = useState('');
   const [miniError, setMiniError] = useState('');
@@ -1000,7 +1008,7 @@ export function SettingsPanel({ onAppSync, onPreviewConfetti, onImportClaude, on
           onRevealWorkspace={onReveal} onCopyWorkspace={onCopyPath} />}
         {active === 'shortcuts' && <KeyboardShortcutSettings preferences={preferences} onPreference={onPreference} />}
         {active === 'model' && <ModelConnectionPanel connection={appState?.cloudConnection || appState?.connection} onSaved={onModelConnectionSaved} />}
-        {active === 'sync' && <SupabaseSyncSettings onSync={onAppSync} appState={appState} chatBusy={chatBusy} onSaved={onSupabaseSyncSaved} />}
+        {active === 'sync' && <SupabaseSyncSettings onSync={onAppSync} syncStatus={appSyncStatus} appState={appState} chatBusy={chatBusy} onSaved={onSupabaseSyncSaved} onOpen={onOpenSupabaseSync} />}
         {active === 'agent' && <>
           {appState?.agentSettingsError && <p className="settings-agent-error" role="alert">{appState.agentSettingsError}</p>}
           <div className="settings-configuration-toolbar">

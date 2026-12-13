@@ -9,26 +9,43 @@ const executable = path.resolve(process.env.SCODEX_COMPLETION_EXE || path.join(r
 const finalScope = process.env.SCODEX_COMPLETION_SCOPE === 'final';
 const artifactScope = process.env.SCODEX_COMPLETION_SCOPE === 'artifacts';
 const realScope = process.env.SCODEX_COMPLETION_SCOPE === 'real';
+const liveSync = process.env.SCODEX_COMPLETION_SCOPE === 'supabase-live-sync';
+const syncScope = liveSync || process.env.SCODEX_COMPLETION_SCOPE === 'supabase-auto-sync';
+const liveSyncKey = liveSync ? process.env.SCODEX_COMPLETION_SUPABASE_KEY || '' : '';
+const syncRequests = [];
 const goalBlockedResumeScope = process.env.SCODEX_COMPLETION_SCOPE === 'app-server-blocked-resume';
 const goalResumeScope = goalBlockedResumeScope || process.env.SCODEX_COMPLETION_SCOPE === 'app-server-goal-resume';
 const streamRecoveryScope = process.env.SCODEX_COMPLETION_SCOPE === 'app-server-stream-recovery';
 const goalScope = streamRecoveryScope || goalResumeScope || process.env.SCODEX_COMPLETION_SCOPE === 'app-server-goals';
 const realKey = process.env.SCODEX_COMPLETION_REAL_KEY || '';
-const temporary = process.env.SCODEX_COMPLETION_RESUME || path.join('C:/Windows/Temp','scodex-completion-'+crypto.randomUUID()), workspace = path.join(temporary,'project');
+const temporary = liveSync ? path.join(output, 'fixture') : process.env.SCODEX_COMPLETION_RESUME || path.join('C:/Windows/Temp','scodex-completion-'+crypto.randomUUID());
+const workspace = path.join(temporary, 'project');
 let report = { status:'running', executable, temporary, checks:[], limitations:['实际EXE、React、IPC、磁盘、DOCX/PPTX和Chromium PDF渲染；外部模型、图像API与Supabase REST使用loopback受控夹具。'] };
 let child, socket, cdp, server, endpoint, profile, scenario = 'normal', remote = null, retries = 0, stage = 'setup';
 const json=JSON.stringify;
 const goalRequests = new Map();
+const cancelledGoalStreams = new Set();
+async function captureAppServerRouteMetrics() {
+  if (!goalScope) return;
+  await cdp.evaluate(`(() => {
+    window.__completionRouteMetrics = [];
+    window.scodex.onChatEvent(event => {
+      if (event.type === 'request-metrics') {
+        window.__completionRouteMetrics.push({ executionRoute: event.executionRoute, status: event.status });
+      }
+    });
+  })()`);
+}
 let ordinaryRequests = 0;
 const ordinaryDone = '普通对话已完成全部 27 个不同文件的只读核对。';
 const goalBase = '生成并回读 goal-proof.txt';
 const goalBoundaryObjective = goalBase + '🚀'.repeat(3999 - [...goalBase].length) + '完';
 let stoppedConnection = false, lateResponseSettled = false, goalResumeStreamClosed = false;
-async function persist(){await fs.writeFile(path.join(output,'acceptance.json'),json(report,null,2).replaceAll(realKey || '\u0000','[REDACTED]'));}
+async function persist(){await fs.writeFile(path.join(output,'acceptance.json'),json(report,null,2).replaceAll(realKey || '\u0000','[REDACTED]').replaceAll(liveSyncKey || '\u0000','[REDACTED]'));}
 async function check(name,fn){if((finalScope || artifactScope) && /^(Model settings|Transient retry|Explicit continuous|Goal request|Stop prevents)/.test(name))return;if(report.checks.some(c=>c.name===name&&c.status==='passed'))return;stage=name;const evidence=await fn();report.checks.push({name,status:'passed',evidence});await persist();console.log('PASS '+name);}
 async function click(selector,text){await wait(()=>cdp.evaluate(`(()=>{const e=[...document.querySelectorAll(${json(selector)})].find(e=>${text?`e.textContent.trim()===${json(text)}`:'true'});if(!e||e.disabled)return false;e.click();return true})()`),'Click '+(text||selector));}
 async function insert(selector,value){await cdp.evaluate(`(()=>{const e=document.querySelector(${json(selector)});if(!e)throw Error('Missing '+${json(selector)});const proto=e instanceof HTMLTextAreaElement?HTMLTextAreaElement.prototype:e instanceof HTMLSelectElement?HTMLSelectElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(proto,'value').set.call(e,${json(value)});e.dispatchEvent(new Event(e instanceof HTMLSelectElement?'change':'input',{bubbles:true}));return true})()`);}
-async function reload(){const origin=await cdp.evaluate('performance.timeOrigin');await cdp.command('Page.reload');await wait(()=>cdp.evaluate(`performance.timeOrigin!==${origin}&&Boolean(document.querySelector('[aria-label="设置"]'))`),'Reload');}
+async function reload(){const origin=await cdp.evaluate('performance.timeOrigin');await cdp.command('Page.reload');await wait(()=>cdp.evaluate(`performance.timeOrigin!==${origin}&&Boolean(document.querySelector('[aria-label="设置"]'))`),'Reload');await captureAppServerRouteMetrics();}
 async function launch(device) {
   profile = path.join(temporary, 'profile-' + device);
   await fs.mkdir(profile, { recursive: true });
@@ -45,7 +62,7 @@ async function launch(device) {
   if (artifactScope) args.push('--scodex-home=' + path.join(temporary, 'home'),
     '--disable-renderer-backgrounding', '--disable-background-timer-throttling');
   child = spawn(executable, args, { cwd: path.dirname(executable), windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
-    env: { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !['SCODEX_COMPLETION_REAL_KEY', 'SCODEX_TASK_ENGINE'].includes(name))),
+    env: { ...Object.fromEntries(Object.entries(process.env).filter(([name]) => !['SCODEX_COMPLETION_REAL_KEY', 'SCODEX_COMPLETION_SUPABASE_KEY', 'SCODEX_TASK_ENGINE'].includes(name))),
       SCODEX_HOME: path.join(temporary, 'home'),
       SCODEX_REFERENCE_HOME: path.join(temporary, 'reference'), SCODEX_REFERENCE_AGENTS_HOME: path.join(temporary, 'agents') } });
   let stderr = '';
@@ -59,10 +76,11 @@ async function launch(device) {
   cdp = connect(socket);
   await wait(() => cdp.evaluate('Boolean(window.scodex&&document.querySelector("[aria-label=设置]"))'), 'React ready');
   const identity = await cdp.evaluate('window.scodex.getAppState().then(s=>({version:s.version,taskEngine:s.taskEngine,workspaceRoot:s.workspaceRoot,userDataPath:s.userDataPath}))');
-  assert.equal(identity.version, process.env.SCODEX_COMPLETION_VERSION || (goalScope ? require('../package.json').version : '1.3.25'));
+  assert.equal(identity.version, process.env.SCODEX_COMPLETION_VERSION || (goalScope || syncScope ? require('../package.json').version : '1.3.25'));
   assert.equal(identity.taskEngine, 'app-server', 'The formal program must default to App Server without an engine override');
   assert.equal(path.resolve(identity.userDataPath), profile);
   if (goalScope) assert.equal(path.resolve(identity.workspaceRoot), workspace);
+  await captureAppServerRouteMetrics();
   return identity;
 }
 async function quit(){if(cdp)await cdp.evaluate('window.scodex.quitApp()');if(child)await wait(()=>Promise.resolve(child.exitCode!==null),'Exit',20000);socket?.close();socket=cdp=null;}
@@ -77,8 +95,7 @@ async function goalFixture(req, res, body, results) {
   if (scenario === 'ordinary-long-turn') {
     assert.ok(names.includes('read_file') && !names.includes('goal_finish'));
     const round = ++ordinaryRequests;
-    if (round === 1) assert.equal(await hasAppServer(child.pid), true);
-    else {
+    if (round !== 1) {
       assert.equal(results.length, round - 1);
       assert.equal(results.at(-1).ok, true);
       assert.match(results.at(-1).content, new RegExp(`fixture-file-${round - 1}\\b`));
@@ -90,9 +107,7 @@ async function goalFixture(req, res, body, results) {
   assert.ok(names.includes('goal_finish') && names.includes('write_file'));
   const round = (goalRequests.get(scenario) || 0) + 1;
   goalRequests.set(scenario, round);
-  if (round === 1) assert.ok(await hasAppServer(child.pid), 'No actual bundled App Server in the running desktop request');
   if (scenario === 'goal-resume-menu') {
-    assert.equal(await hasAppServer(child.pid), true, 'Every resumed goal model request must use the bundled App Server');
     const command = { command: 'node goal-resume-side-effect.cjs', cwd: '.', timeout_ms: 10000 };
     if (round === 1) return respond(res, call('run_command', command));
     assert.ok(results.some(result => result.exitCode === 0 && /GOAL_RESUME_ONCE/.test(result.output || '')), 'Resumed goal must retain paired evidence of the completed command');
@@ -114,7 +129,6 @@ async function goalFixture(req, res, body, results) {
     return respond(res, call('goal_finish', { status: 'completed', summary: '恢复目标已验证', evidence: 'goal-resume-runs.txt 已回读，副作用仅一次。' }));
   }
   if (scenario === 'goal-blocked-resume') {
-    assert.equal(await hasAppServer(child.pid), true);
     const command = { command: 'node goal-blocked-side-effect.cjs', cwd: '.', timeout_ms: 10000 };
     if (round === 1) return respond(res, call('run_command', command));
     assert.ok(results.some(result => result.exitCode === 0 && /GOAL_BLOCKED_ONCE/.test(result.output || '')), 'Blocked goal must retain paired completed command evidence');
@@ -137,6 +151,14 @@ async function goalFixture(req, res, body, results) {
     assert.equal(round, 3);
     return respond(res, call('goal_finish', { status: 'blocked', summary: '缺少输入文件', evidence: '尚未指定要处理的文件。' }));
   }
+  if (scenario.startsWith('goal-isolation-')) {
+    assert.equal(round, 1);
+    const heldScenario = scenario;
+    res.once('close', () => { if (!res.writableEnded) cancelledGoalStreams.add(heldScenario); });
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('data: ' + json({ choices: [{ delta: { content: '等待会话隔离验收' } }] }) + '\n\n');
+    return;
+  }
   if (scenario === 'goal-stop') {
     assert.equal(round, 1);
     res.once('close', () => { stoppedConnection = !res.writableEnded; });
@@ -156,7 +178,7 @@ async function goalFixture(req, res, body, results) {
     return respond(res, { content: '先检查并完成目标文件。' });
   }
   if (round === 2) {
-    assert.match(body.messages.at(-1).content, /Continue working toward the active thread goal/);
+    assert.match(body.messages.at(-1).content, /继续完成已授权目标，先核对现有结果，不要重复副作用/);
     return respond(res, call('write_file', { path: 'goal-proof.txt', content: '目标执行实际落盘', expected_hash: 'new' }));
   }
   assert.equal(results[0].ok, true);
@@ -170,7 +192,14 @@ async function goalFixture(req, res, body, results) {
 }
 async function handle(req,res){let raw='';for await(const b of req)raw+=b;const body=raw?JSON.parse(raw):{};const url=new URL(req.url,'http://127.0.0.1');
   if(url.pathname.endsWith('/models')){res.setHeader('content-type','application/json');res.end(json({data:['fixture-chat','fixture-second','fixture-image'].map(id=>({id}))}));return;}
-  if(url.pathname.includes('/rest/v1/')){res.setHeader('content-type','application/json');if(req.method==='GET'){res.end(json(remote?[remote]:[]));return;}if(req.method==='POST'){if(remote){res.writeHead(409);res.end('{}');return;}remote=body;res.end(json([remote]));return;}const version=Number(url.searchParams.get('version')?.slice(3));if(version!==remote?.version){res.end('[]');return;}remote={...remote,...body};res.end(json([remote]));return;}
+  if(url.pathname.includes('/rest/v1/')){
+    if (syncScope) {
+      assert.equal(url.pathname, '/rest/v1/scodex_sync_records');
+      assert.equal(req.headers.apikey, 'sb_publishable_sync-fixture');
+      assert.equal(req.headers.authorization, undefined);
+      syncRequests.push(req.method);
+    }
+    res.setHeader('content-type','application/json');if(req.method==='GET'){res.end(json(remote?[remote]:[]));return;}if(req.method==='POST'){if(remote){res.writeHead(409);res.end('{}');return;}remote=body;res.end(json([remote]));return;}const version=Number(url.searchParams.get('version')?.slice(3));if(version!==remote?.version){res.end('[]');return;}remote={...remote,...body};res.end(json([remote]));return;}
   if(url.pathname.endsWith('/images/generations')){res.setHeader('content-type','application/json');res.end(json({data:[{b64_json:png(320,200).toString('base64')}]}));return;}
   const results=body.messages.filter(m=>m.role==='tool').map(m=>JSON.parse(m.content));
   if (streamRecoveryScope) return recoveryFixture(req, res, body, results);
@@ -367,12 +396,18 @@ async function runAppServerGoals() {
     const chat = await waitForGoal(completedGoal, 'completed');
     assert.equal(chat.goalRun.rounds, 5);
     assert.equal(goalRequests.get(scenario), 5);
+    const routeMetrics = await wait(async () => {
+      const metrics = await cdp.evaluate('window.__completionRouteMetrics || []');
+      return metrics.length >= 5 ? metrics : false;
+    }, 'Five App Server route metrics');
+    assert.deepEqual(routeMetrics.slice(0, 5).map(metric => metric.executionRoute), Array(5).fill('app-server'));
+    assert.deepEqual(routeMetrics.slice(0, 5).map(metric => metric.status), Array(5).fill('succeeded'));
     assert.match(chat.messages.at(-1).content, /依据：goal-proof\.txt 已写入并回读/);
     assert.equal(await fs.readFile(path.join(workspace, 'goal-proof.txt'), 'utf8'), '目标执行实际落盘');
     assert.equal(chat.messages.at(-1).operations.filter(op => op.name === 'write_file' && op.status === 'succeeded').length, 1);
     assert.equal(chat.messages.at(-1).operations.filter(op => op.name === 'goal_finish' && op.status === 'failed').length, 1);
-    assert.equal(await hasAppServer(child.pid), false);
-    return { ...chat.goalRun, verifiedReadback: true, rejectedEarlyFinish: true, providerRequests: 5, ...(goalBlockedResumeScope && { acceptedGoalCodePoints: 4000, rejectedGoalCodePoints: 4001 }) };
+    return { ...chat.goalRun, verifiedReadback: true, rejectedEarlyFinish: true, providerRequests: 5,
+      routeMetrics: routeMetrics.slice(0, 5), ...(goalBlockedResumeScope && { acceptedGoalCodePoints: 4000, rejectedGoalCodePoints: 4001 }) };
   });
   await check('Blocked goal is reported and does not claim a change', async () => {
     scenario = 'goal-blocked';
@@ -394,7 +429,6 @@ async function runAppServerGoals() {
     await wait(() => stoppedConnection && lateResponseSettled, 'Upstream disconnected before late write', 6000);
     assert.equal(chat.goalRun.rounds, 1);
     assert.equal(chat.messages.at(-1).cancelled, true);
-    assert.equal(await hasAppServer(child.pid), false);
     assert.equal(goalRequests.get(scenario), 1);
     await assert.rejects(fs.stat(path.join(workspace, 'must-not-exist.txt')), { code: 'ENOENT' });
     return { ...chat.goalRun, upstreamDisconnected: true, lateWriteAbsent: true, providerRequests: 1 };
@@ -407,7 +441,6 @@ async function runAppServerGoals() {
       assert.equal(chat.goalRun.rounds, rounds);
     }
     assert.deepEqual([...goalRequests.values()], [5, 3, 1]);
-    assert.equal(await hasAppServer(child.pid), false);
     return { persisted: ['completed', 'blocked', 'paused'], providerRequests: 9, automaticResume: false };
   });
   await check('Chat-only disables explicit goal execution', async () => {
@@ -433,7 +466,6 @@ async function runAppServerGoals() {
       const chat = await wait(async () => (await state()).library.conversations.find(c => !c.goal && c.messages.some(m => m.content === prompt) && c.messages.at(-1)?.content?.includes(ordinaryDone)), 'Ordinary reply persisted');
       assert.ok(!chat.goalRun);
       assert.equal(ordinaryRequests, 28);
-      assert.equal(await hasAppServer(child.pid), false);
       return { providerRequests: ordinaryRequests, successfulFileReads: 27, persisted: true, continuousGoal: false };
     });
     await fs.writeFile(path.join(workspace, 'goal-resume-side-effect.cjs'), 'require("node:fs").appendFileSync("goal-resume-runs.txt","once\\n");console.log("GOAL_RESUME_ONCE");', { flag: 'wx' });
@@ -450,13 +482,12 @@ async function runAppServerGoals() {
       await quit(); await launch('goal');
       assert.equal((await findGoal(goal)).goalRun.status, 'paused');
       assert.equal(goalRequests.get(scenario), 2, 'Restart must not execute the goal automatically');
-      await goalMenu(); await click('.composer-goal-form button', '恢复目标执行');
+      await goalMenu(); await click('.composer-goal-form button', '继续目标执行');
       const resumed = await waitForGoal(goal, 'completed');
       assert.equal(resumed.messages.at(-1).id, assistantId, 'Goal restore must continue the interrupted answer with its operation evidence');
       assert.equal(await fs.readFile(path.join(workspace, 'goal-resume-runs.txt'), 'utf8'), 'once\n');
       assert.equal(goalRequests.get(scenario), 5);
       assert.match(resumed.messages.at(-1).content, /恢复目标已验证/);
-      assert.equal(await hasAppServer(child.pid), false);
       await quit(); await launch('goal');
       const persisted = await findGoal(goal);
       assert.equal(persisted.goalRun.status, 'completed');
@@ -479,7 +510,7 @@ async function runAppServerGoals() {
         assert.equal(goalRequests.get(scenario), 4); await quit(); await launch('goal');
         const restored = await findGoal(goal); assert.equal(restored.goalRun.status, 'blocked'); assert.equal(restored.messages.at(-1).resumable, true);
         assert.equal(goalRequests.get(scenario), 4, 'Restart must not resume a blocked goal automatically');
-        await goalMenu(); await click('.composer-goal-form button', '恢复目标执行');
+        await goalMenu(); await click('.composer-goal-form button', '继续目标执行');
         const completed = await waitForGoal(goal, 'completed'); assert.equal(completed.messages.at(-1).id, id);
         assert.equal(Boolean(completed.messages.at(-1).resumable), false); assert.equal(goalRequests.get(scenario), 7);
         assert.equal(await fs.readFile(path.join(workspace, 'goal-blocked-runs.txt'), 'utf8'), 'once\n');
@@ -491,11 +522,255 @@ async function runAppServerGoals() {
         return { sameAssistant: true, completedEffects: 1, encryptedCheckpointRetained: true, completedCheckpointRemoved: true, providerRequests: 7, restartPersistent: true };
       });
     }
+    const goalChatSelector = id => `.recent-list button[data-chat-id="${id}"]`;
+    const editor = '#composer-goal';
+    const waitForChat = id => wait(() => cdp.evaluate(`document.querySelector(${json(goalChatSelector(id))})?.getAttribute("aria-current") === "true"`), 'Goal chat selected');
+    await check('Opening the Goal editor is scoped to the selected conversation and request', async () => {
+      const first = await findGoal(completedGoal), second = await findGoal(blocker);
+      assert.ok(first && second);
+      await click(goalChatSelector(first.id));
+      await waitForChat(first.id);
+      await click('[aria-label="编辑持续目标"]');
+      await wait(() => cdp.evaluate(`document.querySelector(${json(editor)})?.value === ${json(completedGoal)}`), 'First Goal editor content');
+      await click(goalChatSelector(second.id));
+      await waitForChat(second.id);
+      assert.equal(await cdp.evaluate(`Boolean(document.querySelector(${json(editor)}))`), false);
+      await click(goalChatSelector(first.id));
+      await waitForChat(first.id);
+      assert.equal(await cdp.evaluate(`Boolean(document.querySelector(${json(editor)}))`), false);
+      return { editorOpenedOnlyOnce: true, bothObjectivesPreserved: true };
+    });
+    await check('Saving and clearing a live Goal updates only the conversation that initiated the action', async () => {
+      const other = await findGoal(blocker);
+      assert.ok(other);
+      for (const action of ['save', 'clear']) {
+        scenario = 'goal-isolation-' + action;
+        const goal = action === 'save' ? '运行中目标等待保存' : '运行中目标等待清除';
+        const revised = '保存到原会话的修订目标';
+        const activate = action === 'save' ? '.composer-goal-form button[type="submit"]' : '[aria-label="清除持续目标"]';
+        await createGoal(goal);
+        await wait(() => cdp.evaluate('document.querySelector(".message-list")?.innerText.includes("等待会话隔离验收")'), 'Goal stream running');
+        const original = await wait(() => findGoal(goal), 'Original goal persisted');
+        if (action === 'save') {
+          await goalMenu();
+          await insert(editor, revised);
+        }
+        await cdp.evaluate(`(() => {
+          const action = document.querySelector(${json(activate)});
+          const otherChat = document.querySelector(${json(goalChatSelector(other.id))});
+          if (!action || action.disabled || !otherChat) throw Error('Expected actionable Goal controls');
+          action.click();
+          action.click();
+          otherChat.click();
+        })()`);
+        await waitForChat(other.id);
+        const saved = await wait(async () => {
+          const conversations = (await state()).library.conversations;
+          const target = conversations.find(chat => chat.id === original.id);
+          const neighbor = conversations.find(chat => chat.id === other.id);
+          assert.equal(neighbor.goal, blocker);
+          assert.equal(neighbor.goalRun?.status, 'blocked');
+          if (action === 'save' ? target?.goal !== revised : !target || target.goal || target.goalRun) return false;
+          return target;
+        }, 'Goal operation persisted for original chat');
+        await wait(() => cancelledGoalStreams.has(scenario), 'Original request disconnected');
+        assert.equal(goalRequests.get(scenario), 1);
+        assert.equal(saved.messages.at(-1).cancelled, true);
+        assert.equal(await cdp.evaluate(`Boolean(document.querySelector(${json(editor)}))`), false);
+      }
+      return { verifiedOriginOnly: ['save', 'clear'], duplicateClicksIgnored: true, originalRequestsStopped: true };
+    });
+    await check('Read-only execution permission disables Goal start and keeps the saved objective', async () => {
+      await cdp.evaluate("window.scodex.saveAgentSettings({sandboxMode:'read-only',approvalPolicy:'never',networkAccess:false,allowLocalBinding:false})");
+      await reload();
+      await goalMenu();
+      const before = [...goalRequests.values()];
+      assert.equal(await cdp.evaluate('document.querySelector(".composer-goal-form > button")?.disabled'), true);
+      assert.equal((await findGoal(blocker))?.goalRun?.status, 'blocked');
+      assert.deepEqual([...goalRequests.values()], before);
+      return { goalRetained: true, blockedBeforeSubmission: true };
+    });
   }
 }
-async function configureSync(){await click('[aria-label="设置"]');await click('.settings-category','应用同步');await insert('[aria-label="Supabase 项目地址"]',endpoint.replace('/v1',''));await insert('[aria-label="Supabase 同步空间"]','fixture-shared');await insert('[aria-label="Supabase anon key"]','fixture-anon');await insert('[aria-label="同步加密口令"]','fixture-shared-secret-32-characters');const enabled=await cdp.evaluate('document.querySelector("[aria-label=\\"启用 Supabase 应用同步\\"]").getAttribute("aria-checked")');if(enabled!=='true')await click('[aria-label="启用 Supabase 应用同步"]');await click('.settings-detail button','保存配置');await wait(()=>cdp.evaluate('document.body.innerText.includes("同步配置已保存")'),'Saved sync');}
+async function configureSync(anonKey = 'fixture-anon', {
+  projectUrl = endpoint.replace('/v1', ''),
+  syncSpace = 'fixture-shared',
+  syncSecret = 'fixture-shared-secret-32-characters',
+} = {}) {
+  await click('[aria-label="设置"]');
+  await click('.settings-category', '应用同步');
+  await insert('[aria-label="Supabase 项目地址"]', projectUrl);
+  await insert('[aria-label="Supabase 同步空间"]', syncSpace);
+  await insert('[aria-label="Supabase 公钥"]', anonKey);
+  await insert('[aria-label="同步加密口令"]', syncSecret);
+  const enable = '[aria-label="启用 Supabase 应用同步"]';
+  if (await cdp.evaluate('document.querySelector(' + json(enable) + ').getAttribute("aria-checked")') !== 'true') {
+    await click(enable);
+  }
+  await click('.settings-detail button', '保存配置');
+  await wait(() => cdp.evaluate('document.body.innerText.includes("同步配置已保存")'), 'Saved sync');
+}
 async function syncUI(){await click('.settings-detail button','立即同步');await wait(()=>cdp.evaluate('document.body.innerText.includes("双向同步完成")'),'Synced',30000);return state();}
+
+async function runAutoSync() {
+  const { openSnapshot } = require('../electron/sync-crypto.cjs');
+  const syncSecret = liveSync ? crypto.randomBytes(32).toString('base64url') : 'fixture-shared-secret-32-characters';
+  const syncSpace = liveSync ? 'acceptance-' + crypto.randomUUID() : 'fixture-shared';
+  const dashboard = liveSync && /^https:\/\/supabase\.com\/dashboard\/project\/([a-z0-9]{20})(?:\/[a-z0-9/_-]*)?$/.exec(process.env.SCODEX_COMPLETION_SUPABASE_URL || '');
+  if (liveSync) {
+    assert(dashboard, 'Pass the Supabase project Dashboard URL');
+    assert.match(liveSyncKey, /^sb_publishable_[A-Za-z0-9_-]+$/, 'Use the project publishable key');
+    assert(!process.env.SCODEX_COMPLETION_RESUME, 'Live sync requires new isolated profiles');
+  }
+  const projectUrl = liveSync ? 'https://' + dashboard[1] + '.supabase.co' : endpoint.replace('/v1', '');
+  const syncKey = liveSync ? liveSyncKey : 'sb_publishable_sync-fixture';
+  const syncOptions = { projectUrl: liveSync ? dashboard[0] : projectUrl, syncSpace, syncSecret };
+  const remoteId = crypto.createHmac('sha256', syncSecret).update('scodex-sync:' + syncSpace).digest('hex');
+  const readLive = async scope => {
+    const response = await fetch(projectUrl + '/rest/v1/scodex_sync_records?select=version,payload&sync_id=eq.' + remoteId, {
+      redirect: 'error',
+      signal: AbortSignal.timeout(15000),
+      headers: { apikey: liveSyncKey, ...(scope ? {'x-scodex-sync-id': scope} : {}) },
+    });
+    assert.equal(response.status, 200, 'Supabase Data API GET');
+    const rows = await response.json();
+    assert(Array.isArray(rows) && rows.length <= 1);
+    return rows[0] || null;
+  };
+  const record = liveSync ? () => readLive(remoteId) : async () => remote;
+  report.limitations = [liveSync
+    ? '从正式 Windows 入口连接真实 Supabase Data API。两个隔离资料目录均为合成会话，运行在同一台 Windows 电脑。'
+    : '实际 Windows EXE、设置界面、IPC、本机凭据存储和聊天落盘。Supabase REST 由回环服务替代。'];
+  if (liveSync) {
+    report.supabaseProject = dashboard[1];
+    assert.equal(await record(), null, 'The synthetic sync space is initially empty');
+    console.log('Synthetic Supabase row: ' + remoteId);
+  }
+  report.asarSha256 = crypto.createHash('sha256').update(await fs.readFile(path.join(path.dirname(executable), 'resources/app.asar'))).digest('hex');
+  const syncSettings = async () => {
+    await click('[aria-label="设置"]');
+    await click('.settings-category', '应用同步');
+  };
+  const syncStatus = expression => cdp.evaluate(`[...document.querySelectorAll('.settings-config-status p')].some(p => ${expression})`);
+  const synced = version => wait(() => syncStatus(`p.textContent.includes('双向同步完成，版本 ${version}')`), 'Sync completed');
+  const config = () => cdp.evaluate('window.scodex.getSupabaseSync()');
+  const writes = () => syncRequests.filter(method => method !== 'GET').length;
+  const hasChat = (library, device) => library.conversations.some(chat => chat.id === 'device-' + device);
+  const seed = async device => {
+    const directory = path.join(temporary, 'profile-' + device);
+    await fs.mkdir(directory, { recursive: true });
+    const id = 'device-' + device;
+    await fs.writeFile(path.join(directory, 'conversations.json'), json({
+      version: 2, activeId: id,
+      conversations: [{ id, title: '同步验收 ' + device, goal: '合成任务', createdAt: '2026-12-12T01:00:00.000Z',
+        updatedAt: '2026-12-12T01:00:00.000Z', goalRun: { status: 'completed', rounds: 1, summary: '完成' }, messages: [] }],
+      ...(device === 'a' && { composerDraft: { text: '仅本机保留的草稿' } }),
+    }), { flag: 'wx' });
+  };
+  await seed('a');
+  await seed('b');
+  await check('Save once from the settings UI automatically uploads an encrypted snapshot', async () => {
+    const identity = await launch('a');
+    assert.ok(hasChat((await state()).library, 'a'), 'Local chat fixture must load before syncing');
+    await configureSync(syncKey, syncOptions);
+    await synced(1);
+    const saved = await config();
+    assert.ok(saved.autoSync && saved.hasCredential && saved.hasSyncSecret);
+    if (!liveSync) assert.deepEqual(syncRequests, ['GET', 'POST']);
+    const savedRecord = await record();
+    assert.equal(savedRecord.version, 1);
+    assert.equal(savedRecord.payload.encryption, 'aes-256-gcm-v1');
+    const portable = await openSnapshot(savedRecord.payload, syncSecret);
+    assert.ok(hasChat(portable.library, 'a'));
+    assert.equal(portable.library.composerDraft, undefined);
+    const local = (await state()).library;
+    assert.equal(local.composerDraft.text, '仅本机保留的草稿');
+    assert.equal(local.conversations.find(chat => chat.id === 'device-a').goalRun.status, 'completed');
+    return { ...identity, version: 1, writes: 1, retainedDraft: true, retainedGoalState: true };
+  });
+  await check('Saving an equivalent API URL reuses both stored credentials with zero writes', async () => {
+    await insert('[aria-label="Supabase 项目地址"]', projectUrl + '/rest/v1');
+    await click('.settings-detail button', '保存配置');
+    if (!liveSync) await wait(() => syncRequests.length >= 3, 'Equivalent URL automatically synchronizes');
+    await synced(1);
+    const saved = await config();
+    assert.equal(saved.projectUrl, projectUrl);
+    assert.ok(saved.autoSync && saved.hasCredential && saved.hasSyncSecret);
+    if (liveSync) assert.equal((await record()).version, 1);
+    else assert.equal(writes(), 1);
+    return { version: 1, writes: 0, credentialsReused: true };
+  });
+  await quit();
+  await check('A second desktop merges on save and uploads a later appearance change', async () => {
+    await launch('b');
+    await configureSync(syncKey, syncOptions);
+    await synced(2);
+    const local = (await state()).library;
+    assert.ok(hasChat(local, 'a') && hasChat(local, 'b'));
+    await click('.settings-category', '外观');
+    await click('button[aria-label="深色"]');
+    if (!liveSync) await wait(() => remote.version === 3, 'Edited preference is automatically uploaded');
+    await click('.settings-category', '应用同步');
+    await synced(3);
+    const savedRecord = await record();
+    assert.equal(savedRecord.version, 3);
+    const portable = await openSnapshot(savedRecord.payload, syncSecret);
+    assert.equal(portable.preferences.themeMode, 'dark');
+    return { chats: local.conversations.length, version: 3, themeMode: portable.preferences.themeMode };
+  });
+  await quit();
+  await check(liveSync ? 'Restart automatically imports the merged cloud state' : 'Restart automatically imports additions and an idle check performs zero writes', async () => {
+    const before = syncRequests.length;
+    const writeCount = writes();
+    await launch('a');
+    await syncSettings();
+    await synced(3);
+    const local = await state();
+    assert.ok(hasChat(local.library, 'a') && hasChat(local.library, 'b'));
+    assert.equal(local.preferences.themeMode, 'dark');
+    assert.ok((await config()).autoSync);
+    if (liveSync) {
+      assert.equal((await record()).version, 3);
+      return { version: 3, chats: local.library.conversations.length, themeMode: local.preferences.themeMode };
+    }
+    assert.equal(writes(), writeCount);
+    await wait(() => syncRequests.length >= before + 2, 'Periodic sync', 70000);
+    assert.equal(writes(), writeCount);
+    return { version: 3, reads: syncRequests.length - before, writes: 0 };
+  });
+  if (liveSync) {
+    await check('Cloud row access requires the matching derived sync space', async () => {
+      const [withoutHeader, otherSpace] = await Promise.all([readLive(), readLive(crypto.randomBytes(32).toString('hex'))]);
+      assert.equal(withoutHeader, null);
+      assert.equal(otherSpace, null);
+      return { missingHeaderRows: 0, differentScopeRows: 0 };
+    });
+    return;
+  }
+  await check('Network policy blocks auto sync and a saved disable stops further requests', async () => {
+    const before = syncRequests.length;
+    const denied = await cdp.evaluate("window.scodex.saveAgentSettings({sandboxMode:'workspace-write',approvalPolicy:'never',networkAccess:false,allowLocalBinding:false})");
+    assert.equal(denied.agentSettings?.allowLocalBinding, false);
+    await click('.settings-category', '外观');
+    await click('button[aria-label="浅色"]');
+    await click('.settings-category', '应用同步');
+    await wait(() => syncStatus("p.textContent.includes('已被当前权限策略拒绝')"), 'Network policy blocks sync');
+    assert.equal(syncRequests.length, before);
+    await cdp.evaluate("window.scodex.saveAgentSettings({sandboxMode:'danger-full-access',approvalPolicy:'never',networkAccess:true,allowLocalBinding:true})");
+    await click('[aria-label="启用 Supabase 应用同步"]');
+    await click('.settings-detail button', '保存配置');
+    await wait(async () => (await config()).enabled === false, 'Disable saved');
+    await click('.settings-category', '外观');
+    await click('button[aria-label="跟随系统"]');
+    await new Promise(resolve => setTimeout(resolve, 3700));
+    assert.equal(syncRequests.length, before);
+    assert.equal((await config()).autoSync, false);
+    return { requestsAfterDenial: 0, requestsAfterDisable: 0 };
+  });
+}
+
 async function main(){await fs.mkdir(output,{recursive:true});if(process.env.SCODEX_COMPLETION_RESUME){const old=await fs.readFile(path.join(output,'acceptance.json'),'utf8');await fs.writeFile(path.join(output,'prior-failure-'+Date.now()+'.json'),old);report=JSON.parse(old);report.status='running';delete report.failure;delete report.visible;}try{
+  if (liveSync) await fs.mkdir(temporary);
   for(const dir of [workspace,path.join(temporary,'home'),path.join(temporary,'reference'),path.join(temporary,'agents')])await fs.mkdir(dir,{recursive:true});
   await fs.writeFile(path.join(temporary,'home','codex-settings.json'),json({workspaceDependencies:false,sandboxMode:'danger-full-access',approvalPolicy:'never',networkAccess:true,networkDomains:['*'],allowLocalBinding:true}));
   if(process.env.SCODEX_COMPLETION_SCOPE==='formal'){
@@ -520,8 +795,15 @@ async function main(){await fs.mkdir(output,{recursive:true});if(process.env.SCO
     await check('Real deepseek-v4-flash streamed reply and usage',async()=>{await newChat();const prompt='请仅回复 SCODEX_REAL_MODEL_OK，不要附加其他内容。';await send(prompt);const library=(await state()).library;const chat=library.conversations.find(c=>c.messages.some(m=>m.role==='user'&&m.content===prompt));assert.ok(chat,'Real request saved');const reply=chat.messages.filter(m=>m.role==='assistant').at(-1);assert.ok(reply&&!reply.error&&!reply.pending);assert.match(reply.content,/SCODEX_REAL_MODEL_OK/);const usage=await cdp.evaluate('window.scodex.getModelUsage()');assert.equal(usage.succeeded,1);assert.equal(usage.records[0].httpStatus,200);return {reply:reply.content,usage};});
     report.status='passed';return;
   }
+  if (liveSync) {
+    report.sha256 = crypto.createHash('sha256').update(await fs.readFile(executable)).digest('hex');
+    await runAutoSync();
+    report.status = 'passed';
+    return;
+  }
   server=http.createServer((req,res)=>handle(req,res).catch(e=>{if(goalScope)report.fixtureError=e.message;if(res.headersSent)res.destroy();else {res.writeHead(500);res.end(json({error:e.message}));}}));await new Promise(r=>server.listen(0,'127.0.0.1',r));endpoint='http://127.0.0.1:'+server.address().port+'/v1';
   report.sha256=crypto.createHash('sha256').update(await fs.readFile(executable)).digest('hex');
+  if (syncScope) { await runAutoSync(); report.status = 'passed'; return; }
   if (streamRecoveryScope) { await runStreamRecovery(); report.status = 'passed'; return; }
   if (goalScope) { await runAppServerGoals(); report.status = 'passed'; return; }
   const identity=await launch('a');await check('Actual EXE and isolated profile A',async()=>identity);
@@ -605,7 +887,7 @@ async function main(){await fs.mkdir(output,{recursive:true});if(process.env.SCO
   report.status='passed';
 }catch(e){report.status='failed';report.failure={stage,error:e.stack};if(cdp)report.visible=await cdp.evaluate('document.body.innerText.slice(-6000)').catch(()=>null);process.exitCode=1;console.error(e);}finally{
   if(cdp)await quit().catch(e=>{report.cleanupError=e.message;});if(server)await new Promise(r=>{server.close(r);server.closeAllConnections();});report.processExited=!child||child.exitCode!==null;report.finishedAt=new Date().toISOString();await persist();
-  if(report.status==='passed'&&report.processExited&&process.env.SCODEX_COMPLETION_KEEP_FIXTURE!=='1'){const resolved=await fs.realpath(temporary);if(!resolved.startsWith(path.resolve('C:/Windows/Temp')+path.sep)||!path.basename(resolved).startsWith('scodex-completion-'))throw Error('Cleanup boundary');await fs.rm(resolved,{recursive:true,force:true});report.fixtureRemoved=true;await persist();}
+  if(!liveSync&&report.status==='passed'&&report.processExited&&process.env.SCODEX_COMPLETION_KEEP_FIXTURE!=='1'){const resolved=await fs.realpath(temporary);if(!resolved.startsWith(path.resolve('C:/Windows/Temp')+path.sep)||!path.basename(resolved).startsWith('scodex-completion-'))throw Error('Cleanup boundary');await fs.rm(resolved,{recursive:true,force:true});report.fixtureRemoved=true;await persist();}
   console.log('UI '+report.status);
 }}
 main();

@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createRequire } from 'node:module';
 import { inferWorkMode } from '../src/lib/work-mode-inference.js';
+import { getChatOutput, selectChatOutput } from '../src/lib/chat-output.js';
 const { requestToolsEnabled, goalInstruction, implementationProgressInstruction, continuationSource, isClearlyReadOnlyRequest, requiresToolExecution, replyMessageContext, safeHistory, desktopTaskIntent } = createRequire(import.meta.url)('../electron/chat-policy.cjs');
 
 test('normal requests automatically offer tools regardless of the obsolete execution preference', () => {
@@ -12,6 +13,23 @@ test('normal requests automatically offer tools regardless of the obsolete execu
 test('chat-only and background requests never gain local tools', () => {
   assert.equal(requestToolsEnabled({ executionEnabled: true }, { contextAccess: 'chat-only' }), false);
   for (const requestKind of ['scheduled', 'subagent']) assert.equal(requestToolsEnabled({ requestKind, executionEnabled: true }), false);
+});
+
+test('explicit delivery in chat takes priority over the suggested Office output', () => {
+  const output = getChatOutput('document');
+  assert.equal(selectChatOutput({}, output).draftOutputKind, 'document');
+  for (const draft of [
+    '请起草盘点待办。直接在会话中交付四项内容。',
+    '请仅在当前对话里给出正文。',
+    '请起草一份回复。不要调用工具。',
+  ]) {
+    assert.equal(getChatOutput('document', draft), undefined, draft);
+    assert.equal(inferWorkMode(draft), 'answer');
+  }
+  for (const draft of [
+    '根据附件生成一个可编辑的 worklog.docx，并打开核对。',
+    '生成 Word 文档。直接在会话中回复下载链接。',
+  ]) assert.equal(getChatOutput('document', draft), output, draft);
 });
 
 test('a text-only Markdown request stays in chat even when it asks for code and steps', () => {

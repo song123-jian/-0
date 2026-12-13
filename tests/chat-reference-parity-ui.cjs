@@ -97,7 +97,10 @@ async function observeFocus() {
     };
     for (const type of ['pointerdown', 'pointerup', 'click', 'focusin', 'focusout', 'keydown', 'blur', 'resize']) {
       window.addEventListener(type, event => {
-        push({ type, key: event.key, target: describe(event.target), related: describe(event.relatedTarget), active: describe(document.activeElement) });
+        const isPointer = type === 'pointerdown' || type === 'pointerup';
+        const pane = isPointer && document.querySelector('.conversation-scroll');
+        push({ type, key: event.key, target: describe(event.target), related: describe(event.relatedTarget), active: describe(document.activeElement),
+          ...(pane ? { scrollTop: pane.scrollTop, intendedSummary: event.target.closest('summary')?.parentElement.dataset.operationName } : {}) });
         const node = type === 'focusin' && event.target.closest('.workspace-chat-header-menu, .workspace-chat-header-submenu');
         if (!node) return;
         const b = node.getBoundingClientRect();
@@ -108,14 +111,21 @@ async function observeFocus() {
 }
 
 async function click(selector) {
-  await val(`document.querySelector(${q(selector)})?.scrollIntoView({container: 'nearest', block: 'nearest', behavior: 'instant'})`);
+  await val(`(() => {
+    const target = document.querySelector(${q(selector)});
+    if (!target) return false;
+    const disclosureSummary = target.matches('.transcript-disclosure > summary, .agent-plan-summary > summary');
+    target.scrollIntoView({ container: 'nearest', block: disclosureSummary ? 'center' : 'nearest', behavior: 'instant' });
+    return true;
+  })()`);
+  await nextPaint();
   const point = await until(async () => {
     const candidate = await val(`(() => {
       const el = document.querySelector(${q(selector)});
       if (!el || el.disabled || !el.getClientRects().length) return false;
       const r = el.getBoundingClientRect();
       const x = r.x + r.width / 2, y = r.y + r.height / 2, hit = document.elementFromPoint(x, y);
-      return { x, y, hit: el.contains(hit), interceptedBy: el.contains(hit) ? null : hit?.className, viewport: [innerWidth, innerHeight], scroll: [window.scrollX, window.scrollY] };
+      return { x, y, hit: el.contains(hit), interceptedBy: el.contains(hit) ? null : hit?.className, viewport: [innerWidth, innerHeight], scroll: [window.scrollX, window.scrollY], conversationScrollTop: el.closest('.conversation-scroll')?.scrollTop };
     })()`);
     report.lastClick = { selector, ...candidate };
     if (candidate && !candidate.hit) (report.repositioning ||= {})[selector] = candidate;
@@ -218,8 +228,16 @@ async function checkActivity() {
   await click(`${command} > summary`);
   assert.equal(await val(`document.querySelector(${q(command + '[open] .agent-exit-code')}).textContent`), '未记录');
   await click(`${command} > summary`);
+  await closed(command + '[open]');
   await click(`${warning} > summary`);
-  assert.equal(await val(`document.querySelector(${q(warning)}).innerText.split('已保留原聊天和已有摘要。').length`), 2);
+  await until(() => exists(`${warning}[open] .agent-operation-detail`), 'compression failure detail opens');
+  const warningDisclosure = await val(`(() => {
+    const disclosure = document.querySelector(${q(warning)});
+    const body = disclosure.querySelector('.agent-operation-body');
+    return { open: disclosure.open, detail: body.querySelector('.agent-operation-detail')?.textContent || '', text: body.innerText };
+  })()`);
+  assert.equal(warningDisclosure.open, true, JSON.stringify(warningDisclosure));
+  assert.equal(warningDisclosure.detail, '未生成新摘要。已保留原聊天和已有摘要。', JSON.stringify(warningDisclosure));
   await val(`document.querySelector(${q(activity + ' > summary')}).focus()`);
   await key('Enter', 13);
   await until(async () => !await exists(`${activity}[open]`), 'activity closes with Enter');
@@ -347,9 +365,11 @@ async function checks() {
       boxes: rows.map(el => el.getBoundingClientRect().toJSON()), title: document.querySelector('${header} .breadcrumb strong').textContent,
       header: document.querySelector('${header}').getBoundingClientRect().toJSON() };
   })()`);
-  assert.deepEqual(layout.labels, ['聊天选项', '聊天摘要', '打开第三工作台'], 'chat header exposes only the three reference controls');
+  const referenceLabels = layout.labels.filter(label => label !== '查看任务结果');
+  assert.ok(layout.labels.includes('查看任务结果'), 'the existing task results shortcut remains available');
+  assert.deepEqual(referenceLabels, ['聊天选项', '聊天摘要', '打开第三工作台'], 'chat header retains the reference controls');
   assert.equal(layout.title, title);
-  assert.equal(layout.header.height, 60);
+  assert.equal(layout.header.height, 48);
   assert.ok(layout.boxes.every(b => b.width === 28 && Math.abs(b.y - layout.boxes[0].y) < 1));
   assert.ok(Math.min(...layout.boxes.slice(1).map((b, i) => b.x - layout.boxes[i].right)) >= 4);
   record('Single-row chat header and right-aligned 28 px targets', layout);
@@ -419,7 +439,8 @@ async function checks() {
       marker = user.previousElementSibling.querySelector('time'), markerBox = marker.getBoundingClientRect(),
       copy = user.querySelector('[aria-label="复制消息"]'), time = user.querySelector('time'),
       list = document.querySelector('.message-list').getBoundingClientRect(), composer = document.querySelector('.composer-box').getBoundingClientRect();
-    return { bubbleColor: getComputedStyle(bubble).backgroundColor, list: list.toJSON(), composer: composer.toJSON(),
+    return { bubbleColor: getComputedStyle(bubble).backgroundColor, paperColor: getComputedStyle(document.querySelector('.composer-box')).backgroundColor,
+      bubbleStartRadius: getComputedStyle(bubble).borderTopLeftRadius, bubbleEndRadius: getComputedStyle(bubble).borderBottomRightRadius, list: list.toJSON(), composer: composer.toJSON(),
       opacity: getComputedStyle(copy.closest('.user-message-actions')).opacity, right: bubble.getBoundingClientRect().right - copy.getBoundingClientRect().right,
       time: time.textContent, marker: marker.textContent, dateTime: marker.dateTime,
       markerCenter: (markerBox.left + markerBox.right) / 2, markerBottom: markerBox.bottom,
@@ -427,7 +448,9 @@ async function checks() {
       operation: document.querySelector('[data-operation-name="run_command"] summary').innerText,
       images: [...user.querySelectorAll('.message-image-gallery-inline button')].map(b => b.getBoundingClientRect().toJSON()) };
   })()`);
-  assert.equal(message.bubbleColor, 'rgb(240, 243, 248)');
+  assert.notEqual(message.bubbleColor, message.paperColor);
+  assert.equal(message.bubbleStartRadius, '15px');
+  assert.equal(message.bubbleEndRadius, '5px');
   assert.equal(message.opacity, message.desktopPointer ? '0' : '1');
   assert.equal(message.time, '18:33');
   assert.equal(message.marker, '今天 18:33');
@@ -435,11 +458,35 @@ async function checks() {
   assert.ok(Math.abs(message.markerCenter - (message.list.left + message.list.right) / 2) <= 1);
   assert.ok(message.markerBottom <= message.images[0].top);
   assert.ok(message.right >= 0 && message.right <= 10);
-  assert.equal(message.list.width, 780);
+  assert.equal(message.list.width, 740);
   assert.ok(Math.abs(message.list.left - message.composer.left) <= 1);
   assert.doesNotMatch(message.operation, /fixture-only/);
   assert.equal(message.images.length, 4);
   assert.ok(message.images.every((b, i) => b.width === 80 && b.height === 80 && b.y === message.images[0].y && (!i || b.left - message.images[i - 1].right === 8)));
+  const composerControls = await val(`(() => {
+    const options = document.querySelector('.composer-execution-options'), summary = options.querySelector(':scope > summary');
+    const visible = selector => Boolean(options.querySelector(selector)?.checkVisibility());
+    return { open: options.open, placeholder: document.querySelector('.composer-box textarea').placeholder,
+      modelPreview: summary.innerText, modelVisible: summary.checkVisibility(), modelModeVisible: visible('[aria-label="选择执行模型"]'),
+      routeVisible: visible('[aria-label="执行路线"]'), effortVisible: visible('[aria-label="回答深度"]'),
+      permissionVisible: document.querySelector('[aria-label="更改权限"]').checkVisibility(),
+      radius: getComputedStyle(document.querySelector('.composer-box')).borderTopLeftRadius };
+  })()`);
+  assert.equal(composerControls.open, false);
+  assert.equal(composerControls.placeholder, '向 Scodex 发送消息');
+  assert.equal(composerControls.modelVisible, true);
+  assert.equal(composerControls.modelModeVisible, false);
+  assert.equal(composerControls.routeVisible, false);
+  assert.equal(composerControls.effortVisible, false);
+  assert.equal(composerControls.permissionVisible, true);
+  assert.equal(composerControls.radius, '16px');
+  await val("document.querySelector('.composer-execution-options > summary').focus()");
+  await key('Enter', 13);
+  await until(() => exists('.composer-execution-options[open] .composer-architecture'), 'execution options open with Enter');
+  assert.equal(await val("document.querySelector('.composer-architecture').checkVisibility()"), true);
+  await key('Escape', 27);
+  await closed('.composer-execution-options[open]');
+  assert.equal(await val("document.activeElement.matches('.composer-execution-options > summary')"), true);
   await click('.message-image-gallery-inline button');
   assert.ok(await exists('.message-image-lightbox'));
   await key('Escape', 27); await until(async () => !await exists('.message-image-lightbox'), 'image preview closes');
@@ -460,7 +507,23 @@ async function checks() {
   await checkActivity();
   await checkCommandGroup();
   await checkPlanAndFailure();
-  record('Centered date above four images, keyboard copy, reply actions and 780 px column', message);
+  record('Centered date above four images, compact model controls, keyboard copy and 740 px column', { message, composerControls });
+  const jumpStart = await val('(() => { const pane = document.querySelector(".conversation-scroll"); pane.scrollTop = 0; return { scrollTop: pane.scrollTop, max: pane.scrollHeight - pane.clientHeight }; })()');
+  assert.ok(jumpStart.max > 48, 'fixture conversation must be scrollable');
+  await until(() => exists('.jump-to-latest'), 'return-to-latest button appears away from the newest message');
+  const jumpButton = await val('(() => { const button = document.querySelector(".jump-to-latest"), rect = button.getBoundingClientRect(), hit = document.elementFromPoint(rect.left + rect.width / 2, rect.top + rect.height / 2); return { label: button.getAttribute("aria-label"), width: rect.width, height: rect.height, visible: rect.top >= 0 && rect.bottom <= innerHeight, hit: button.contains(hit) }; })()');
+  assert.equal(jumpButton.label, '回到最新消息');
+  assert.equal(jumpButton.width, 38);
+  assert.equal(jumpButton.height, 38);
+  assert.equal(jumpButton.visible, true);
+  assert.equal(jumpButton.hit, true);
+  await click('.jump-to-latest');
+  await until(() => val('(() => { const pane = document.querySelector(".conversation-scroll"); return pane.scrollHeight - pane.scrollTop - pane.clientHeight < 48 && !document.querySelector(".jump-to-latest"); })()'), 'return-to-latest reaches the newest message');
+  const jumpEnd = await val('(() => { const pane = document.querySelector(".conversation-scroll"); return { distance: pane.scrollHeight - pane.scrollTop - pane.clientHeight, buttonHidden: !document.querySelector(".jump-to-latest") }; })()');
+  assert.ok(jumpEnd.distance < 48);
+  assert.equal(jumpEnd.buttonHidden, true);
+  assert.equal(await val(`document.activeElement.matches('.conversation-scroll')`), true);
+  record('Return-to-latest button restores the newest message', { initial: jumpStart, button: jumpButton, final: jumpEnd });
   await openCommandGroup();
   await val(`document.activeElement.blur(); document.querySelector(${q(commandGroup)}).scrollIntoView({container:'nearest',block:'center',behavior:'instant'})`);
   await nextPaint();
@@ -469,6 +532,18 @@ async function checks() {
 
   await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 660, deviceScaleFactor: 1, mobile: false });
   await nextPaint();
+  await click('.composer-execution-options > summary');
+  await until(() => exists('.composer-execution-options[open] .composer-architecture'), 'narrow execution options');
+  const narrowControls = await val(`(() => {
+    const box = document.querySelector('.composer-box').getBoundingClientRect();
+    const panel = document.querySelector('.composer-execution-popover').getBoundingClientRect();
+    return { box: box.toJSON(), panel: panel.toJSON(), width: innerWidth, height: innerHeight };
+  })()`);
+  assert.ok(narrowControls.panel.left >= narrowControls.box.left && narrowControls.panel.right <= narrowControls.box.right,
+    q(narrowControls));
+  assert.ok(narrowControls.panel.top >= 0 && narrowControls.panel.bottom <= narrowControls.box.bottom, q(narrowControls));
+  await key('Escape', 27);
+  await closed('.composer-execution-options[open]');
   await click(more);
   await until(() => exists(`${menu}[data-positioned]`), 'narrow menu positioned');
   const narrow = await val(`(() => {
@@ -505,7 +580,7 @@ async function checks() {
   await nextPaint();
   await click(narrowRow + ' > summary');
   assert.equal(await val(`[...document.querySelectorAll(${q(commandGroup + ' .agent-tool-operation > summary')})].every(row => row.getBoundingClientRect().height <= 26)`), true);
-  record('390 px: menu contained, no horizontal page overflow', narrow);
+  record('390 px: execution options and chat menu contained without page overflow', { ...narrow, narrowControls });
   const openings = await val('window.__parityMenuFocus');
   assert.ok(openings.length >= 4 && openings.every(b => b.left >= 0 && b.right <= b.width && b.top >= 0 && b.bottom <= b.height), q(openings));
   record('Menus receive keyboard focus only after entering the viewport', openings);

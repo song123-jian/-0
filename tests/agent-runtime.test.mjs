@@ -4,6 +4,7 @@ import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { readCompletion, runModelTask, trackWriteVerification } = require('../electron/agent-runtime.cjs');
 const { normalizeLibrary } = require('../electron/conversations.cjs');
+const { estimateContextInput } = require('../electron/context-compression.cjs');
 const { createVisualizationTools } = require('../electron/visualization-tools.cjs');
 const connection = { endpoint: 'http://127.0.0.1/v1/chat/completions', model: 'fixture', apiKey: 'test-only' };
 const tools = [{ type: 'function', function: { name: 'read_file', parameters: { type: 'object' } } }];
@@ -17,12 +18,25 @@ const toolReply = (name = 'read_file', args = '{"path":"文件.txt"}') => stream
   delta({ tool_calls: [{ index: 0, id: 'call_中文'.replace('中文', 'file'), type: 'function', function: { name, arguments: args } }] }), delta({}, 'tool_calls'),
 ]);
 
+test('GPT-6.2 Sol enforces the official output limit and preserves a lower user setting', async () => {
+  const requestedLimits = [];
+  for (const maxOutputTokens of [160_000, 32_000, 0]) {
+    await runModelTask({ connection: { ...connection, model: 'gpt-6.2-sol', maxOutputTokens }, messages: [],
+      fetchImpl: async (_url, init) => {
+        requestedLimits.push(JSON.parse(init.body).max_tokens);
+        return stream([delta({ content: '完成' }), delta({}, 'stop')]);
+      } });
+  }
+  assert.deepEqual(requestedLimits, [128_000, 32_000, 128_000]);
+});
+
 test('a role removed from a new round cannot run, and the next selector sees completed work', async () => {
   const verification = { type: 'function', function: { name: 'run_command' } };
   let committed = false;
-  const allowed = [], requested = [];
+  const allowed = [], requested = [], metrics = [];
   await runModelTask({ connection, messages: [{ role: 'system', content: 'original rules' }],
     tools: [...tools, verification],
+    emit: event => { if (event.type === 'request-metrics') metrics.push(event); },
     selectRoundControls: available => ({
       tools: available.filter(tool => tool.function.name === (committed ? 'run_command' : 'read_file')),
       instruction: committed ? 'verify' : 'collect evidence',
@@ -39,6 +53,15 @@ test('a role removed from a new round cannot run, and the next selector sees com
   assert.deepEqual(allowed, ['read_file', 'run_command']);
   assert.deepEqual(requested.map(body => body.tools.map(tool => tool.function.name)),
     [['read_file'], ['run_command'], ['run_command'], ['run_command']]);
+  assert.equal(metrics.length, requested.length);
+  for (const [index, { messages, tools }] of requested.entries()) {
+    const { toolCount, enabledToolGroups, contextCompression } = metrics[index];
+    assert.equal(toolCount, tools.length);
+    assert.deepEqual(enabledToolGroups, ['core']);
+    assert.equal(contextCompression.sentTokens, estimateContextInput(messages, tools));
+    assert.equal(contextCompression.sentTokens, contextCompression.messageTokens + contextCompression.toolTokens);
+    assert.equal(contextCompression.toolTokensIncludedInMessages, false);
+  }
   assert.equal(requested[0].messages[0].content, 'original rules\n\ncollect evidence');
   assert.equal(requested[1].messages[0].content, 'original rules\n\nverify');
   assert.match(requested[2].messages.at(-1).content, /当前模式没有开放此工具/);
@@ -346,15 +369,27 @@ test('activity persistence retains differences and exit codes but never restores
 
 
 test('compatible protocol executes only a complete explicit action and keeps raw protocol out of user text', async () => {
-  let requests = 0; let executed = 0; const deltas = [];
+  let requests = 0; let executed = 0; const deltas = [], metrics = [], bodies = [];
   const result = await runModelTask({ connection: { ...connection, toolProtocol: 'json' }, messages: [{role:'system',content:'Use project tools.'},{role:'user',content:'Read the file'}], tools,
-    emit: (event) => { if (event.type==='delta') deltas.push(event.text); },
+    emit: (event) => {
+      if (event.type === 'delta') deltas.push(event.text);
+      if (event.type === 'request-metrics') metrics.push(event);
+    },
     executeTool: async (name,args) => { executed++; assert.equal(name,'read_file');assert.equal(args.path,'中文.txt');return {ok:true,content:'真实文件'}; },
-    fetchImpl: async (_url,init) => { const body=JSON.parse(init.body);assert.equal(body.tools,undefined);assert.match(body.messages[0].content,/中转兼容执行通道/);
+    fetchImpl: async (_url,init) => { const body=JSON.parse(init.body);bodies.push(body);assert.equal(body.tools,undefined);assert.match(body.messages[0].content,/中转兼容执行通道/);
       if(requests++) { assert.equal(body.messages.at(-1).role,'user');assert.match(body.messages.at(-1).content,/真实文件/); }
       return stream([delta({content:JSON.stringify(requests===1?{type:'tool',name:'read_file',arguments:{path:'中文.txt'}}:{type:'final',content:'读取完成。'})}),delta({},'stop')]);
     } });
   assert.equal(executed,1);assert.equal(result.text,'读取完成。');assert.equal(deltas.join(''),'读取完成。');
+  assert.equal(metrics.length, bodies.length);
+  for (const [index, body] of bodies.entries()) {
+    const { toolCount, contextCompression } = metrics[index];
+    assert.equal(toolCount, 1);
+    assert.equal(contextCompression.sentTokens, estimateContextInput(body.messages));
+    assert.equal(contextCompression.sentTokens, contextCompression.messageTokens);
+    assert.ok(contextCompression.toolTokens > 0);
+    assert.equal(contextCompression.toolTokensIncludedInMessages, true);
+  }
 });
 
 test('compatible protocol rejects commentary, embedded actions and malformed JSON without execution', async () => {

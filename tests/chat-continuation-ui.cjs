@@ -10,7 +10,10 @@ const path = require('node:path');
 const { MODEL_MODES, modeField } = require('../electron/model-modes.cjs');
 const { connect, wait, freePort } = require('./agent-workflow-ui.cjs');
 const { hasAppServer } = require('./app-server-ui-process.cjs');
-const appServerPreview = true; // Retain the advanced fixture and real CLI assertions; the formal engine is unconditional.
+// The formal desktop program currently exposes Scodex's in-process App Server
+// through the chat IPC path. Keep an opt-in process assertion for the separate
+// bundled CLI preview without requiring that preview from the formal route.
+const requireBundledAppServer = process.env.SCODEX_TEST_REQUIRE_BUNDLED_APP_SERVER === '1';
 
 const [, , exeArg, reportArg] = process.argv;
 assert.ok(exeArg && reportArg, 'Expected formal executable and report path');
@@ -46,7 +49,7 @@ const permissionHandoffChat = {
 };
 const checks = [], errors = [], sockets = [];
 const launch = { child: null, page: null, port: null };
-let fixture, profile, server, pendingHandoffResponse, failureSnapshot, succeeded = false;
+let fixture, profile, server, pendingHandoffResponse, failureSnapshot, runtimeEngine = '', succeeded = false;
 const writeJson = (file, value) => fs.writeFile(file, json(value, null, 2) + '\n', { flag: 'wx' });
 const composer = kind => `[aria-label="${kind === 'detached' ? '独立窗口' : ''}输入工作内容"]`;
 const controls = (kind, name) => `[aria-label="${kind === 'detached' ? '独立窗口' : ''}${name}"]`;
@@ -70,8 +73,9 @@ async function reply(req, res) {
   let raw = '';
   for await (const chunk of req) raw += chunk;
   const body = JSON.parse(raw);
-  const appServerVerified = appServerPreview ? await hasAppServer(launch.child.pid) : false;
-  if (appServerPreview) assert.equal(appServerVerified, true, 'Every request must use the bundled App Server');
+  const appServerVerified = requireBundledAppServer ? await hasAppServer(launch.child.pid) : runtimeEngine === 'app-server';
+  if (requireBundledAppServer) assert.equal(appServerVerified, true, 'Every request must use the bundled App Server');
+  else assert.equal(appServerVerified, true, 'Every request must use the configured Scodex App Server');
   const input = json(body.messages);
   assert.equal(body.model, 'resume-fixture');
   const test = [...cases, permissionHandoff].find(item => input.includes(item.prompt));
@@ -83,7 +87,8 @@ async function reply(req, res) {
   } else assert.ok(!body.messages.some(message => message.role === 'user' && message.content === '继续'));
   const results = body.messages.filter(message => message.role === 'tool').map(message => JSON.parse(message.content));
   const order = test.requests.length;
-  test.requests.push({ order, toolResults: results.length, keptPartial: input.includes(test.partial), ...(appServerPreview ? { appServerVerified } : {}) });
+  test.requests.push({ order, toolResults: results.length, keptPartial: input.includes(test.partial), appServerVerified,
+    appServerKind: requireBundledAppServer ? 'bundled-process' : 'in-process' });
   const toolCall = { id: 'call_' + randomUUID(), type: 'function', function: {
     name: 'run_command', arguments: json({ command: commandFor(test), cwd: '.', timeout_ms: 10000 }),
   } };
@@ -152,7 +157,10 @@ async function start() {
   const main = await wait(async () => (await targets()).find(target => target.type === 'page' && target.url.includes('index.html') && !target.url.includes('workspaceWindow=')), 'Formal EXE main renderer');
   launch.page = await connectPage(main);
   await wait(() => launch.page.evaluate('Boolean(window.scodex && document.querySelector(".app-shell"))'), 'Main application ready');
-  assert.equal(await launch.page.evaluate('window.scodex.getAppState().then(s=>s.version)'), version);
+  const state = await launch.page.evaluate('window.scodex.getAppState()');
+  assert.equal(state.version, version);
+  assert.equal(state.taskEngine, 'app-server');
+  runtimeEngine = state.taskEngine;
 }
 async function close() {
   const { child, page } = launch;
@@ -253,7 +261,7 @@ async function exercise(page, test, workspace) {
   const { windowKind, id, prompt, partial, final, file, draft } = test;
   await type(page, composer(windowKind), prompt);
   await click(page, controls(windowKind, '发送消息'));
-  await wait(() => page.evaluate(`document.querySelector('.message-runtime-note')?.innerText.includes('命令')`), 'Tool-only span has readable progress prose');
+  await wait(() => page.evaluate(`document.querySelector('.assistant-message .agent-operation-group .agent-operation-title')?.innerText.includes('命令')`), 'Tool operation group has readable progress prose');
   await wait(() => page.evaluate(`document.querySelector('.assistant-message')?.innerText.includes(${json(partial)})`), 'Visible partial response');
   assert.equal(await fs.readFile(path.join(workspace, file), 'utf8'), exactFile);
   await type(page, composer(windowKind), draft);
@@ -409,7 +417,7 @@ async function main() {
     assert.equal(cases.reduce((sum, test) => sum + test.requests.length, 0), requestsBeforeAllRestart);
     await selectChat(cases[0]);
     await launch.page.command('Emulation.setDeviceMetricsOverride', { width: 1064, height: 680, deviceScaleFactor: 1, mobile: false });
-    const clipped = await launch.page.evaluate('[...document.querySelectorAll(".assistant-message-content,.message-progress,.message-runtime-note")].some(e=>e.scrollWidth>e.clientWidth+1)');
+    const clipped = await launch.page.evaluate('[...document.querySelectorAll(".assistant-message-content,.message-progress,.agent-operation-group")].some(e=>e.scrollWidth>e.clientWidth+1)');
     assert.equal(clipped, false);
     const screenshot = await launch.page.command('Page.captureScreenshot', { format: 'png' });
     await fs.writeFile(path.resolve(reportArg).replace(/\.json$/i, '.png'), Buffer.from(screenshot.data, 'base64'), { flag: 'wx' });

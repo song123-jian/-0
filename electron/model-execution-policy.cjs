@@ -69,26 +69,47 @@ function createModelWatchdog(parent) {
 
 const modelTimeout = (code, message) => Object.assign(new Error(message), { code, timeout: true, retryable: true });
 
-function createModelWorkPool(initialLimit) {
+const PRIORITY_ADVANCE_MS = 60_000;
+
+function createModelWorkPool(initialLimit, { maxWaiting = Infinity, now = () => performance.now() } = {}) {
   let limit = executionValue('subagentMaxConcurrent', initialLimit), running = 0;
   const queue = new Set();
-  const drain = () => {
-    for (const waiter of queue) {
-      if (running >= limit) break;
-      queue.delete(waiter);
-      waiter.signal?.removeEventListener('abort', waiter.stop);
+  function drain() {
+    while (running < limit) {
+      let next;
+      for (const waiter of queue) {
+        if (waiter.ready && !waiter.ready()) continue;
+        if (!next || waiter.rank < next.rank) next = waiter;
+      }
+      if (!next) return;
+      queue.delete(next);
+      next.signal?.removeEventListener('abort', next.stop);
       running++;
       let released = false;
-      waiter.resolve(() => { if (!released) { released = true; running--; drain(); } });
+      next.resolve(() => {
+        if (released) return;
+        released = true;
+        running--;
+        drain();
+      });
     }
-  };
+  }
   return {
+    drain,
     setLimit(value) { limit = executionValue('subagentMaxConcurrent', value); drain(); },
-    acquire(signal) {
+    acquire(signal, { priority, ready } = {}) {
       if (signal?.aborted) return Promise.reject(stopReason(signal));
+      if (queue.size >= maxWaiting) return Promise.reject(new Error('等待执行的任务过多，请稍后重试。'));
       return new Promise((resolve, reject) => {
-        const waiter = { resolve, signal, stop: () => { queue.delete(waiter); reject(stopReason(signal)); } };
-        queue.add(waiter); signal?.addEventListener('abort', waiter.stop, { once: true }); drain();
+        // Fixed ordering keys let a normal task aged by one minute outrank later high-priority tasks.
+        const rank = now() - (priority === 'high' ? PRIORITY_ADVANCE_MS : 0);
+        const waiter = { resolve, signal, rank, ready, stop: () => {
+          queue.delete(waiter);
+          reject(stopReason(signal));
+        } };
+        queue.add(waiter);
+        signal?.addEventListener('abort', waiter.stop, { once: true });
+        drain();
       });
     },
   };

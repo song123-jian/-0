@@ -2,9 +2,9 @@ import { McpConnections } from './mcp-connections.jsx';
 import { PluginMarketplace, ManagedPluginActions } from './plugin-marketplace.jsx';
 import { PluginMcpImport } from './plugin-mcp-import.jsx';
 import { canUseSkill } from '../lib/skill-availability.js';
-import React, { useEffect, useMemo, useState } from 'react';
+import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
-  AlertTriangle, BookOpen, CalendarClock, Check, ChevronDown, ChevronRight, Clock3, ExternalLink,
+  AlertTriangle, BookOpen, CalendarClock, Check, ChevronDown, ChevronRight, Clock3, ExternalLink, Filter,
   Files, FolderOpen, LoaderCircle, Paperclip, Pause, Pencil, Play, Plus, Puzzle, RefreshCw, Search,
   Settings, Sparkles, Trash2, X,
 } from 'lucide-react';
@@ -28,6 +28,33 @@ function displayNextRun(task) {
   if (!task.nextRunAt) return task.enabled ? '等待下次执行' : '已停用';
   try { return new Intl.DateTimeFormat('zh-CN', { timeZone: task.timezone, year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit', hourCycle: 'h23' }).format(new Date(task.nextRunAt)); }
   catch { return task.nextRunAt; }
+}
+
+function taskScheduleSummary(task) {
+  if (!task.enabled) return `已暂停 · ${frequencyLabel(task)}`;
+  if (!task.nextRunAt) return `等待下次执行 · ${frequencyLabel(task)}`;
+  const nextRun = new Date(task.nextRunAt);
+  if (!Number.isFinite(nextRun.getTime())) return displayNextRun(task);
+  try {
+    const formatter = new Intl.DateTimeFormat('en-US', {
+      timeZone: task.timezone,
+      year: 'numeric', month: 'numeric', day: 'numeric', hour: 'numeric', minute: '2-digit', hourCycle: 'h23',
+    });
+    const readParts = (date) => Object.fromEntries(formatter.formatToParts(date)
+      .filter((part) => part.type !== 'literal').map(({ type, value }) => [type, Number(value)]));
+    const nextParts = readParts(nextRun);
+    const nowParts = readParts(new Date());
+    const dateLabel = nextParts.year === nowParts.year && nextParts.month === nowParts.month && nextParts.day === nowParts.day
+      ? '今天'
+      : `${nextParts.month}月${nextParts.day}日`;
+    const timeLabel = nextParts.minute === 0
+      ? `${nextParts.hour}时`
+      : `${nextParts.hour}:${String(nextParts.minute).padStart(2, '0')}`;
+    const frequency = task.frequency === 'once' ? '仅一次' : frequencyLabel(task);
+    return `${dateLabel} ${timeLabel} · ${frequency}`;
+  } catch {
+    return `${displayNextRun(task)} · ${frequencyLabel(task)}`;
+  }
 }
 
 function defaultDate() {
@@ -146,6 +173,13 @@ export function ScheduledTasksPanel({ state, projects = [], activeProjectId = ''
   const [selectedId, setSelectedId] = useState('');
   const [editorTask, setEditorTask] = useState(undefined);
   const [runningId, setRunningId] = useState('');
+  const [searchOpen, setSearchOpen] = useState(false);
+  const [searchQuery, setSearchQuery] = useState('');
+  const [filterOpen, setFilterOpen] = useState(false);
+  const [statusFilter, setStatusFilter] = useState('all');
+  const filterWrapRef = useRef(null);
+  const filterButtonRef = useRef(null);
+  const searchButtonRef = useRef(null);
   const tasks = state?.tasks || [];
   const runs = state?.runs || [];
   const background = state?.background;
@@ -155,26 +189,86 @@ export function ScheduledTasksPanel({ state, projects = [], activeProjectId = ''
         : !background.enabled ? '仅在程序运行期间执行'
           : background.registered ? (background.inProcess ? '窗口关闭后继续执行' : background.sessionOnly ? '后台助手已启动' : 'Windows 计划任务已登记') : '等待已启用的任务';
   useEffect(() => {
-    if (!tasks.some((task) => task.id === selectedId)) setSelectedId(tasks[0]?.id || '');
-  }, [tasks, selectedId]);
-  const selected = tasks.find((task) => task.id === selectedId);
+    if (!filterOpen) return undefined;
+    const closeOnOutside = (event) => {
+      if (!filterWrapRef.current?.contains(event.target)) setFilterOpen(false);
+    };
+    const closeOnEscape = (event) => {
+      if (event.key !== 'Escape') return;
+      event.preventDefault();
+      setFilterOpen(false);
+      filterButtonRef.current?.focus();
+    };
+    document.addEventListener('pointerdown', closeOnOutside);
+    document.addEventListener('keydown', closeOnEscape, true);
+    return () => {
+      document.removeEventListener('pointerdown', closeOnOutside);
+      document.removeEventListener('keydown', closeOnEscape, true);
+    };
+  }, [filterOpen]);
   const projectName = (task) => projects.find((project) => project.id === task.projectId)?.name || (task.projectId ? '所属项目不可用' : '未绑定项目');
+  const normalizedSearch = searchQuery.trim().toLocaleLowerCase();
+  const filteredTasks = useMemo(() => tasks.filter((task) => {
+    if (statusFilter === 'enabled' && !task.enabled) return false;
+    if (statusFilter === 'paused' && task.enabled) return false;
+    if (!normalizedSearch) return true;
+    const searchable = `${task.name} ${task.prompt} ${frequencyLabel(task)} ${projectName(task)}`.toLocaleLowerCase();
+    return searchable.includes(normalizedSearch);
+  }), [tasks, statusFilter, normalizedSearch, projects]);
+  useEffect(() => {
+    if (selectedId && !filteredTasks.some((task) => task.id === selectedId)) setSelectedId('');
+  }, [filteredTasks, selectedId]);
+  const selected = filteredTasks.find((task) => task.id === selectedId);
+  const enabledTasks = filteredTasks.filter((task) => task.enabled);
+  const pausedTasks = filteredTasks.filter((task) => !task.enabled);
   const selectedRuns = runs.filter((run) => run.taskId === selectedId).slice(0, 8);
-  const saveTask = async (form, id) => id ? onUpdate(id, form) : onCreate(form);
+  const saveTask = async (form, id) => {
+    const next = id ? await onUpdate(id, form) : await onCreate(form);
+    if (!id) {
+      const created = next?.tasks?.find((task) => !tasks.some((existing) => existing.id === task.id));
+      if (created) {
+        setStatusFilter('all');
+        setSearchQuery('');
+        setSearchOpen(false);
+        setSelectedId(created.id);
+      }
+    }
+    return next;
+  };
   const runSelected = async () => {
     if (!selected) return;
     setRunningId(selected.id);
     try { await onRun(selected.id); }
     finally { setRunningId(''); }
   };
+  const renderTaskRows = (items) => items.map((task) => <button key={task.id}
+    className={`scheduled-task-item ${task.id === selectedId ? 'selected' : ''}`}
+    aria-current={task.id === selectedId ? 'true' : undefined}
+    onClick={() => setSelectedId(task.id)}>
+    <span className="scheduled-task-copy"><strong>{task.name}</strong><small>{taskScheduleSummary(task)}</small></span>
+  </button>);
   return <section className="tool-view scheduled-view">
     <aside className="scheduled-sidebar">
-      <div className="scheduled-sidebar-heading"><h1>定时任务</h1><button className="icon-button" title="刷新任务" aria-label="刷新任务" onClick={onRefresh}><RefreshCw size={16} /></button></div>
+      <div className="scheduled-sidebar-heading">
+        <h1>定时任务</h1>
+        <div className="scheduled-heading-actions">
+          <div className="scheduled-filter-wrap" ref={filterWrapRef}>
+            <button ref={filterButtonRef} className="icon-button" type="button" title="筛选任务" aria-label="筛选任务" aria-expanded={filterOpen} onClick={() => setFilterOpen((open) => !open)}><Filter size={16} /></button>
+            {filterOpen && <div className="scheduled-filter-popover" role="group" aria-label="任务状态筛选">
+              {[['all', '全部'], ['enabled', '已开启'], ['paused', '已暂停']].map(([value, label]) => <button key={value} type="button" aria-pressed={statusFilter === value} onClick={() => { setStatusFilter(value); setFilterOpen(false); }}>{label}</button>)}
+            </div>}
+          </div>
+          <button ref={searchButtonRef} className="icon-button" type="button" title={searchOpen ? '关闭搜索' : '搜索任务'} aria-label={searchOpen ? '关闭搜索' : '搜索定时任务'} aria-expanded={searchOpen} onClick={() => { setSearchOpen((open) => !open); setSearchQuery(''); }}><Search size={16} /></button>
+          <button className="icon-button" type="button" title="刷新任务" aria-label="刷新任务" disabled={backgroundBusy} onClick={onRefresh}><RefreshCw size={16} /></button>
+        </div>
+      </div>
+      {searchOpen && <label className="scheduled-search-field"><Search size={15} aria-hidden="true" /><input autoFocus type="search" aria-label="搜索定时任务" placeholder="搜索任务" value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} onKeyDown={(event) => { if (event.key === 'Escape') { event.preventDefault(); setSearchOpen(false); setSearchQuery(''); searchButtonRef.current?.focus(); } }} /><button type="button" aria-label="清除搜索" title="清除搜索" disabled={!searchQuery} onClick={() => setSearchQuery('')}><X size={14} /></button></label>}
       <button className="scheduled-new-button" onClick={() => setEditorTask(null)}><Plus size={16} />新建任务</button>
-      <div className="scheduled-list-label"><span>即将执行</span><Clock3 size={14} /></div>
-      <div className="scheduled-task-list">{tasks.map((task) => <button key={task.id} className={`scheduled-task-item ${task.id === selectedId ? 'selected' : ''}`} onClick={() => setSelectedId(task.id)}>
-        <span className={`task-status-dot ${task.enabled ? 'enabled' : ''}`} /><span className="scheduled-task-copy"><strong>{task.name}</strong><small>{displayNextRun(task)}</small><small className="scheduled-task-project">{projectName(task)}</small></span>
-      </button>)}{tasks.length === 0 && <p className="scheduled-empty-list">暂无已安排的任务</p>}</div>
+      <div className="scheduled-task-list">
+        {statusFilter !== 'paused' && enabledTasks.length > 0 && <section className="scheduled-task-group" aria-label="已开启的定时任务"><div className="scheduled-list-label">已开启</div>{renderTaskRows(enabledTasks)}</section>}
+        {statusFilter !== 'enabled' && pausedTasks.length > 0 && <section className="scheduled-task-group" aria-label="已暂停的定时任务"><div className="scheduled-list-label">已暂停</div>{renderTaskRows(pausedTasks)}</section>}
+        {filteredTasks.length === 0 && <p className="scheduled-empty-list">{normalizedSearch ? '没有找到匹配的任务' : statusFilter === 'paused' ? '暂无已暂停的任务' : '暂无已安排的任务'}</p>}
+      </div>
       <div className={`scheduled-runtime-note ${background?.error ? 'has-error' : ''}`} aria-busy={backgroundBusy}>
         <label className="scheduled-background-toggle"><span>退出后继续执行</span><input type="checkbox" role="switch" aria-label="退出后继续执行" checked={Boolean(background?.enabled)} disabled={!background?.available || backgroundBusy} onChange={(event) => onBackground(event.target.checked)} /></label>
         <div className="scheduled-background-status" role="status">{backgroundBusy ? <LoaderCircle size={15} className="spin" /> : background?.error ? <AlertTriangle size={15} /> : <Clock3 size={15} />}<span>{backgroundLabel}</span></div>
@@ -183,13 +277,12 @@ export function ScheduledTasksPanel({ state, projects = [], activeProjectId = ''
       </div>
     </aside>
     <div className="scheduled-main">
-      <div className="tool-heading"><div><h1>定时任务</h1></div><div className="heading-actions"><button className="secondary-button" disabled={backgroundBusy} onClick={onRefresh}><RefreshCw size={15} />刷新</button><button className="primary-button" onClick={() => setEditorTask(null)}><Plus size={16} />新建任务</button></div></div>
       {selected ? <div className="scheduled-detail-scroll">
         <section className="scheduled-detail-heading"><div className="task-large-icon"><CalendarClock size={22} /></div><div className="scheduled-title-copy"><h2>{selected.name}</h2><p>{frequencyLabel(selected)} · {selected.time} · {selected.timezone}</p><span className="scheduled-project-label"><FolderOpen size={14} />{projectName(selected)}</span></div><span className={`task-state-label ${selected.enabled ? 'enabled' : ''}`}>{selected.enabled ? '已启用' : '已停用'}</span></section>
         <section className="scheduled-description"><h3>任务说明</h3><p>{selected.prompt}</p><div className="scheduled-next-run"><span>下次执行</span><strong>{displayNextRun(selected)}</strong></div></section>
         <div className="scheduled-detail-actions"><button className="primary-button" disabled={runningId === selected.id} onClick={runSelected}>{runningId === selected.id ? <LoaderCircle size={15} className="spin" /> : <Play size={15} />}立即运行</button><button className="secondary-button" onClick={() => setEditorTask(selected)}><Pencil size={15} />编辑</button><button className="secondary-button" onClick={() => onEnable(selected.id, !selected.enabled)}>{selected.enabled ? <Pause size={15} /> : <Play size={15} />}{selected.enabled ? '暂停' : '启用'}</button><button className="icon-button" title="删除任务" aria-label="删除任务" onClick={() => { if (window.confirm(`删除“${selected.name}”？执行记录会保留。`)) onRemove(selected.id); }}><Trash2 size={16} /></button></div>
         <section className="task-runs"><div className="task-runs-heading"><h3>运行记录</h3><span>{selectedRuns.length} 条</span></div>{selectedRuns.map((run) => <TaskRunDisclosure key={run.id} run={run} />)}{selectedRuns.length === 0 && <div className="task-runs-empty">运行记录会显示在这里。</div>}</section>
-      </div> : <div className="scheduled-empty-state"><div className="task-large-icon"><CalendarClock size={24} /></div><h2>暂无定时任务</h2><button className="primary-button" onClick={() => setEditorTask(null)}><Plus size={15} />新建任务</button></div>}
+      </div> : <div className="scheduled-empty-state"><div className="scheduled-empty-icon"><CalendarClock size={36} /></div><h2>安排任务</h2><p>Scodex 可以帮你处理持续性任务，让你不必每次手动开始。</p><button className="primary-button scheduled-empty-action" onClick={() => setEditorTask(null)}>新建任务</button></div>}
     </div>
     {editorTask !== undefined && <TaskEditor task={editorTask} projects={projects} activeProjectId={activeProjectId} onClose={() => setEditorTask(undefined)} onSave={saveTask} />}
   </section>;

@@ -87,9 +87,12 @@ async function click(selector, label = '') {
 }
 
 async function choose(selector, value) {
+  const openedOptions = !await page.evaluate('document.querySelector(' + json(selector) + ')?.checkVisibility()');
+  if (openedOptions) await click('.composer-execution-options > summary');
   await wait(() => page.evaluate('(()=>{const e=document.querySelector(' + json(selector) + ');if(!e||e.disabled)return false;'
     + 'const p=e instanceof HTMLSelectElement?HTMLSelectElement.prototype:HTMLTextAreaElement.prototype;Object.getOwnPropertyDescriptor(p,"value").set.call(e,'
     + json(value) + ');e.dispatchEvent(new Event(e instanceof HTMLSelectElement?"change":"input",{bubbles:true}));return true;})()'), selector);
+  if (openedOptions) await click('.composer-execution-options > summary');
 }
 
 const modelControl = '[aria-label="选择执行模型"]';

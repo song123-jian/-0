@@ -12,8 +12,11 @@ const { connect, freePort, wait } = require('./agent-workflow-ui.cjs');
 const { version } = require('../package.json');
 
 const executable = path.resolve(process.env.SCODEX_RECENT_EXE || path.join(__dirname, '..', 'release', `Scodex-Workbench-${version}-verified`, 'win-unpacked', 'Scodex工作台.exe'));
+const workflowGuides = process.env.SCODEX_VERIFY_WORKFLOW_GUIDES === '1';
+const rollbackExecutable = process.env.SCODEX_RECENT_ROLLBACK_EXE;
 const output = path.resolve(process.argv[2] || path.join(os.tmpdir(), 'scodex-recent-evidence-' + randomUUID()));
 const report = { status: 'running', version, executable, modelService: 'controlled loopback', checks: [] };
+if (workflowGuides) report.guideLayouts = {};
 const json = JSON.stringify;
 const homeInput = 'textarea[aria-label="输入工作内容"]';
 const recentButton = 'button[aria-label="最近"]';
@@ -24,6 +27,9 @@ const batchApply = '.recent-batch-apply';
 const batchAll = '.recent-batch-actions .secondary-button';
 const batchCount = '.recent-batch-actions [role="status"]';
 const taskCheckbox = id => `${recentRow(id)} .recent-task-checkbox`;
+const hint = '.workflow-guide-prompt';
+const guideDialog = 'dialog.workbench-help-dialog';
+const attentionShortcut = '.recent-task-controls > button[aria-pressed]:not(.recent-batch-toggle)';
 const list = '[aria-label="任务产物"]';
 const preview = '[aria-label="产物预览"] .message-file-preview-body';
 const first = { id: 'recent-alpha', projectId: 'alpha', label: '甲项目', file: '甲产物.md', text: '# 甲项目产物验收\n', prompt: '请在甲项目中生成并保存一份 Markdown 文件，文件名为甲产物.md。' };
@@ -77,6 +83,124 @@ async function click(selector, { pointer = false } = {}) {
 async function recent(options) {
   await click(recentButton, options);
   await wait(() => visible('.recent-view'), 'Recent view');
+}
+
+async function pressGuideKey(key, modifiers = 0) {
+  const windowsVirtualKeyCode = { Enter: 13, Escape: 27, Tab: 9 }[key];
+  for (const type of ['keyDown', 'keyUp']) {
+    await page.command('Input.dispatchKeyEvent', {
+      type, key, code: key, modifiers, windowsVirtualKeyCode, nativeVirtualKeyCode: windowsVirtualKeyCode,
+      text: key === 'Enter' && type === 'keyDown' ? '\r' : '',
+    });
+  }
+}
+
+async function expectAX(selector, role, name) {
+  const { root } = await page.command('DOM.getDocument');
+  const { nodeId } = await page.command('DOM.querySelector', { nodeId: root.nodeId, selector });
+  assert.ok(nodeId, selector);
+  const { nodes } = await page.command('Accessibility.getPartialAXTree', { nodeId, fetchRelatives: false });
+  assert.equal(nodes[0]?.ignored, false, selector);
+  assert.equal(nodes[0].role.value, role, selector);
+  assert.equal(nodes[0].name?.value, name, selector);
+  return { role, name };
+}
+
+async function expectGuideFocus(selector) {
+  await wait(() => evaluate('document.activeElement === document.querySelector(' + json(selector) + ')'),
+    'Keyboard focus at ' + selector);
+}
+
+async function guideGeometry(selector, controls) {
+  const layout = await evaluate('(() => {'
+    + 'const element=document.querySelector(' + json(selector) + ');'
+    + 'const bounds=node=>{const {left,top,right,bottom}=node.getBoundingClientRect();return {left,top,right,bottom}};'
+    + 'return {width:innerWidth,height:innerHeight,devicePixelRatio,box:bounds(element),'
+    + 'overflow:element.scrollWidth-element.clientWidth,controls:' + json(controls)
+    + '.map(selector=>bounds(document.querySelector(selector))),'
+    + 'layout:[...function*(){for(let node=element;node;node=node.parentElement){const style=getComputedStyle(node);'
+    + 'yield {node:node.className||node.tagName,box:bounds(node),scrollTop:node.scrollTop,scrollHeight:node.scrollHeight,clientHeight:node.clientHeight,gridRows:style.gridTemplateRows}}}()]};})()');
+  assert.ok(layout.overflow <= 1, selector + ' horizontal overflow: ' + json(layout));
+  for (const box of [layout.box, ...layout.controls]) {
+    assert.ok(box.left >= -1 && box.right <= layout.width + 1 && box.top >= -1 && box.bottom <= layout.height + 1,
+      selector + ' outside viewport: ' + json(layout));
+  }
+  return { cssViewport: [layout.width, layout.height], pixelRatio: layout.devicePixelRatio, horizontalOverflow: layout.overflow };
+}
+
+async function openGuide(title, phrase) {
+  const open = '[aria-label="查看' + title + '步骤"]';
+  const skip = '[aria-label="跳过' + title + '提示"]';
+  const close = guideDialog + ' header button';
+  const active = guideDialog + ' details[open]';
+  const originalViewport = await evaluate('[innerWidth,innerHeight]');
+  const zoom = command => evaluate('window.scodex.runWindowCommand(' + json(command) + ')');
+  const layouts = report.guideLayouts[title] = [];
+  const variants = [{ width: 870, height: 720 }, { width: 1024, height: 720 }, { width: 1440, height: 900 },
+    { width: 1024, height: 720, scaled: true }];
+  try {
+    for (const { width, height, scaled } of variants) {
+      report.guideVariant = { title, viewport: [width, height], workbenchZoom: scaled ? 1.2 : 1 };
+      await viewport(width, height);
+      if (scaled) {
+        const readMetrics = () => evaluate('({width: innerWidth, height: innerHeight, pixelRatio: devicePixelRatio})');
+        const before = await readMetrics();
+        assert.equal(await zoom('zoom-in'), 1.1);
+        assert.equal(await zoom('zoom-in'), 1.2);
+        let after;
+        try {
+          await wait(async () => {
+            after = await readMetrics();
+            return Math.abs(after.pixelRatio / before.pixelRatio - 1.2) < 0.02
+              && Math.abs(after.width * 1.2 - before.width) <= 2;
+          }, 'Workbench applied 120% zoom');
+        } catch (error) {
+          throw Error(error.message + ': ' + json({ before, after }));
+        }
+      }
+      await wait(() => visible(open), 'Inline help for ' + title);
+      await evaluate('document.querySelector(' + json(open) + ').focus()');
+      assert.equal(await evaluate('document.querySelectorAll(' + json(hint) + ').length'), 1);
+      const prompt = await guideGeometry(hint, [open, skip]);
+      const accessible = [
+        await expectAX(hint, 'complementary', title + '提示'),
+        await expectAX(open, 'button', '查看' + title + '步骤'),
+        await expectAX(skip, 'button', '跳过' + title + '提示'),
+      ];
+      await pressGuideKey('Tab');
+      await expectGuideFocus(skip);
+      await pressGuideKey('Tab', 8);
+      await expectGuideFocus(open);
+      await pressGuideKey('Enter');
+      await wait(() => visible(guideDialog + '[open]'), 'Help is open');
+      await expectGuideFocus(close);
+      accessible.push(await expectAX(guideDialog, 'dialog', '工作台文档'));
+      assert.deepEqual(await evaluate('[...document.querySelectorAll(' + json(active + ' summary') + ')].map(el=>el.textContent)'), [title]);
+      assert.ok((await text(active + ' ol')).includes(phrase));
+      const dialog = await guideGeometry(guideDialog, [close]);
+      await pressGuideKey('Tab');
+      await wait(() => evaluate('document.querySelector(' + json(guideDialog) + ').contains(document.activeElement)'),
+        'Modal keeps tab focus');
+      await pressGuideKey('Escape');
+      await wait(async () => !await visible(guideDialog), 'Escape closes help');
+      await expectGuideFocus(open);
+      layouts.push({ viewport: [width, height], workbenchZoom: scaled ? 1.2 : 1, prompt, dialog, accessible,
+        keyboard: ['Tab to Skip', 'Shift+Tab to Steps', 'Enter opens dialog', 'Tab stays inside', 'Escape restores focus'] });
+    }
+  } finally {
+    await zoom('zoom-reset');
+    await wait(() => evaluate('Math.abs(devicePixelRatio - 1) < 0.01'), 'Workbench zoom reset');
+    await viewport(...originalViewport);
+  }
+  delete report.guideVariant;
+}
+
+async function skipGuide(title, focusTarget) {
+  const button = `[aria-label="跳过${title}提示"]`;
+  await evaluate(`document.querySelector(${json(button)}).focus()`);
+  await pressGuideKey('Enter');
+  await wait(async () => !await visible(hint), 'Guide dismissed');
+  await wait(() => evaluate(`document.activeElement === document.querySelector(${json(focusTarget)})`), 'Focus returns to the task');
 }
 
 async function filter(index, value) {
@@ -161,11 +285,11 @@ function release(turn) {
   sendModel(response, { content: turn.reply });
 }
 
-async function launch(profile, settingsRoot) {
+async function launch(profile, settingsRoot, program = executable) {
   const port = await freePort();
   const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/(?:^CODEX_|^SCODEX_|TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY|ACCESS_KEY|PRIVATE_KEY)/i.test(key)));
-  child = spawn(executable, [`--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, `--scodex-home=${settingsRoot}`, '--disable-gpu', '--disable-renderer-backgrounding'], {
-    cwd: path.dirname(executable), windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
+  child = spawn(program, [`--remote-debugging-port=${port}`, `--user-data-dir=${profile}`, `--scodex-home=${settingsRoot}`, '--disable-gpu', '--disable-renderer-backgrounding'], {
+    cwd: path.dirname(program), windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
     env: { ...env, SCODEX_HOME: settingsRoot, SCODEX_REFERENCE_HOME: path.join(fixture, 'reference'), SCODEX_REFERENCE_AGENTS_HOME: path.join(fixture, 'rules') },
   });
   let stderr = '';
@@ -182,13 +306,18 @@ async function launch(profile, settingsRoot) {
   const identity = await state();
   assert.equal(identity.version, version);
   assert.equal(identity.userDataPath, profile);
-  report.executableSha256 = await digest(executable);
-  report.asarSha256 = await digest(path.join(path.dirname(executable), 'resources', 'app.asar'));
+  const identityHashes = {
+    executableSha256: await digest(program),
+    asarSha256: await digest(path.join(path.dirname(program), 'resources', 'app.asar')),
+  };
+  if (program === executable) Object.assign(report, identityHashes);
+  else report.rollback = { executable: program, ...identityHashes };
 }
 
 async function viewport(width, height) {
   await page.command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
   await wait(() => evaluate(`innerWidth === ${width} && innerHeight === ${height}`), 'Target viewport');
+  await evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
 }
 
 async function previewResult(turn) {
@@ -239,6 +368,31 @@ async function main() {
     await wait(() => visible(homeInput), 'Alt+1 returns to the selected chat');
     await expectChat(first);
   });
+  await check('最近页筛选区与会话列表对齐，卡片保持紧凑', async () => {
+    await recent();
+    await expectRows([first.id, ordinary]);
+    const geometry = await evaluate(`(() => {
+      const toolbar = document.querySelector(".recent-toolbar")
+        || (${workflowGuides} && document.querySelector(".recent-task-controls"));
+      const list = document.querySelector(".recent-view .history-list");
+      const card = list?.querySelector(".history-card");
+      if (!toolbar || !list || !card) return null;
+      const toolbarRect = toolbar.getBoundingClientRect();
+      const listRect = list.getBoundingClientRect();
+      return {
+        toolbarLeft: toolbarRect.left,
+        toolbarWidth: toolbarRect.width,
+        listLeft: listRect.left,
+        listWidth: listRect.width,
+        cardHeight: card.getBoundingClientRect().height,
+      };
+    })()`);
+    assert.ok(geometry, 'Recent toolbar and conversation rows are visible');
+    assert.ok(Math.abs(geometry.toolbarLeft - geometry.listLeft) <= 1, 'Toolbar and list share a left edge');
+    assert.ok(Math.abs(geometry.toolbarWidth - geometry.listWidth) <= 1, 'Toolbar and list share a width');
+    assert.ok(geometry.cardHeight <= 120, `Recent card is compact at ${geometry.cardHeight}px`);
+    return { viewport: [1440, 900], toolbarWidth: Math.round(geometry.toolbarWidth), cardHeight: Math.round(geometry.cardHeight) };
+  });
   await check('帮助菜单的四段工作指南可在窄视口用键盘展开', async () => {
     await viewport(1080, 720);
     await click('.app-menu-bar button[data-app-menu-id="help"]');
@@ -263,6 +417,44 @@ async function main() {
     await click('dialog.workbench-help-dialog header button');
     await wait(async () => !(await visible('dialog.workbench-help-dialog')), 'Help guide closed');
     await viewport(1440, 900);
+  });
+  if (workflowGuides) await check('创建任务提示支持键盘、选择办公场景和添加上下文', async () => {
+    await click(`${recentRow(first.id)} .history-open`);
+    await expectChat(first);
+    await wait(() => visible(homeInput), 'Selected conversation composer');
+    await viewport(870, 720);
+    await openGuide('创建任务', '添加文件');
+    assert.equal(await evaluate(`document.querySelectorAll(${json(hint)}).length`), 1);
+    assert.equal(await evaluate(`[...document.querySelectorAll('.workspace-home-scenes button')].some(button => {
+      if (button.textContent.trim() !== '日常办公') return false;
+      button.click(); return true;
+    })`), true);
+    await wait(() => evaluate(`document.querySelector(${json(homeInput)}).value.includes('.docx')`), 'Office scene fills the composer');
+    assert.ok((await evaluate(`document.querySelector(${json(homeInput)}).value`)).includes('.docx'));
+    await evaluate(`document.querySelector(${json(homeInput)}).select()`);
+    await page.command('Input.insertText', { text: '请整理附件中的样本行。' });
+    assert.equal(await evaluate(`document.querySelector(${json(homeInput)}).value`), '请整理附件中的样本行。');
+    const filename = 'guide-context.csv';
+    const source = path.join(projects[0].path, filename);
+    const contents = 'name,count\nfixture,2\n';
+    await fs.writeFile(source, contents, { flag: 'wx' });
+    const input = '[aria-label="选择聊天附件"]';
+    const tree = await page.command('DOM.getDocument');
+    const { nodeId } = await page.command('DOM.querySelector', { nodeId: tree.root.nodeId, selector: input });
+    await page.command('DOM.setFileInputFiles', { nodeId, files: [source] });
+    const disclosure = '[aria-label="待发送附件"]';
+    await click(disclosure + ' summary');
+    await wait(async () => (await text(disclosure)).includes(filename), 'CSV is in the draft');
+    await click(`[aria-label="移除附件 ${filename}"]`);
+    await wait(async () => !await visible(disclosure), 'CSV removed from draft');
+    assert.equal(await fs.readFile(source, 'utf8'), contents);
+    await skipGuide('创建任务', homeInput);
+    await evaluate(`document.querySelector(${json(homeInput)}).select()`);
+    await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+    await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
+    await wait(() => evaluate(`document.querySelector(${json(homeInput)}).value === ''`), 'Guide fixture draft cleared');
+    await viewport(1440, 900);
+    return { layoutWidth: 870, contextAttachedAndRemoved: filename };
   });
   await check('两个项目同时运行，列表按项目和状态筛选并显示待发送数量', async () => {
     await submit(first.prompt);
@@ -301,7 +493,13 @@ async function main() {
   });
   await check('暂停队列、等待回复和未读随真实任务状态更新', async () => {
     release(first);
-    await filter(1, 'attention');
+    if (workflowGuides) {
+      await openGuide('管理任务', '任务状态');
+      await click(attentionShortcut);
+      assert.equal(await evaluate(`document.querySelector(${json(attentionShortcut)}).getAttribute('aria-pressed')`), 'true');
+      await expectRows([first.id]);
+      await skipGuide('管理任务', '.recent-task-filter select');
+    } else await filter(1, 'attention');
     await expectRows([first.id]);
     await expectStatus(first.id, '队列已暂停');
     await click(batchToggle);
@@ -341,7 +539,7 @@ async function main() {
     await expectRows([first.id]);
     assert.ok(await evaluate(`(() => {
       const controls = [...document.querySelectorAll('.recent-task-controls select, .recent-task-controls button')];
-      return controls.length === 4 && controls.every(element => {
+      return controls.length === ${workflowGuides ? 5 : 4} && controls.every(element => {
         const box = element.getBoundingClientRect();
         return box.width > 0 && box.left >= 0 && box.right <= innerWidth + 1 && box.top >= 0 && box.bottom <= innerHeight;
       });
@@ -351,6 +549,15 @@ async function main() {
   await check('回到原对话继续发送队列，完成后列表更新为已回复', async () => {
     await click(`${recentRow(first.id)} .history-open`);
     await expectChat(first);
+    if (workflowGuides) {
+      await openGuide('推进对话', '加入待发送队列');
+      const summary = 'button[aria-label="聊天摘要"]';
+      await click(summary);
+      await wait(() => visible('.chat-summary-panel'), 'Top-bar chat summary');
+      await click(summary);
+      await wait(async () => !await visible('.chat-summary-panel'), 'Top-bar chat summary closed');
+      await skipGuide('推进对话', homeInput);
+    }
     await click('[aria-label="继续发送队列"]');
     await waitHold(queue);
     await recent();
@@ -370,12 +577,12 @@ async function main() {
   const historyPath = path.join(profile, 'conversations.json');
   const readHistory = async () => JSON.parse(await fs.readFile(historyPath, 'utf8'));
   const chatIds = [first.id, second.id];
-  const restart = async () => {
+  const restart = async program => {
     await evaluate('window.scodex.quitApp()');
     await wait(() => exited(), 'Graceful exit before relaunch');
     assert.equal(child.exitCode, 0);
     socket.close();
-    await launch(profile, settingsRoot);
+    await launch(profile, settingsRoot, program);
     await recent();
     await filter(0, 'all');
   };
@@ -436,6 +643,42 @@ async function main() {
       assert.equal(await fs.readFile(path.join(projects[index].path, turn.file), 'utf8'), turn.text);
     }
     return { relaunches: 2, restored: chatIds, projectMessagesAndFilesPreserved: true };
+  });
+  if (workflowGuides) await check('三处跳过在重启后保留，帮助仍可打开', async () => {
+    const saved = JSON.parse(await fs.readFile(path.join(profile, 'settings.json'), 'utf8'));
+    assert.deepEqual(saved.preferences.dismissedWorkflowGuides, ['create', 'manage', 'conversation']);
+    assert.equal(await visible(hint), false);
+    await click(`${recentRow(ordinary)} .history-open`);
+    await wait(() => visible(homeInput), 'Empty task reopened');
+    assert.equal(await visible(hint), false);
+    await recent();
+    await click(`${recentRow(first.id)} .history-open`);
+    await expectChat(first);
+    assert.equal(await visible(hint), false);
+    await click('.app-menu-bar button[data-app-menu-id="help"]');
+    await click('.app-menu-popover button[role="menuitem"]:first-child');
+    await wait(() => visible(guideDialog + '[open]'), 'Help remains accessible after skip');
+    await click(guideDialog + ' header button');
+    await wait(async () => !await visible(guideDialog), 'Help closed');
+    return { dismissed: saved.preferences.dismissedWorkflowGuides, relaunched: true };
+  });
+  if (rollbackExecutable) await check('退回上一候选仍可读取同一份测试会话及交付', async () => {
+    const before = await readHistory();
+    await restart(path.resolve(rollbackExecutable));
+    await expectRows([...chatIds, ordinary]);
+    await click(`${recentRow(first.id)} .history-open`);
+    await expectChat(first);
+    assert.equal(await visible(hint), false);
+    const after = await readHistory();
+    for (const turn of [first, second]) {
+      assert.deepEqual(after.conversations.find(chat => chat.id === turn.id)?.messages,
+        before.conversations.find(chat => chat.id === turn.id)?.messages);
+    }
+    assert.equal(await fs.readFile(path.join(projects[0].path, first.file), 'utf8'), first.text);
+    await restart();
+    await expectRows([...chatIds, ordinary]);
+    assert.equal(await visible(hint), false);
+    return { priorCandidateReadCurrentProfile: true, forwardRelaunch: true };
   });
   report.status = 'passed';
 }

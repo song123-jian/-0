@@ -1,4 +1,4 @@
-.app-shell.reference-shell.has-desktop-menu { --app-menu-height: max(36px, env(titlebar-area-height, 0px)); height: calc(100vh - var(--app-menu-height)); margin-top: var(--app-menu-height); }
+.app-shell.reference-shell.has-desktop-menu { --app-menu-height: max(36px, env(titlebar-area-height, 0px)); height: calc(100% - var(--app-menu-height)); margin-top: var(--app-menu-height); }
 .app-menu-bar { position: fixed; z-index: 100; inset: 0 0 auto; display: flex; height: var(--app-menu-height); align-items: center; gap: 2px; padding: 0 6px; padding-right: max(8px, calc(100vw - env(titlebar-area-x, 0px) - env(titlebar-area-width, 100vw) + 8px)); border-bottom: 1px solid var(--line); background: var(--surface); color: var(--ink); font-size: 13px; }
 .app-menu-navigation { display: flex; flex: none; gap: 6px; margin-right: 4px; }
 .app-menu-navigation button { display: grid; width: 30px; height: 27px; place-items: center; padding: 0; border: 0; border-radius: 5px; background: transparent; color: var(--muted); cursor: pointer; }

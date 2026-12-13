@@ -15,13 +15,13 @@ const { png } = require('./image-fixtures.cjs');
 const execFileAsync = promisify(execFile);
 const root = path.resolve(__dirname, '..');
 const version = process.env.SCODEX_BACKGROUND_VERSION || '1.3.21';
-const preview = true; // Advanced App Server fixture, exercised without the retired engine switch.
+const preview = process.env.SCODEX_BACKGROUND_PREVIEW !== '0'; // Advanced App Server fixture, exercised without the retired engine switch.
 const checkAttachments = process.env.SCODEX_BACKGROUND_ATTACHMENTS === '1';
 const scope = process.env.SCODEX_BACKGROUND_SCOPE || 'full';
-assert.ok(['full', 'registration-denied', 'session'].includes(scope), 'Unknown scheduled background verification scope');
+assert.ok(['full', 'registration-denied', 'session', 'foreground'].includes(scope), 'Unknown scheduled background verification scope');
 const output = path.resolve(process.env.SCODEX_BACKGROUND_OUTPUT || path.join(root, 'release/background-scheduler-20261031/candidate-ui'));
 const executable = path.resolve(process.env.SCODEX_BACKGROUND_EXE || path.join(root, 'release/background-scheduler-20261031/candidate', `Scodex-Workbench-${version}-x64.exe`));
-const fixture = path.join(os.tmpdir(), 'scodex-background-ui-' + crypto.randomUUID());
+const fixture = path.join(scope === 'foreground' ? output : os.tmpdir(), 'scodex-background-ui-' + crypto.randomUUID());
 const profile = path.join(fixture, 'profile');
 const workspace = path.join(fixture, 'project');
 const blockedWorkspace = path.join(fixture, 'blocked-project');
@@ -37,8 +37,11 @@ const launches = [];
 const report = {
   status: 'running', scope, version, executable, preview, fixtureDirectory: fixture, taskName, checks: [], requests,
   environment: { platform: os.platform(), release: os.release(), node: process.version },
-  limitations: ['Actual portable EXE, React, IPC, Windows Task Scheduler and persisted files. Model replies use a loopback HTTP fixture. CDP drives the renderer; screenshots exclude native Windows layers. Windows tasks run only for the logged-in current user.'],
+  limitations: scope === 'foreground'
+    ? ['Actual candidate EXE, React, IPC, in-app scheduler and persisted files. Model replies use a loopback HTTP fixture. The app stays open until the scheduled run finishes.']
+    : ['Actual portable EXE, React, IPC, Windows Task Scheduler and persisted files. Model replies use a loopback HTTP fixture. CDP drives the renderer; screenshots exclude native Windows layers. Windows tasks run only for the logged-in current user.'],
 };
+if (!preview) report.limitations.push('The approval-denial assertion depends on the App Server fixture and is not run for the packaged standalone background-task path.');
 let child;
 let cdp;
 let server;
@@ -186,12 +189,32 @@ async function launch() {
   });
   launches.push(child);
   let stderr = '';
+  let lastProbeError = '';
   child.stderr.on('data', value => { stderr = (stderr + value).slice(-5000); });
   const target = await wait(async () => {
     if (child.exitCode !== null) throw Error('EXE exited ' + child.exitCode + ': ' + stderr);
-    const targets = await fetch('http://127.0.0.1:' + port + '/json/list').then(response => response.json());
-    return targets.find(item => item.type === 'page' && item.url.startsWith('file:') && !item.url.includes('workspaceWindow='));
-  }, 'Actual EXE startup', 60000);
+    try {
+      const response = await fetch('http://127.0.0.1:' + port + '/json/list', { signal: AbortSignal.timeout(1500) });
+      if (!response.ok) { lastProbeError = 'HTTP ' + response.status; return false; }
+      const targets = await response.json();
+      return targets.find(item => item.type === 'page' && item.url.startsWith('file:') && !item.url.includes('workspaceWindow='));
+    } catch (error) {
+      lastProbeError = error.message;
+      return false;
+    }
+  }, 'Actual EXE startup', 60000).catch(async error => {
+    report.launchDiagnostic = { port, spawnedPid: child.pid, exitCode: child.exitCode, lastProbeError, stderr };
+    if (child.exitCode === null) {
+      try {
+        await execFileAsync('taskkill.exe', ['/PID', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 15000, encoding: 'utf8', maxBuffer: 1024 * 1024 });
+        await wait(() => child.exitCode !== null, 'Test-owned EXE process tree exit', 15000);
+        report.launchDiagnostic.ownedProcessTreeStopped = true;
+      } catch (cleanupError) {
+        report.launchDiagnostic.cleanupError = cleanupError.message;
+      }
+    }
+    throw error;
+  });
   cdp = await attach(target.webSocketDebuggerUrl);
   await wait(() => cdp.evaluate('Boolean(window.scodex && document.querySelector("button[aria-label=定时任务]"))'), 'Main renderer');
   const current = await cdp.evaluate('window.scodex.getAppState()');
@@ -212,6 +235,11 @@ async function textClick(selector, text) {
 async function tasksPage() {
   await click('button[aria-label="定时任务"]');
   await wait(() => cdp.evaluate('Boolean(document.querySelector(".scheduled-background-toggle"))'), 'Tasks page');
+  const landing = await cdp.evaluate('(()=>({title:document.querySelector(".scheduled-empty-state h2")?.textContent,selected:document.querySelectorAll(".scheduled-task-item.selected").length,search:document.querySelector(".scheduled-sidebar-heading [aria-label=搜索定时任务]")?.getAttribute("aria-label"),filter:document.querySelector(".scheduled-sidebar-heading [aria-label=筛选任务]")?.getAttribute("aria-label")}))()');
+  assert.equal(landing.title, '安排任务', 'Tasks page should open with the task list unselected');
+  assert.equal(landing.selected, 0, 'Opening the task page must not select the first row automatically');
+  assert.equal(landing.search, '搜索定时任务');
+  assert.equal(landing.filter, '筛选任务');
 }
 
 async function refresh() {
@@ -220,13 +248,22 @@ async function refresh() {
   return state();
 }
 
+async function selectTaskByName(name) {
+  await wait(() => cdp.evaluate(`(()=>{const row=[...document.querySelectorAll('.scheduled-task-item')].find(item=>item.querySelector('strong')?.textContent===${json(name)});if(!row)return false;row.click();return true})()`), 'Select task ' + name);
+  await wait(() => cdp.evaluate(`document.querySelector('.scheduled-detail-heading h2')?.textContent===${json(name)}`), 'Selected task ' + name);
+}
+
 async function setField(label, value) {
   await cdp.evaluate(`(()=>{const field=[...document.querySelectorAll('.task-editor label.task-field')].find(e=>e.querySelector('span')?.textContent===${json(label)});const e=field?.querySelector('input,textarea,select');if(!e)throw Error('Missing field '+${json(label)});const p=e.tagName==='SELECT'?HTMLSelectElement.prototype:e.tagName==='TEXTAREA'?HTMLTextAreaElement.prototype:HTMLInputElement.prototype;Object.getOwnPropertyDescriptor(p,'value').set.call(e,${json(value)});e.dispatchEvent(new Event(e.tagName==='SELECT'?'change':'input',{bubbles:true}));return true})()`);
 }
 
+async function setSearch(value) {
+  await cdp.evaluate(`(()=>{const e=document.querySelector('.scheduled-search-field input');if(!e)throw Error('Missing scheduled task search');Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(e,${json(value)});e.dispatchEvent(new Event('input',{bubbles:true}));return true})()`);
+}
+
 async function createTask(name, marker, offsetMinutes = 0, projectId = 'background-project') {
   // Product UI exposes minute precision; keep sufficient time for registration and portable startup.
-  const due = new Date(Math.ceil((Date.now() + (scope === 'session' ? 35000 : 70000)) / 60000) * 60000 + offsetMinutes * 60000);
+  const due = new Date(Math.ceil((Date.now() + (scope === 'session' || scope === 'foreground' ? 35000 : 70000)) / 60000) * 60000 + offsetMinutes * 60000);
   await click('.scheduled-new-button');
   await wait(() => cdp.evaluate('Boolean(document.querySelector(".task-editor"))'), 'Task editor');
   await setField('任务说明', marker + ' 整理隔离项目状态。');
@@ -241,6 +278,22 @@ async function createTask(name, marker, offsetMinutes = 0, projectId = 'backgrou
   const task = await wait(async () => (await state()).tasks.find(item => item.name === name), 'Created task');
   assert.equal(task.projectId, projectId);
   assert.equal(task.nextRunAt, due.toISOString());
+  assert.equal(await cdp.evaluate(`(()=>{const row=[...document.querySelectorAll('.scheduled-task-item')].find(item=>item.querySelector('strong')?.textContent===${json(name)});return row?.classList.contains('selected')===true&&document.querySelector('.scheduled-detail-heading h2')?.textContent===${json(name)}})()`), true, 'Newly created schedules should open their detail view');
+  await click('[aria-label="筛选任务"]');
+  await textClick('.scheduled-filter-popover button', '已暂停');
+  assert.equal(await cdp.evaluate(`![...document.querySelectorAll('.scheduled-task-item')].some(item=>item.querySelector('strong')?.textContent===${json(name)})`), true, 'Status filter should hide the enabled schedule');
+  await wait(() => cdp.evaluate('document.querySelector(".scheduled-detail-heading") === null'), 'Filtered task details should close');
+  assert.equal(await cdp.evaluate('document.querySelector(".scheduled-empty-state h2")?.textContent'), '安排任务');
+  await click('[aria-label="筛选任务"]');
+  await textClick('.scheduled-filter-popover button', '全部');
+  assert.equal(await cdp.evaluate('document.querySelectorAll(".scheduled-task-item.selected").length'), 0, 'A task hidden by the filter should stay unselected when shown again');
+  await click('[aria-label="搜索定时任务"]');
+  await setSearch(name);
+  assert.equal(await cdp.evaluate('document.querySelectorAll(".scheduled-task-item").length'), 1, 'Search should match the task name');
+  await setSearch('no-such-scheduled-task');
+  assert.equal(await cdp.evaluate('document.querySelector(".scheduled-empty-list")?.textContent'), '没有找到匹配的任务');
+  await wait(() => cdp.evaluate('document.querySelector(".scheduled-detail-heading") === null'), 'Search-hidden task details should close');
+  await click('[aria-label="关闭搜索"]');
   await wait(() => cdp.evaluate(`(()=>{const e=[...document.querySelectorAll('.scheduled-task-item')].find(item=>item.querySelector('strong')?.textContent===${json(name)});if(!e)return false;e.click();return true})()`), 'Select created task');
   await wait(() => cdp.evaluate(`document.querySelector('.scheduled-detail-heading h2')?.textContent===${json(name)}`), 'Selected created task');
   return task;
@@ -358,7 +411,7 @@ async function setup() {
     try {
       received++;
       const chunks = []; for await (const chunk of request) chunks.push(chunk);
-      const payload = JSON.parse(Buffer.concat(chunks)), text = json(payload.messages), marker = ['OS-CLOSED', 'OS-EXISTING', 'OS-DENIED', 'MANUAL-TASK', 'ATTACHMENT-CHANGED'].find(value => text.includes(value)) || 'UNKNOWN';
+      const payload = JSON.parse(Buffer.concat(chunks)), text = json(payload.messages), marker = ['OS-CLOSED', 'OS-EXISTING', 'OS-DENIED', 'MANUAL-TASK', 'ATTACHMENT-CHANGED', 'FOREGROUND-DUE'].find(value => text.includes(value)) || 'UNKNOWN';
       if (preview) {
         assert.equal(request.url, '/v1/chat/completions'); assert.equal(request.headers.authorization, 'Bearer isolated-only');
         assert.equal(payload.model, 'fixture-background'); assert.equal(payload.tools, undefined);
@@ -378,6 +431,100 @@ async function setup() {
   report.endpoint = 'http://127.0.0.1:' + server.address().port + '/v1';
   report.executableSha256 = crypto.createHash('sha256').update(await fs.readFile(executable)).digest('hex');
   if (preview) report.asarSha256 = crypto.createHash('sha256').update(await fs.readFile(path.join(path.dirname(executable), 'resources', 'app.asar'))).digest('hex');
+}
+
+async function verifyForeground() {
+  const marker = 'FOREGROUND-DUE';
+  let task, run;
+  await check('scheduled-ui-escape-focus-and-compact-viewport', async () => {
+    const pressKey = async (key, keyCode) => {
+      await cdp.command('Input.dispatchKeyEvent', { type: 'keyDown', key, code: key, windowsVirtualKeyCode: keyCode });
+      await cdp.command('Input.dispatchKeyEvent', { type: 'keyUp', key, code: key, windowsVirtualKeyCode: keyCode });
+    };
+
+    await click('button[aria-label="筛选任务"]');
+    await wait(() => cdp.evaluate('Boolean(document.querySelector(".scheduled-filter-popover"))'), 'Filter opened for keyboard dismissal');
+    await pressKey('Escape', 27);
+    await wait(() => cdp.evaluate('!document.querySelector(".scheduled-filter-popover")'), 'Filter dismissed with Escape');
+    assert.equal(await cdp.evaluate('document.activeElement?.getAttribute("aria-label")'), '筛选任务');
+
+    await click('button[aria-label="搜索定时任务"]');
+    await wait(() => cdp.evaluate('document.activeElement===document.querySelector(".scheduled-search-field input")'), 'Search input receives focus');
+    await cdp.command('Input.insertText', { text: 'keyboard focus probe' });
+    assert.equal(await cdp.evaluate('document.querySelector(".scheduled-search-field input").value'), 'keyboard focus probe');
+    await pressKey('Escape', 27);
+    await wait(() => cdp.evaluate('!document.querySelector(".scheduled-search-field")'), 'Search dismissed with Escape');
+    assert.equal(await cdp.evaluate('document.activeElement?.getAttribute("aria-label")'), '搜索定时任务');
+    await click('button[aria-label="搜索定时任务"]');
+    await wait(() => cdp.evaluate('document.activeElement===document.querySelector(".scheduled-search-field input")'), 'Search reopens with focus');
+    assert.equal(await cdp.evaluate('document.querySelector(".scheduled-search-field input").value'), '', 'Escape must clear the search query');
+    await pressKey('Escape', 27);
+    await wait(() => cdp.evaluate('!document.querySelector(".scheduled-search-field")'), 'Search closed after clear verification');
+    assert.equal(await cdp.evaluate('document.activeElement?.getAttribute("aria-label")'), '搜索定时任务');
+
+    await cdp.command('Emulation.setDeviceMetricsOverride', { width: 780, height: 720, deviceScaleFactor: 1, mobile: false });
+    await cdp.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+    const narrow = await cdp.evaluate('(()=>{const e=document.querySelector(".scheduled-view"),r=e.getBoundingClientRect();return{width:innerWidth,height:innerHeight,documentScrollWidth:document.documentElement.scrollWidth,bodyScrollWidth:document.body.scrollWidth,viewLeft:r.left,viewRight:r.right}})()');
+    assert.equal(narrow.width, 780);
+    assert.ok(narrow.documentScrollWidth <= narrow.width, 'Document must not overflow horizontally at 780px');
+    assert.ok(narrow.bodyScrollWidth <= narrow.width, 'Body must not overflow horizontally at 780px');
+    assert.ok(narrow.viewLeft >= 0 && narrow.viewRight <= narrow.width, 'Task panel must remain inside the compact viewport');
+
+    await cdp.command('Emulation.setDeviceMetricsOverride', { width: 1280, height: 1000, deviceScaleFactor: 1, mobile: false });
+    await cdp.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+    const screenshot = path.join(output, 'scheduled-tasks-unselected-list-1280x1000.png');
+    const capture = await cdp.command('Page.captureScreenshot', { format: 'png' });
+    await fs.writeFile(screenshot, Buffer.from(capture.data, 'base64'));
+    return { filterEscapeRestoresFocus: true, searchEscapeClearsAndRestoresFocus: true, narrowViewport: narrow, screenshot };
+  });
+  await check('foreground-one-shot-trigger-and-history', async () => {
+    const initial = await state();
+    assert.equal(initial.background.enabled, false);
+    assert.equal(initial.background.registered, false);
+    task = await createTask('前台单次定时验收', marker);
+    assert.ok(Date.parse(task.nextRunAt) > Date.now());
+    assert.equal((await library()).runs.filter(item => item.taskId === task.id).length, 0);
+
+    run = await waitForRun(task, 'succeeded', 120000);
+    const triggerDelayMs = Date.parse(run.startedAt) - Date.parse(task.nextRunAt);
+    assert.ok(triggerDelayMs >= 0 && triggerDelayMs <= 30000, 'Foreground timer must start within 30 seconds after the due time');
+    assert.ok(Date.parse(run.completedAt) >= Date.parse(run.startedAt));
+    assert.match(run.output, /FOREGROUND-DUE：隔离项目状态已整理。/);
+    const matching = requests.filter(item => item.marker === marker);
+    assert.equal(matching.length, 1);
+    assert.ok(Date.parse(matching[0].at) >= Date.parse(run.startedAt));
+    const stored = (await library()).tasks.find(item => item.id === task.id);
+    assert.equal(stored.enabled, false);
+    assert.equal(stored.nextRunAt, null);
+    assert.equal(stored.lastRunAt, run.startedAt);
+    return { taskId: task.id, plannedAt: task.nextRunAt, triggerDelayMs, run, modelRequests: matching.length };
+  });
+  await check('foreground-result-visible-after-restart', async () => {
+    await quit();
+    await launch();
+    await tasksPage();
+    const current = await refresh();
+    const entries = (await library()).runs.filter(item => item.taskId === task.id);
+    assert.deepEqual(entries, [run]);
+    assert.equal(current.background.enabled, false);
+    assert.equal(current.background.registered, false);
+    assert.equal(await cdp.evaluate('document.querySelectorAll(".scheduled-task-item").length'), 1, 'Completed schedules remain listed after restart');
+    const viewport = { width: 1280, height: 1000 };
+    await cdp.command('Emulation.setDeviceMetricsOverride', { ...viewport, deviceScaleFactor: 1, mobile: false });
+    await cdp.evaluate('new Promise(resolve=>requestAnimationFrame(()=>requestAnimationFrame(resolve)))');
+    const landingScreenshot = await cdp.command('Page.captureScreenshot', { format: 'png' });
+    const screenshotPath = path.join(output, 'scheduled-tasks-unselected-list.png');
+    await fs.writeFile(screenshotPath, Buffer.from(landingScreenshot.data, 'base64'));
+    await wait(() => cdp.evaluate(`(()=>{const e=[...document.querySelectorAll('.scheduled-task-item')].find(item=>item.querySelector('strong')?.textContent===${json(task.name)});if(!e)return false;e.click();return true})()`), 'Select persisted schedule');
+    await wait(() => cdp.evaluate(`document.querySelector('.scheduled-detail-heading h2')?.textContent===${json(task.name)}`), 'Open persisted schedule details');
+    await click('.task-run-row summary');
+    const result = await cdp.evaluate('(()=>{const e=document.querySelector(".task-run-row");return{open:e.open,status:e.className,output:e.querySelector(".task-run-output").textContent}})()');
+    assert.equal(result.open, true);
+    assert.match(result.status, /succeeded/);
+    assert.equal(result.output.trim(), run.output.trim());
+    assert.equal(requests.filter(item => item.marker === marker).length, 1);
+    return { taskId: task.id, runId: run.id, status: run.status, output: result.output, unselectedListScreenshot: screenshotPath, modelRequests: 1 };
+  });
 }
 
 async function verifyRegistrationDenied() {
@@ -451,12 +598,13 @@ async function verifyRegistrationDenied() {
 
 (async () => {
   try {
-    assert.ok(!checkAttachments || preview && scope !== 'registration-denied', 'Attachment fixtures require a running App Server schedule.');
+    assert.ok(!checkAttachments || preview && ['full', 'session'].includes(scope), 'Attachment fixtures require a background App Server schedule.');
     await setup();
     await launch();
     await cdp.evaluate(`window.scodex.saveModelConnection(${json({ name: '后台调度隔离模型', baseUrl: report.endpoint, model: 'fixture-background', models: ['fixture-background'], apiKey: 'isolated-only' })})`);
     await tasksPage();
-    if (scope === 'registration-denied') await verifyRegistrationDenied();
+    if (scope === 'foreground') await verifyForeground();
+    else if (scope === 'registration-denied') await verifyRegistrationDenied();
     else {
     if (scope === 'session') report.limitations.push('Session helper is a real hidden PowerShell process. It lasts only for the current logged-in session; reopening the app is required after reboot. Native Windows registration success remains uncovered.');
     let closedTask;
@@ -494,6 +642,8 @@ async function verifyRegistrationDenied() {
       const current = await refresh();
       assert.equal(current.background.enabled, true); assert.equal(current.background.registered, false);
       assert.equal(await cdp.evaluate('document.querySelector("[aria-label=退出后继续执行]").checked'), true);
+      assert.equal(await cdp.evaluate('document.querySelector(".scheduled-empty-state h2")?.textContent'), '安排任务');
+      await selectTaskByName(closedTask.name);
       const row = await cdp.evaluate('(()=>{const e=document.querySelector(".task-run-row");return{open:e.open,status:e.className,text:e.innerText,output:e.querySelector(".task-run-output").textContent}})()');
       assert.equal(row.open, false); assert.match(row.status, /succeeded/); assert.match(row.output, /OS-CLOSED/);
       await click('.task-run-row summary');
@@ -523,7 +673,7 @@ async function verifyRegistrationDenied() {
       await refresh();
       return { task, run, browserBefore, browserAfter, primaryPortablePid: beforePid, requests: 1, windows: 1, osBefore, helperEvidence };
     });
-    await check('background-approval-required-is-traceable-failure', async () => {
+    if (preview) await check('background-approval-required-is-traceable-failure', async () => {
       if (!preview) await cdp.evaluate('window.scodex.saveAgentSettings({sandboxMode:"danger-full-access",approvalPolicy:"on-request",networkAccess:false,allowLocalBinding:false,workspaceDependencies:false})');
       else assert.equal(await cdp.evaluate('window.scodex.getAppState().then(s=>s.activeProjectId)'), 'background-project');
       const task = await createTask('后台权限拒绝', 'OS-DENIED', 0, preview ? 'blocked-project' : 'background-project');
@@ -531,6 +681,7 @@ async function verifyRegistrationDenied() {
       assert.match(evidence.run.output, /后台|审批|权限|网络/);
       assert.equal(requests.filter(item => item.marker === 'OS-DENIED').length, 0);
       await launch(); await tasksPage(); await refresh();
+      await selectTaskByName(task.name);
       await wait(() => cdp.evaluate('Boolean(document.querySelector(".task-run-row.failed"))'), 'Failure record rendered');
       assert.equal(await cdp.evaluate('document.querySelector(".task-run-row.failed").open'), false);
       await click('.task-run-row.failed summary');
@@ -618,15 +769,17 @@ async function verifyRegistrationDenied() {
     held.clear();
     try {
       if (cdp && child?.exitCode === null) {
-        await cdp.evaluate('window.scodex.setScheduledBackground(false)');
+        if (scope !== 'foreground') await cdp.evaluate('window.scodex.setScheduledBackground(false)');
         await quit();
       }
-      const actual = await readTask();
-      if (actual.registered || (scope === 'session' && actual.helperPid)) await (scope === 'session' ? sessionOperation({ mode: 'remove', name: taskName }) : windowsTaskOperation({ mode: 'remove', name: taskName }));
-      assert.equal((await readTask()).registered, false);
+      if (scope !== 'foreground') {
+        const actual = await readTask();
+        if (actual.registered || (scope === 'session' && actual.helperPid)) await (scope === 'session' ? sessionOperation({ mode: 'remove', name: taskName }) : windowsTaskOperation({ mode: 'remove', name: taskName }));
+        assert.equal((await readTask()).registered, false);
+      }
       const remaining = await processes(true);
       assert.equal(remaining.items.length, 0, 'Owned profile process still running');
-      report.cleanup = { taskRemoved: true, remainingProcesses: [], fixtureRetained: fixture };
+      report.cleanup = { taskRemoved: scope !== 'foreground', remainingProcesses: [], fixtureRetained: fixture };
     } catch (error) { report.cleanupError = error.stack; process.exitCode = 1; }
     for (const socket of sockets) socket.close();
     if (server) { server.closeAllConnections(); await new Promise(resolve => server.close(resolve)); }

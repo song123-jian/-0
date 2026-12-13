@@ -401,10 +401,10 @@ test('native App Server uses the Codex model window on automatic capacity and ke
     await fs.unlink(path.join(referenceRoot, 'models.json'));
     await fs.rmdir(referenceRoot);
   });
-  const model = 'gpt-6.2-sol', window = 272_000, limit = 244_800;
+  const model = 'gpt-6.2-sol', window = 1_050_000, limit = 829_500;
   await fs.writeFile(path.join(referenceRoot, 'config.toml'), 'model_catalog_json = "models.json"\n', { flag: 'wx' });
   await fs.writeFile(path.join(referenceRoot, 'models.json'), JSON.stringify({ models: [{ slug: model,
-    context_window: window, auto_compact_token_limit: limit, effective_context_window_percent: 95 }] }), { flag: 'wx' });
+    context_window: window, auto_compact_token_limit: limit, effective_context_window_percent: 79 }] }), { flag: 'wx' });
   const phases = [], requestKinds = [], metrics = [], compacted = [];
   const gateway = await fixture(t, async (res, body, step) => {
     const summary = body.messages.at(-1).content.includes('CONTEXT CHECKPOINT COMPACTION');
@@ -443,6 +443,7 @@ test('native App Server uses the Codex model window on automatic capacity and ke
 
 test('context reference selects only one exact model and never imports permissions or prompts', async t => {
   const { readModelContext: read, resolveStandaloneModelContext, reachedAutoCompaction } = require('../electron/app-server-model-context.cjs');
+  const { compressContext, estimateTokens } = require('../electron/context-compression.cjs');
   const root = await fs.mkdtemp(path.join(await fs.realpath(os.tmpdir()), 'scodex-model-reference-'));
   const config = path.join(root, 'config.toml'), catalog = path.join(root, 'models.json');
   t.after(async () => { await fs.unlink(catalog); await fs.unlink(config); await fs.rmdir(root); });
@@ -458,16 +459,34 @@ test('context reference selects only one exact model and never imports permissio
   assert.deepEqual(result.catalog.models[0].experimental_supported_tools, []);
   assert.ok(!JSON.stringify(result).includes('untrusted'));
   assert.deepEqual(await read(path.join(root, 'missing'), { model: 'test' }), { config: {} });
-  for (const model of ['gpt-6.2-sol', 'gpt-6.2-astra']) {
+  const expectedByModel = new Map([
+    ['gpt-6.2-sol', { capacity: 1_050_000, usable: 829_500, threshold: 829_500, scope: 'total',
+      maxInputTokens: 922_000, maxOutputTokens: 128_000 }],
+    ['gpt-6.2-astra', { capacity: 272_000, usable: 258_400, threshold: 244_800, scope: 'total' }],
+  ]);
+  for (const [model, expected] of expectedByModel) {
     const connection = { model };
     const context = resolveStandaloneModelContext(connection, await read(path.join(root, 'missing'), connection));
-    assert.deepEqual(context, { capacity: 272000, usable: 258400, threshold: 244800, scope: 'total' });
-    assert.equal(reachedAutoCompaction(context, 244799), false);
-    assert.equal(reachedAutoCompaction(context, 244800), true);
+    assert.deepEqual(context, expected);
+    assert.equal(reachedAutoCompaction(context, expected.threshold - 1), false);
+    assert.equal(reachedAutoCompaction(context, expected.threshold), true);
     const override = { ...connection, contextWindowTokens: 12000 };
     assert.deepEqual(resolveStandaloneModelContext(override, await read(root, override)),
-      { capacity: 12000, usable: 11400, threshold: 10800, scope: 'total' });
+      model === 'gpt-6.2-sol'
+        ? { capacity: 12000, usable: 12000, threshold: 12000, scope: 'total', maxInputTokens: 922_000, maxOutputTokens: 128_000 }
+        : { capacity: 12000, usable: 11400, threshold: 10800, scope: 'total' });
   }
+
+  const gptContext = resolveStandaloneModelContext({ model: 'gpt-6.2-sol' });
+  const userContent = 'x'.repeat(4 * 490_762);
+  assert.equal(estimateTokens(userContent), 490_762);
+  const request = compressContext([{ role: 'user', content: userContent }], {
+    contextWindowTokens: gptContext.usable + 128_000,
+    reserveOutputTokens: 128_000,
+  });
+  assert.equal(request.overBudget, false);
+  assert.equal(reachedAutoCompaction(gptContext, estimateTokens(userContent)), false);
+  assert.ok(request.estimatedTokens < 829_500 + 128_000);
 });
 
 test('App Server explicit JSON tools carry real results and never stream the adapter envelope as user text', { timeout: 25_000 }, async t => {

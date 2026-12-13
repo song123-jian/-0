@@ -103,6 +103,7 @@ function normalizeSiteRules(value) {
 function normalizePreferences(value = {}) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) value = {};
   const notifyOnComplete = value.notifyOnComplete === undefined ? true : Boolean(value.notifyOnComplete);
+  const dismissedWorkflowGuides = Array.isArray(value.dismissedWorkflowGuides) ? value.dismissedWorkflowGuides : [];
   return {
     defaultMode: validMode(value.defaultMode),
     railCollapsed: Boolean(value.railCollapsed),
@@ -165,6 +166,7 @@ function normalizePreferences(value = {}) {
     defaultFullView: Boolean(value.defaultFullView),
     defaultFullViewForNewChatTabs: value.defaultFullViewForNewChatTabs === true,
     homeSuggestions: Boolean(value.homeSuggestions),
+    dismissedWorkflowGuides: ['create', 'manage', 'conversation'].filter(section => dismissedWorkflowGuides.includes(section)),
     defaultIndependentChat: Boolean(value.defaultIndependentChat),
     skillsEnabled: value.skillsEnabled === undefined ? true : Boolean(value.skillsEnabled),
     pluginsEnabled: value.pluginsEnabled !== false,

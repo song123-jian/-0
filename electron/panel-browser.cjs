@@ -13,6 +13,60 @@ const { queryWebsiteTools } = require('./browser-website-tools.cjs');
 const { CONFIGURABLE_MENU_SHORTCUTS, shortcutFromEvent, supportsEmbeddedShortcut } = require('./shortcut-commands.mjs');
 
 const MAX_TABS = 10;
+const SQL_EDITOR_PATH = /^\/dashboard\/project\/[a-z0-9-]+\/sql\/new\/?$/i;
+const SUPABASE_SIGN_IN_PATH = /^\/dashboard\/sign-in(?:-sso)?\/?$/;
+const SUPABASE_DASHBOARD = 'https://supabase.com/dashboard';
+const SUPABASE_PROJECT_PATH = /^\/dashboard\/project\/([a-z0-9]{20})(?:\/|$)/;
+const PUBLISHABLE_KEY = /^sb_publishable_[A-Za-z0-9_-]{8,128}$/;
+
+function supabasePage(input) {
+  const url = URL.parse(input);
+  return url?.origin === 'https://supabase.com' && !url.username && !url.password ? url : null;
+}
+
+function supabaseProjectRef(input) {
+  const page = supabasePage(input);
+  return page ? SUPABASE_PROJECT_PATH.exec(page.pathname)?.[1] || '' : '';
+}
+
+// Runs in the isolated world of the Dashboard API Keys page.
+function readSupabasePublishableKey(url, keyPattern) {
+  return new Promise(resolve => {
+    const complete = (key) => {
+      clearTimeout(timeout);
+      observer.disconnect();
+      resolve(key);
+    };
+    const read = () => {
+      if (location.href !== url) { complete(''); return; }
+      const candidates = [];
+      for (const row of document.querySelectorAll('tr')) {
+        const key = [...row.querySelectorAll('td [title^="sb_publishable_"]')]
+          .find(node => node.getClientRects().length && new RegExp(keyPattern).test(node.title) && node.textContent.trim() === node.title);
+        if (key) candidates.push({ value: key.title, preferred: row.cells[0]?.querySelector('span')?.textContent.trim() === 'default' });
+      }
+      const preferred = candidates.filter(item => item.preferred);
+      if (preferred.length === 1) complete(preferred[0].value);
+      else if (candidates.length === 1) complete(candidates[0].value);
+    };
+    const observer = new MutationObserver(read);
+    const timeout = setTimeout(() => complete(''), 6500);
+    observer.observe(document.body, { childList: true, subtree: true, characterData: true, attributes: true, attributeFilter: ['title'] });
+    read();
+  });
+}
+
+function sqlEditorTarget(url) {
+  return url && SQL_EDITOR_PATH.test(url.pathname) ? url.origin + url.pathname.replace(/\/$/, '') : '';
+}
+
+function trackSqlEditorLogin(tab, target) {
+  if (!tab.sqlEditorTarget) return;
+  const page = supabasePage(target);
+  if (!page) return;
+  if (SUPABASE_SIGN_IN_PATH.test(page.pathname)) tab.sqlEditorSignIn = true;
+  if (sqlEditorTarget(page) === tab.sqlEditorTarget) tab.sqlEditorSignIn = false;
+}
 
 function normalizeAddress(input) {
   const value = String(input || '').trim();
@@ -49,7 +103,7 @@ function browserPermissionAllowed(preferences, permission, details, fallbackUrl)
   return false;
 }
 
-function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), shell, app, agentUrlAllowed = () => false }) {
+function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), shell, app, agentUrlAllowed = () => false, connectSupabaseSync }) {
   const cdpEventCache = createCdpEventCache();
   const tabs = [];
   const activity = createBrowserActivity(app.getPath('userData'));
@@ -165,7 +219,9 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
   const snapshot = () => ({
     activeId: activeTab()?.id,
     maxTabs: MAX_TABS,
-    tabs: tabs.filter(visible).map(({ view, id, title, url, loading, error, owner, notice }) => ({ id, title, url, loading, error, ai: Boolean(owner), notice: notice || '',
+    tabs: tabs.filter(visible).map(({ view, id, title, url, loading, error, owner, notice, sqlEditorSignIn, supabaseSyncSetup }) => ({ id, title, url, loading, error, ai: Boolean(owner), notice: notice || '',
+      ...(sqlEditorSignIn && { sqlEditorSignIn: true }),
+      ...(supabaseSyncSetup && { supabaseSyncSetup: true, supabaseProjectRef: supabaseProjectRef(url) }),
       canGoBack: view ? view.webContents.navigationHistory.canGoBack() : false,
       canGoForward: view ? view.webContents.navigationHistory.canGoForward() : false,
     })),
@@ -193,13 +249,13 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
     attached = tab.view;
     tab.view.setBounds(bounds);
   };
-  const createTab = (url = '', owner = '') => {
+  const createTab = (url = '', owner = '', supabaseSyncSetup) => {
     if (tabs.length >= MAX_TABS) throw new Error('最多打开 10 个标签页，请先关闭暂时不用的页面。');
-    const tab = { id: crypto.randomUUID(), title: '新标签页', url: '', loading: false, error: '', owner, generation: 0, agentSnapshot: null, view: null };
+    const tab = { id: crypto.randomUUID(), title: '新标签页', url: '', loading: false, error: '', owner, generation: 0, agentSnapshot: null, view: null, supabaseSyncSetup };
     const previousActiveId = activeId;
     tabs.push(tab);
     if (!owner || visible(tab)) selectTab(tab.id);
-    try { if (url) navigate(tab, url); }
+    try { if (url) navigate(tab, url, { fromAddress: true }); }
     catch (error) {
       tabs.splice(tabs.indexOf(tab), 1);
       if (tab.view && !tab.view.webContents.isDestroyed()) tab.view.webContents.close();
@@ -211,10 +267,14 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
     emit();
     return tab;
   };
-  const navigate = (tab, input) => {
+  const navigate = (tab, input, { fromAddress = false } = {}) => {
     const url = normalizeAddress(input);
     if (tab.owner && !agentUrlAllowed(url, tab.owner)) throw new Error('当前网络策略禁止此网址。');
     if (siteRuleFor(getPreferences(), url)?.browse === 'block') throw new Error('此网站已在浏览器权限中禁止访问。');
+    if (fromAddress && !tab.owner) {
+      tab.sqlEditorTarget = sqlEditorTarget(supabasePage(url));
+      tab.sqlEditorSignIn = false;
+    }
     if (!tab.view) {
       tab.view = new WebContentsView({ webPreferences: {
         sandbox: true, contextIsolation: true, nodeIntegration: false,
@@ -271,11 +331,19 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
       contents.on('did-stop-loading', () => { tab.loading = false; emit(); });
       contents.on('did-navigate', (_event, target) => {
         tab.url = target; tab.error = '';
-        if (!tab.owner) activity.visit(target, tab.title).catch(activityError);
+        const wasSigningIn = tab.sqlEditorSignIn;
+        trackSqlEditorLogin(tab, target);
+        if (!tab.owner && !tab.sqlEditorSignIn && !tab.supabaseSyncSetup) {
+          activity.visit(wasSigningIn ? tab.sqlEditorTarget : target, tab.title).catch(activityError);
+        }
         emit(); syncLayout();
       });
       contents.on('did-navigate-in-page', (_event, target, isMainFrame) => {
-        if (isMainFrame) { tab.url = target; emit(); }
+        if (isMainFrame) {
+          tab.url = target;
+          trackSqlEditorLogin(tab, target);
+          emit();
+        }
       });
       contents.on('page-title-updated', (_event, title) => { tab.title = (title || '网页').slice(0, 160); emit(); });
       contents.on('did-fail-load', (_event, code, description, _url, isMainFrame) => {
@@ -327,7 +395,43 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
       || choice.generation !== current.tab.generation) throw new Error('请在当前网页重新选择登录记录。');
     return current;
   };
+  const bindSupabaseProject = async (id) => {
+    const tab = activeTab();
+    const contents = tab?.view?.webContents;
+    const setup = tab?.supabaseSyncSetup;
+    const ref = supabaseProjectRef(contents?.getURL());
+    if (!setup || tab.id !== id || tab.owner || tab.loading || tab.error || !ref || approvalSuspended || disposed) {
+      throw new Error('请先在设置打开登录流程，并在 Supabase 中选中项目。');
+    }
+    if (setup.binding) throw new Error('正在读取 Supabase 项目。');
+    const keysUrl = SUPABASE_DASHBOARD + '/project/' + ref + '/settings/api-keys';
+    setup.binding = true;
+    try {
+      if (contents.getURL() !== keysUrl && !await bounded(navigate(tab, keysUrl), contents, undefined, 15000)) {
+        throw new Error('项目公钥页面未能加载。');
+      }
+      const generation = tab.generation;
+      const checkPage = () => {
+        if (disposed || approvalSuspended || activeTab() !== tab || contents.isDestroyed() || contents.getURL() !== keysUrl
+          || tab.generation !== generation || tab.error || siteRuleFor(getPreferences(), keysUrl)?.browse === 'block') {
+          throw new Error('请在登录流程中打开所选项目的 API Keys 页面。');
+        }
+      };
+      checkPage();
+      const code = '(' + readSupabasePublishableKey.toString() + ')(' + JSON.stringify(keysUrl) + ',' + JSON.stringify(PUBLISHABLE_KEY.source) + ')';
+      const key = await bounded(contents.executeJavaScriptInIsolatedWorld(WORLD_ID, [{ code }]), contents, undefined, 8000);
+      checkPage();
+      if (typeof key !== 'string' || !PUBLISHABLE_KEY.test(key)) {
+        throw new Error('未读到可用的项目公钥。请确认有权查看项目 API Keys，并在页面中确认有一个默认或唯一的 Publishable key。');
+      }
+      const connected = await connectSupabaseSync({ projectUrl: 'https://' + ref + '.supabase.co', anonKey: key, pairing: setup.pairing });
+      tab.supabaseSyncSetup = null;
+      emit();
+      return connected;
+    } finally { setup.binding = false; }
+  };
   const handles = {
+    'browser:connect-supabase-project': (_event, id) => bindSupabaseProject(id),
     'browser:get-state': () => snapshot(),
     'browser:contacts': () => contacts.list(),
     'browser:contact-read': (_event, id) => contacts.read(id),
@@ -430,6 +534,13 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
           });
         }
         case 'new': createTab(action.url ? normalizeAddress(action.url) : ''); break;
+        case 'open-supabase-sync': {
+          const pairing = action.pairing;
+          if (pairing !== undefined && (typeof pairing !== 'string' || pairing.length > 16384)) throw new Error('同步口令格式无效。');
+          const url = SUPABASE_DASHBOARD + (action.register === true ? '/sign-up' : '');
+          createTab(url, '', { pairing: pairing?.trim() || '', binding: false });
+          break;
+        }
         case 'select':
           if (!tab) throw new Error('标签页已关闭。');
           selectTab(tab.id); break;
@@ -444,7 +555,20 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
           break;
         case 'navigate':
           if (!tab) throw new Error('标签页已关闭。');
-          navigate(tab, action.url); break;
+          navigate(tab, action.url, { fromAddress: true }); break;
+        case 'return-supabase-sql':
+        case 'dismiss-supabase-sql':
+          if (!tab || activeTab() !== tab || tab.owner || !tab.sqlEditorSignIn || approvalSuspended) {
+            throw new Error('请在原登录标签页继续操作。');
+          }
+          if (action.type === 'return-supabase-sql') {
+            if (tab.loading) throw new Error('请等当前页面加载完毕后再返回 SQL Editor。');
+            navigate(tab, tab.sqlEditorTarget);
+          } else {
+            tab.sqlEditorTarget = '';
+            tab.sqlEditorSignIn = false;
+          }
+          break;
         case 'back':
           if (tab?.view?.webContents.navigationHistory.canGoBack()) tab.view.webContents.navigationHistory.goBack();
           break;

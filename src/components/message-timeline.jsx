@@ -27,16 +27,18 @@ export function MessageTimeline({ conversationId, messages, children, ref }) {
     measure();
   }, [measure]);
   useLayoutEffect(() => { setPreview(null); latest(); }, [conversationId, latest]);
-  useLayoutEffect(() => {
-    if (following.current) latest();
+  const followUpdates = useCallback(() => {
+    const reading = content.current?.contains(document.activeElement);
+    if (following.current && !reading) latest();
     else measure();
-  }, [messages, latest, measure]);
+  }, [latest, measure]);
+  useLayoutEffect(() => { followUpdates(); }, [messages, followUpdates]);
   useLayoutEffect(() => {
-    const observer = new ResizeObserver(() => { if (following.current) latest(); else measure(); });
+    const observer = new ResizeObserver(followUpdates);
     if (content.current) observer.observe(content.current);
     if (scroll.current) observer.observe(scroll.current);
     return () => observer.disconnect();
-  }, [latest, measure]);
+  }, [followUpdates]);
   const locate = useCallback(id => {
     const element = scroll.current;
     if (!element) return false;
@@ -83,6 +85,6 @@ export function MessageTimeline({ conversationId, messages, children, ref }) {
     })}</div>
       {previewMessage && <div className="request-preview" id={'request-preview-' + conversationId} role="tooltip" style={{ top: preview.top }}><strong>需求 {previewIndex + 1}</strong><div>{previewMessage.content?.trim() || previewMessage.attachments?.map(item => item.name).join('、') || previewMessage.images?.map(item => item.name).join('、') || '附件需求'}</div></div>}
     </nav>}
-    {!atBottom && messages.length > 0 && <button type="button" className="jump-to-latest" aria-label="回到最新消息" title="回到最新消息" onClick={latest}><ArrowDown size={20} /></button>}
+    {!atBottom && messages.length > 0 && <button type="button" className="jump-to-latest" aria-label="回到最新消息" title="回到最新消息" onClick={() => { scroll.current?.focus({ preventScroll: true }); latest(); }}><ArrowDown size={18} aria-hidden="true" /></button>}
   </div>;
 }

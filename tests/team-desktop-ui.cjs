@@ -240,10 +240,13 @@ async function main() {
       await until('Boolean(document.querySelector(' + json(guide) + '))', 'Workbench help');
       const headings = await get('[...document.querySelectorAll(' + json(guide + ' summary') + ')].map(el => el.textContent)');
       assert.deepEqual(headings.slice(0, 5), ['创建任务', '管理任务', '推进对话', '检查和交付结果', '团队协作']);
+      const conversationActions = process.env.SCODEX_VERIFY_WORKFLOW_GUIDES === '1'
+        ? ['加入待发送队列', '提交运行中补充', '添加文件']
+        : ['排队待发', '上传文件'];
       const requiredGuides = [
         { index: 1, phrases: ['新聊天', '首页', '自然语言需求', '验收条件', '任务归属', '添加文件', '项目上下文', '计划模式'] },
         { index: 2, phrases: ['查看任务与未读聊天', '任务状态', '搜索', '恢复任务', '查看结果'] },
-        { index: 3, phrases: ['追问', '排队待发', '上传文件', '聊天选项', '聊天摘要', '输出', '来源', '子智能体', '结果', '打开第三工作台', '隐藏第三工作台'] },
+        { index: 3, phrases: ['追问', ...conversationActions, '聊天选项', '聊天摘要', '输出', '来源', '子智能体', '结果', '打开第三工作台', '隐藏第三工作台'] },
         { index: 4, phrases: ['产物', '全部文件', '变更', '另存为'] },
         { index: 5, phrases: ['团队任务', '按状态筛选', '在聊天中处理', '当前指派', '写入前', '提交成果'] },
       ];
