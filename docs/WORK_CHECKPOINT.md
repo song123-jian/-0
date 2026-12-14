@@ -1,10 +1,11 @@
-## 当前检查点 1.3.180 最近任务批量归档与恢复
+## 当前检查点 · v1.3.207 文件安全矩阵 / 本机同步（2026-12-14）
 
-- 目标为升级「最近」跨项目任务管理，并核对实际交付包和 D 盘 Windows 命令沙箱资源。D 盘与开始菜单入口均已实测启动 1.3.180，正式资料位于 D 盘。当前和回退目录各核实 88 件组件。[项目交接](HANDOFF.md#13180-最近任务批量归档与恢复) · [启动记录](../release/workbench-1.3.180/launch-switch.json)
-- Git 基线 `09d1936`。本次增量为最近面板、任务投影、聊天存储提交、相应样式、实际 EXE 验收脚本及 1.3.180 版本元数据。与任务起始快照比较并核实编码、引用和行为。[增量审查](../release/workbench-1.3.180/incremental-review.json)
-- 有效验证为 14 项定向测试、7 项实际任务界面、5 项权限界面和两条 Shell 启动路径。实际程序验证运行及待发保护、搜索清空勾选、保存失败重试、归档和恢复重启回读。模型响应来自受控回环服务。[测试交接](TEST_HANDOFF.md#13180-最近任务批量归档与恢复)
-- 2026-12-08 复核 MXC 1.1.0 x64 随包及源码资源的大小和 SHA-256，D 盘离线归档的 SHA-512 均匹配。EXE、ASAR 和当前系统构建与既有权限验收对应。Windows 11 25H2 `26200.8655` 仍低于支持构建 `26200.9278`，探测证据为 `PSEC is not enabled`。原生验收可在探测确认 PSEC 可用的主机接续。[包清单](../release/workbench-1.3.180/package-verification.json) · [离线归档](../../Local/packages/windows-command-sandbox/mxc-sdk-1.1.0.tgz) · [复测步骤](TEST_HANDOFF.md#原生沙箱复测)
-- 本轮五项剩余暂存已移交手动清理。保留 1.3.179 程序和两条入口备份。长期目标继续跟踪 C 盘四处历史暂存与工作台各场景的实测覆盖。[本轮清理](../release/workbench-1.3.180/cleanup.json) · [C 盘迁移清单](../release/windows-sandbox-drive-1.3.177/migration-cleanup.json)
+- **目标/验收：** 以 `v1.3.207` (`dd5852cda5c444d55cedbe04ef3cf12c866cfedb`) 为基线补齐至少 20 个去重文件自动化安全场景，记录逐项结果并推送交接；同步 `D:\cx\Scodex` 前保留既有修改、用户资料和唯一可核验旧程序。
+- **已完成：** 新增 `tests/file-operation-security-matrix.test.mjs` 23 项；`node --test tests/file-operation-security-matrix.test.mjs tests/agent-tools.test.mjs` 最终 43/43 通过。两份交接已写入测试范围、去重依据、实际限制和每项状态。源码改动仅测试，无产品实现差异。
+- **有效证据：** Windows 11 专业版 x64 build 26200、Node `v24.17.0`；测试隔离临时目录并自动清理，恢复日志使用测试 codec。未覆盖真实 safeStorage/DPAPI、系统级 ACL/UAC、强杀/断电、跨卷和桌面 UI。[测试交接](TEST_HANDOFF.md#文件自动化安全矩阵2026-12-14) · [项目交接](HANDOFF.md)。
+- **当前本机状态：** 主目录仍有先前本地修改；`Scodex工作台.lnk` 仍指向 1.3.180.0，用户资料参数 `D:\cx\Scodex\Local\scodex-workbench` 未更改。未发现/核验到完整 1.3.207 程序包，标签构建输入缺少 `resources/local-model-runtime`，故未替换程序、入口或回退副本。
+- **清理/风险：** 旧版不兼容测试矩阵未能删除，已移入 `D:\cx\Scodex\手动删除\agent-file-security-matrix-v1.3.207-incompatible-20261214.mjs`，哈希见两份交接，待人工处理。旧程序保留为唯一已核验回退版本；不清理旧程序，直到新版完整包验收通过。
+- **待办：** 从标签派生分支提交并上传测试/交接；确认并安全更新 `D:\cx\Scodex` 源码，先将原工作区改动可恢复地保留；获取版本匹配运行资源或完整程序包后再进行新版实际验收和旧文件清理。
 
 ## 上轮检查点 1.3.179 应用临时目录与产物另存
 

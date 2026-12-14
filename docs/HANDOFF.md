@@ -13,3 +13,11 @@
 解压完整 ZIP 后双击 `EXE快捷启动.lnk`。同目录的 `Scodex工作台.exe` 也可直接打开。更新前先退出旧程序。需要回退时，保留用户资料并换用与目标版本匹配的程序目录。
 
 实现见 [消息正文](../src/components/message-content.jsx)、[消息时间线](../src/components/message-timeline.jsx)、[工作台](../src/workbench.jsx) 和 [同步服务](../electron/supabase-sync.cjs)。验收环境、用例和哈希见 [测试交接](TEST_HANDOFF.md)。
+
+## 文件自动化安全矩阵补齐与本机更新状态（2026-12-14）
+
+- 源码基线：Git 标签 `v1.3.207`，提交 `dd5852cda5c444d55cedbe04ef3cf12c866cfedb`。新增 [文件操作安全矩阵](../tests/file-operation-security-matrix.test.mjs)，覆盖该版本的文件移动、路径授权、链接/别名、冲突、取消、中断恢复与日志隔离；仅修改测试与交接，没有产品实现差异。
+- 定向验证：矩阵 23/23 通过；现有 `agent-tools` 文件操作回归 20/20 通过。逐项结果见 [测试交接](TEST_HANDOFF.md#文件自动化安全矩阵2026-12-14)。
+- 程序更新状态：本机现有入口仍指向 `release/Scodex-Workbench-1.3.180-verified/win-unpacked/Scodex工作台.exe`（产品版本 1.3.180.0，SHA-256 `F8A0770F8368383C2B72B77361DE5EFC7632DF228764C51470AE604E99822D84`），用户资料参数仍为 `D:\cx\Scodex\Local\scodex-workbench`。本工作区没有 v1.3.207 完整程序包；标签构建输入缺少 `resources/local-model-runtime`，故未声称完成程序构建、替换或桌面验收。
+- 清理记录：旧版不兼容矩阵副本因删除未执行，已从临时测试树移入 `D:\cx\Scodex\手动删除\agent-file-security-matrix-v1.3.207-incompatible-20261214.mjs`；SHA-256 `39CB2771353FC9D8EE7328256953AEA610696C1E1ACF771AA4A902CD545B3D33`，待人工删除。
+- 安全约束与待办：不覆盖用户资料，不改快捷方式，不清理唯一已核实的旧版回退程序。先取得并校验 v1.3.207 完整分发包或补齐其版本匹配的构建资源，再完成实际程序验收、正式切换及旧版专属文件清理。
