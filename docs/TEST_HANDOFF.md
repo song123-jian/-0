@@ -21,6 +21,13 @@ Windows 11 x64 build 26300、Node.js 24.11.0。桌面应用由 Vite 和 Electron
 
 90% 视觉相似度、真实 Supabase 双向同步、真实公网模型、独立 CLI App Server 和干净 Windows 系统上的安装器均未测试。
 
+## GitHub v1.3.207 源码 ZIP 下载校验（2026-12-14）
+
+- 对象：`D:\cx\Scodex\v1.3.207-source.zip`；来源：GitHub `v1.3.207` 标签源码归档；标签提交 `dd5852cda5c444d55cedbe04ef3cf12c866cfedb`。
+- 检查：用 ZIP 读取器打开归档；检查条目路径无绝对路径或 `..` 越界段；读取归档根目录 `package.json` 并核对版本。
+- 实际结果：720 个条目，归档根 `-0-1.3.207`，版本 `1.3.207`，大小 103,895,565 字节，SHA-256 `D44F4B333B9B08ACFB0DFCB8A51AEC3767A7DCF2B786BD885A0A72B79467FDDF`；文件存在且最终哈希与校验下载一致。
+- 状态：源码 ZIP 文件与版本元数据校验通过；未解压或运行，不代表 Windows 程序包、桌面流程或全链路通过。矩阵 43/43 的既有结果不受本次文档及归档操作影响，未重复运行。
+
 ## 文件自动化安全矩阵（2026-12-14）
 
 - **对象/基线：** `v1.3.207` / `dd5852cda5c444d55cedbe04ef3cf12c866cfedb` 中的 `electron/agent-tools.cjs`、`electron/project-file-moves.cjs`；本轮只新增测试，不改产品实现。
