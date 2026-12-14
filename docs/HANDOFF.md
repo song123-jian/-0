@@ -26,4 +26,5 @@
 
 - 官方 GitHub 标签源码归档保存为 [`v1.3.207-source.zip`](../v1.3.207-source.zip)，来源为 `https://codeload.github.com/song123-jian/-0/zip/refs/tags/v1.3.207`。标签提交：`dd5852cda5c444d55cedbe04ef3cf12c866cfedb`。
 - 校验结果：ZIP 可读取，720 个条目；归档根目录 `-0-1.3.207`，其中 `package.json` 版本为 `1.3.207`；文件大小 103,895,565 字节，SHA-256 `D44F4B333B9B08ACFB0DFCB8A51AEC3767A7DCF2B786BD885A0A72B79467FDDF`。
+- 仓库同步：本地 `main` 已通过普通快进推送，`origin/main` 从 `e25e745d2faa2edb860d17749c6480734cdec5b4` 更新至 `104f88e493b2fd60efbdd9f89238fcb76007ab6f`，包含 v1.3.207 发布、文件安全矩阵和本次交接记录；源码 ZIP 保留为本地下载文件，未加入 Git。
 - 下载目标在操作前不存在，因此本次为新建保存，并非覆盖已有 ZIP。该文件是源码归档，不是 Windows 完整程序包；未解压覆盖工作区，也未更改快捷方式、用户资料或现有 1.3.180.0 程序。
