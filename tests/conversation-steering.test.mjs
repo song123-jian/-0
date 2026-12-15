@@ -19,6 +19,15 @@ test('running supplements remain visible exactly once above the original continu
   assert.throws(() => insert([]), /引导未发送/);
 });
 
+test('running supplement context metadata survives display insertion and history normalization', () => {
+  const fileContextMeta = { kind: 'chat', sourceResolved: true, truncated: false };
+  const messages = insertSteeringMessage(initial(), { requestId, steeringId: second, text: '总结原文',
+    followUp: { fileContext: '完整原文', fileContextMeta } });
+  assert.deepEqual(messages[1].fileContextMeta, fileContextMeta);
+  const saved = normalizeLibrary({ conversations: [{ id: 'chat', messages }] }).conversations[0].messages[1];
+  assert.deepEqual(saved.fileContextMeta, fileContextMeta);
+});
+
 test('an accepted event arriving before the queued event and IPC reply cannot regress receipt state', () => {
   let messages = insert();
   messages = updateSteeringStatus(messages, requestId, id, 'accepted');
@@ -66,11 +75,14 @@ test('malformed persisted receipt metadata never creates a false received badge'
 });
 
 test('continue uses only the latest stopped answer and its original user request', () => {
-  const messages = [{ role: 'user', content: '修复程序', mode: 'code' },
+  const fileContextMeta = { kind: 'file', sourceResolved: true, truncated: false };
+  const messages = [{ role: 'user', content: '修复程序', mode: 'code', fileContext: '完整文件原文', fileContextMeta },
     { role: 'user', content: '补充限制', steering: { status: 'accepted' } },
     { role: 'assistant', content: '已检查文件', cancelled: true }];
-  assert.equal(continuationSource('继续', messages)?.source.content, '修复程序');
-  assert.equal(continuationSource('继续', messages)?.source.mode, 'code');
+  const continuation = continuationSource('继续', messages);
+  assert.equal(continuation?.source.content, '修复程序');
+  assert.equal(continuation?.source.mode, 'code');
+  assert.deepEqual(continuation?.source.fileContextMeta, fileContextMeta);
   assert.equal(continuationSource('继续', [...messages, { role: 'user', content: '继续' }, { role: 'assistant', content: '继续检查', cancelled: true }])?.source.content, '修复程序');
   assert.equal(continuationSource('继续', messages.slice(0, -1)), null);
   assert.equal(continuationSource('重新开始', messages), null);

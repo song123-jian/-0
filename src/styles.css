@@ -331,7 +331,8 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .assistant-transcript > .message-progress { min-height: 26px; font-size: var(--transcript-event-size); }
 .assistant-transcript > .message-progress .spin { color: currentColor; }
 .assistant-transcript > .assistant-message-content { line-height: 1.65; margin-block: 5px; }
-.message-file-read { margin: 3px 0; color: var(--ink); font-size: var(--chat-output-font-size, 14px); line-height: 1.65; overflow-wrap: anywhere; }
+.message-file-read { display: grid; gap: 1px; margin: 3px 0; color: var(--ink); font-size: var(--chat-output-font-size, 14px); line-height: 1.65; overflow-wrap: anywhere; }
+.message-file-read-line { margin: 0; }
 .assistant-transcript > .assistant-message-content:first-child { margin-block-start: 0; }
 .assistant-transcript > .assistant-message-content:last-child { margin-block-end: 0; }
 .assistant-transcript > .assistant-message-content > p:last-child { margin-bottom: 0; }

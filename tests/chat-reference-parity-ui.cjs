@@ -599,8 +599,12 @@ async function checks() {
   assert.ok(await exists(`${warning} > summary`));
   assert.ok(!await exists(`${warning}[open]`));
   assert.ok(await exists(sampleAnswer + ' .message-file-read'));
-  assert.equal(await val(`document.querySelector(${q(sampleAnswer + ' .message-file-read')}).innerText`),
-    '已读取 checkpoint.md、HANDOFF.md、合同.docx、报价单.xlsx、核对结果.txt。 已查看目录 docs。 已检查路径 summary.json。');
+  assert.deepEqual(await val(`Array.from(document.querySelectorAll(${q(sampleAnswer + ' .message-file-read-line')}), row => row.innerText)`), [
+    '已读取 checkpoint.md。', '已读取 HANDOFF.md。', '已读取 合同.docx。', '已读取 报价单.xlsx。',
+    '已读取 核对结果.txt。', '已查看目录 docs。', '已检查路径 summary.json。',
+  ]);
+  assert.deepEqual(await val(`Array.from(document.querySelectorAll(${q(sampleAnswer + ' .message-file-read-line .message-path-link')}), link => link.innerText)`),
+    ['checkpoint.md', 'HANDOFF.md', '合同.docx', '报价单.xlsx', '核对结果.txt']);
   assert.doesNotMatch(await val(`document.querySelector(${q(sampleAnswer + ' .message-file-read')}).innerText`), /docs\\|docs\//);
   assert.equal(await exists(sampleAnswer + ' :is([data-operation-name="list_directory"],[data-operation-name="inspect_path"])'), false);
   await click(warning + ' > summary');

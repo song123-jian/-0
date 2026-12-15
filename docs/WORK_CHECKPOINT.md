@@ -1,11 +1,55 @@
-## 当前检查点 · v1.3.207 源码归档与文件安全矩阵（2026-12-14）
+## 当前检查点：文档读取逐文件呈现同步四用途路线（2026-12-15）
 
-- **目标/验收：** 补齐并记录文件自动化安全矩阵；将官方 `v1.3.207` 源码 ZIP 保存到 `D:\cx\Scodex` 并核验来源标签、压缩包版本及哈希；更新项目/测试交接并按授权普通快进同步主线。
-- **已完成：** 安全矩阵 23 项与既有 `agent-tools` 回归 20 项共 43/43 通过；源码 ZIP 已保存至 `D:\cx\Scodex\v1.3.207-source.zip`。目标原先不存在，本次为新建。
-- **归档证据：** GitHub 标签 `v1.3.207` 指向 `dd5852cda5c444d55cedbe04ef3cf12c866cfedb`；ZIP 720 项，根目录 `-0-1.3.207`，`package.json` 版本 `1.3.207`，103,895,565 字节，SHA-256 `D44F4B333B9B08ACFB0DFCB8A51AEC3767A7DCF2B786BD885A0A72B79467FDDF`。源码 ZIP 不是 Windows 完整程序包。
-- **本机与仓库状态：** 未解压源码 ZIP；快捷方式、用户资料及 1.3.180.0 程序未更改。此前本地用户修改保留在 stash `ecdb1cbdf19c5fa79e63927c44955f7867689a15`，未恢复。`main` 已普通快进推送：`origin/main` 从 `e25e745d2faa2edb860d17749c6480734cdec5b4` 更新至 `104f88e493b2fd60efbdd9f89238fcb76007ab6f`，包含发布、矩阵及交接提交；源码 ZIP 未加入 Git。
-- **有效测试/限制：** 矩阵 43/43 来自隔离源码测试，不代表本次运行桌面程序或完整链路；ZIP 检查仅验证归档可读、路径条目和包版本。未构建、替换或验收 Windows 程序。
-- **待办：** 旧矩阵副本待人工删除；新版完整 Windows 程序包、正式入口验收及旧版专属文件清理仍未完成。
+- 目标：文档读取完成后按文件逐行显示可点击文件名，并同步用于默认、通用对话与办公、代码与工具、翻译与摘要四条用途路线。
+- 基线与保留：源码 `1.3.209`，源文件与两个测试驱动在写前内容与 HEAD 相同；其余工作区改动均保留。没有修改 `electron/architecture-routing.cjs`、模型配置或文件读取权限。
+- 已实施：`fileReadEntry` 仅将“文件”类别的目标拆成独立行；非文件读取继续合并。`AssistantTranscript` 按行渲染，并保留现有绿色链接按钮、文件打开回调、去重、失败状态、无文件名提示与图片预览。改动文件为 `src/lib/message-presentation.js`、`src/components/message-content.jsx`、`src/styles.css`、`tests/chat-visual-presentation.test.mjs`、`tests/chat-reference-parity-ui.cjs`。
+- RED/GREEN：旧文件摘要测试按预期失败（两个文档同一行）；为锁定范围，新加入的双网页夹具使过宽方案失败；限定至文件后呈现测试 17/17 通过。路线选择回归 14/14；两个测试驱动 `node --check` 通过。
+- 实际界面状态：Vite/Electron 启动操作被自动审批以 `blocked by policy` 拒绝且未执行；端口 4178 无监听、验收输出目录不存在。Electron UI、窄视口和按钮点击尚未验证。未构建候选或更新正式 EXE。
+- 限制与恢复：不声称打包程序已包含改动。需在获准启动隔离 Vite/Electron 的环境运行更新后的 `tests/chat-reference-parity-ui.cjs`。源码回滚只反向还原上述五个目标文件的本轮差异，保留其它工作区内容。
+- 交接：项目交接、测试交接同步记录修改范围、定向结果及 UI 阻塞；写后核对 UTF-8 无 BOM、链接与文件摘要。
+
+## 当前检查点：四用途路线摘要压缩输出上限修复（2026-12-15）
+
+- 目标与验收：修复截图中四种用途路线的手动摘要压缩在低模型输出上限下失败；保持模型比较门槛、既有路线选择、容量与历史保护、失败保留原记录及禁止跨模型自动重发。
+- 基线与保留：源码包 `1.3.209`；工作区原有大批未提交修改均保留。本轮代码差异涉及 `electron/standalone-task.cjs`、`electron/context-compaction.cjs`、`electron/agent-runtime.cjs`、`electron/model-api-channel.cjs` 与 `tests/context-compaction.test.mjs`；原路线 UI、设置与提示文字未改。
+- 根因证据：摘要函数原先用容量推导的 `maxOutputTokens` 覆盖所选连接配置。夹具配置 2,048 输出 tokens、窗口 272,000，RED 实测旧代码请求 8,192 并收到 HTTP 400。
+- 已实施：共享摘要请求的输出令牌取计算值与 `modelOutputReservation` 的较小值，使用当前连接，不改变模型、端点、协议或上下文保留策略。压缩失败事件只附带过滤后的 4xx/5xx 数值 `httpStatus`，不记录供应商错误正文。
+- 有效验证：四路线 × Chat/Responses 共 8/8；Responses 原生压缩明确不支持后，兼容摘要仍使用相同模型和 Responses 协议。失败诊断用例 4/4；`context-compaction`、`context-compression`、`architecture-routing` 定向套件 45/45；语法与按原换行规则执行的 `git diff --check` 通过。
+- 未完成及限制：仅源码集成夹具；没有真实供应商、真实资料、打包候选或桌面 UI 验收。没有重建程序，因此不宣称当前 EXE 含本修复。需交付程序时再按版本规则构建隔离候选并验收。
+- 交接：项目和测试交接已记录本次范围、RED/GREEN 证据及未覆盖项；已回读并核对标题、引用、严格 UTF-8、无 BOM 与格式。项目交接 SHA-256 `B7DF6A1F60BF1DEB405D2393B24249EC04E2C4E89C270CF848DAB0BF249591A7`；测试交接 SHA-256 `379BEA6E9DE9D190AA9A3F5A956966749AA620939D637467BDEB8D38C3BC2334`.
+
+## 当前检查点：1.3.209.0 桌面正式入口（已切换）
+
+- 目标：将正式启动入口切换到 `1.3.209.0`，桌面只保留一条 Scodex 快捷方式；保留完整旧程序、profile 回滚副本及旧快捷方式。
+- 当前入口：`C:\Users\宋建建\Desktop\Scodex工作台.lnk`，目标 `D:\cx\Scodex\release\workbench-1.3.209-local\program-verified\win-unpacked\Scodex工作台.exe`，SHA-256 `2a951d6d4c07eda0864fd93ac97f586ba9ca6c17450dc3276053ede3f402ccb4`。项目根、桌面和用户/公共开始菜单只枚举到这一条活动 Scodex 入口。
+- 回退：`1.3.208.0` 完整程序保持在 `release/workbench-1.3.208-local/program/win-unpacked`；正式资料副本在 `release/workbench-1.3.209-local/rollback/profile-pre-1.3.209.0-20261214`，树 SHA-256 `5c855c636f8b17fe8b077157b945ea19fd2f859f9233e6ed94f0594cf6ea10d6`。四条旧快捷方式归档在 `release/workbench-1.3.209-local/rollback/shortcuts-pre-1.3.209.0`。
+- 验收：隔离资料下 Windows Shell 实际打开 `Scodex` 窗口，PE 版本为 `1.3.209.0`。Packaged smoke 读取到期望应用版本和已渲染界面，但工作区 renderer 身份断言未通过；正式资料首次启动待验证。详情见[测试交接](TEST_HANDOFF.md#132090-正式入口切换)与[入口记录](../release/workbench-1.3.209-local/launch-switch.json)。
+- 隔离资料残留：启动验收克隆已移至 `D:\cx\Scodex\手动删除\workbench-1.3.209-formal-launch-test-20261215`（10,863 文件，826,423,565 字节）；profile 回滚副本保留。
+
+## 阶段记录：在线四条路线与原文资格 1.3.209（候选已完成）
+
+- 目标与边界：以应用 `1.3.208.0` 为基线，完成四条在线路线及文本来源资格优化。离线模型、离线翻译、真实资料、公网模型和快捷入口切换不在本轮范围。
+- 基线与保留：工作区 HEAD `534338d3d4f9baa669b849353ef7814dd1c3a7f0`；版本 `1.3.208`；工作区包含大量既有未提交修改，均予保留。
+- 已实施：新增 `electron/file-context.cjs`；完整非空文件、聊天/会话和表格原文可获得资格；目录清单、工作台状态、空/截断内容和缺少元数据的旧记录不能作为原文依据。元数据贯通直接发送、历史、队列、运行中补充、重试和续接；裁切会撤销资格。在线路线标签、默认清除显式标记、`app-server` 保存值及自动候选排序已纳入候选。
+- 构建与候选：`1.3.209.0`，Electron `45.0.0`，85 个文件；EXE SHA-256 `2a951d6d4c07eda0864fd93ac97f586ba9ca6c17450dc3276053ede3f402ccb4`，ASAR SHA-256 `6c0c15fb3d04565f7decf60dd3e423eb0df8d4222abf22e2c1190412e523c525`。[包清单](../release/workbench-1.3.209-local/package-verification.json) · [UI 验收](../release/workbench-1.3.209-local/online-routing-ui.json)
+- 实际验收：设置保存回读 `main=app-server`、`advisor=current`、`mode4=encoder-decoder`、`mode5=decoder-only`；仅改标记不变更模型名、服务地址及协议。普通问答选择通用候选，代码任务选择 `mode5`，合格原文任务选择 `mode4`，目录清单回退通用。六条请求均由本机环回服务捕获。定向测试 **106/106** 通过。
+- 入口与清理：两条快捷方式均仍指向 `1.3.208.0`，目标与哈希见 UI 验收报告。候选以退出码 `0` 关闭；环回和调试端口均已关闭。删除被策略拦截，3,370 个文件（384,873,513 字节）的隔离资料已移至 `D:\cx\Scodex\手动删除\workbench-1.3.209-ui-jmpR4b`，待手动删除。
+- 偏差与限制：初始请求记录器形状不匹配导致一次 HTTP 500，修正夹具后通过；自动化曾重复添加一个合成附件，移除后以单附件复核。未测试真实资料、公网模型、离线层或全业务回归；本机候选未切换为正式程序。详见[项目交接](HANDOFF.md)和[测试交接](TEST_HANDOFF.md)。
+
+## 当前检查点：1.3.207 本机 EXE 快捷启动（2026-12-14）
+
+- 完成：两个 D 盘入口切换至指定标签源码隔离构建的 1.3.207.0。保留 1.3.180.0 完整程序和旧入口；工作区应用源码、开始菜单、真实资料未变。
+- 有效证据：新版 87 项及旧版 88/88 项已核对，Windows Shell 隔离启动和退出在切换前后均通过，清理后文件、路由和入口仍匹配。[项目交接](HANDOFF.md) · [测试交接](TEST_HANDOFF.md) · [入口切换](../release/workbench-1.3.207-local/launch-switch.json)
+- 恢复与余项：源码归档不含生成的 MXC 目录，使用项目固定离线归档补齐后完成打包。新版指向旧资料联接的同一实际目录，不启动真实资料验收。五项暂存已移入手动删除区，不影响使用。[清理记录](../release/workbench-1.3.207-local/cleanup.json)
+
+## 当前检查点 1.3.180 最近任务批量归档与恢复
+
+- 目标为升级「最近」跨项目任务管理，并核对实际交付包和 D 盘 Windows 命令沙箱资源。D 盘与开始菜单入口均已实测启动 1.3.180，正式资料位于 D 盘。当前和回退目录各核实 88 件组件。[项目交接](HANDOFF.md#13180-最近任务批量归档与恢复) · [启动记录](../release/workbench-1.3.180/launch-switch.json)
+- Git 基线 `09d1936`。本次增量为最近面板、任务投影、聊天存储提交、相应样式、实际 EXE 验收脚本及 1.3.180 版本元数据。与任务起始快照比较并核实编码、引用和行为。[增量审查](../release/workbench-1.3.180/incremental-review.json)
+- 有效验证为 14 项定向测试、7 项实际任务界面、5 项权限界面和两条 Shell 启动路径。实际程序验证运行及待发保护、搜索清空勾选、保存失败重试、归档和恢复重启回读。模型响应来自受控回环服务。[测试交接](TEST_HANDOFF.md#13180-最近任务批量归档与恢复)
+- 2026-12-08 复核 MXC 1.1.0 x64 随包及源码资源的大小和 SHA-256，D 盘离线归档的 SHA-512 均匹配。EXE、ASAR 和当前系统构建与既有权限验收对应。Windows 11 25H2 `26200.8655` 仍低于支持构建 `26200.9278`，探测证据为 `PSEC is not enabled`。原生验收可在探测确认 PSEC 可用的主机接续。[包清单](../release/workbench-1.3.180/package-verification.json) · [离线归档](../../Local/packages/windows-command-sandbox/mxc-sdk-1.1.0.tgz) · [复测步骤](TEST_HANDOFF.md#原生沙箱复测)
+- 本轮五项剩余暂存已移交手动清理。保留 1.3.179 程序和两条入口备份。长期目标继续跟踪 C 盘四处历史暂存与工作台各场景的实测覆盖。[本轮清理](../release/workbench-1.3.180/cleanup.json) · [C 盘迁移清单](../release/windows-sandbox-drive-1.3.177/migration-cleanup.json)
+
 ## 上轮检查点 1.3.179 应用临时目录与产物另存
 
 - Windows x64 沙箱资源随 1.3.179 正式目录包交付。D 盘快捷方式已切换，开始菜单指向同一 EXE。两条入口经 Windows Shell 隔离启动，版本、资料路径、`runtime-temp` 和退出码均符合预期。[切换记录](../release/workbench-1.3.179/launch-switch.json) · [启动验收](../release/workbench-1.3.179/launcher-smoke.json)

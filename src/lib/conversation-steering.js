@@ -15,9 +15,10 @@ export function insertSteeringMessage(messages, { requestId, steeringId, text, f
   if (messages.some(item => item.steering?.id === steeringId)) return messages;
   const index = messages.findIndex(item => item.id === requestId && item.role === 'assistant');
   if (index < 0) throw Error('当前任务消息已变化，引导未发送。');
-  const { images, attachments, fileContext, scopeProjectId, workspaceRoot, mode, modelMode, model, reasoningEffort, executionEnabled } = followUp || {};
+  const { images, attachments, fileContext, fileContextMeta, scopeProjectId, workspaceRoot, mode, modelMode, model, reasoningEffort, executionEnabled } = followUp || {};
   const entry = { id: steeringId, role: 'user', createdAt: followUp?.createdAt || new Date().toISOString(), content: text,
     ...(images?.length ? { images } : {}), ...(attachments?.length ? { attachments } : {}), ...(fileContext ? { fileContext } : {}),
+    ...(fileContext && fileContextMeta ? { fileContextMeta } : {}),
     ...(followUp ? { mode, modelMode, model, reasoningEffort, executionEnabled } : {}),
     steering: { id: steeringId, requestId, status: 'submitting', ...(followUp ? { scopeProjectId, workspaceRoot } : {}) } };
   // Keep the continuing answer below the user's supplements without changing its identity.

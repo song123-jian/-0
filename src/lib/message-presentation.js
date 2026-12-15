@@ -377,31 +377,37 @@ function fileReadEntry(group) {
     summary.incomplete ||= operation.incompleteRead === true;
     if (status === 'read' && operation.screenshot?.dataUrl) images.push(operation.screenshot);
   }
-  const sentences = [];
+  const lines = [];
   for (const { subject, status, events, incomplete } of summaries) {
     const action = readAction(subject, status);
-    let names = [];
-    const flushNames = () => {
-      if (names.length) sentences.push([action + ' ', ...names.flatMap((target, index) => index ? ['、', target] : [target]), '。']);
-      names = [];
-    };
-    for (const event of events) {
-      if (!event.unnamed) {
-        names.push(event);
-        continue;
+    if (subject === '文件') {
+      for (const event of events) {
+        if (!event.unnamed) lines.push([action + ' ', event, '。']);
+        else if (status === 'read') lines.push(['已读取文件片段，原记录未保存文件名。']);
+        else if (status === 'failed') lines.push(['有文件读取未完成。']);
+        else lines.push([action + '文件。']);
+      }
+    } else {
+      let names = [];
+      const flushNames = () => {
+        if (names.length) lines.push([action + ' ', ...names.flatMap((target, index) => index ? ['、', target] : [target]), '。']);
+        names = [];
+      };
+      for (const event of events) {
+        if (!event.unnamed) names.push(event);
+        else {
+          flushNames();
+          lines.push([action + '。']);
+        }
       }
       flushNames();
-      if (status === 'read' && subject === '文件') sentences.push(['已读取文件片段，原记录未保存文件名。']);
-      else if (subject === '文件' && status === 'failed') sentences.push(['有文件读取未完成。']);
-      else sentences.push([action + (subject === '文件' ? '文件' : '') + '。']);
     }
-    flushNames();
-    if (incomplete) sentences.push(['有' + subject + '读取未完成。']);
+    if (incomplete) lines.push(['有' + subject + '读取未完成。']);
   }
-  const parts = sentences.flatMap((sentence, index) => index ? [' ', ...sentence] : sentence);
-  if (!parts.length) return null;
-  const text = parts.map(part => typeof part === 'string' ? part : part.text).join('');
-  return { type: 'file-read-note', id: group[0].operation.id, text, parts, ...(images.length && { images }) };
+  if (!lines.length) return null;
+  const parts = lines.flatMap((line, index) => index ? [' ', ...line] : line);
+  const text = lines.map(line => line.map(part => typeof part === 'string' ? part : part.text).join('')).join(' ');
+  return { type: 'file-read-note', id: group[0].operation.id, text, parts, lines, ...(images.length && { images }) };
 }
 
 export function messageDisplayEntries(message) {

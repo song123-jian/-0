@@ -16,9 +16,7 @@ export function ConversationContext({ messages, showUsage = true }) {
   const usedTokens = usage?.sentTokens.toLocaleString();
   const estimate = usage ? `请求上下文估算 ${usedTokens}${capacity ? ` / ${capacity.toLocaleString()} tokens · ${percentage}%` : ' tokens'}` : '';
   const label = percentage !== null ? `${percentage}%` : usage ? `${usedTokens} tokens` : checkpointLabel;
-  const route = usage?.configuredRoute ? ARCHITECTURE_NAMES[usage.configuredRoute] || usage.configuredRoute : '';
-  const execution = usage?.executionRoute && usage.executionRoute !== usage.configuredRoute
-    ? ARCHITECTURE_NAMES[usage.executionRoute] : '';
+  const route = ARCHITECTURE_NAMES[usage?.configuredRoute];
   const groups = Array.isArray(usage?.enabledToolGroups) ? usage.enabledToolGroups : [];
   const toolLabel = usage?.toolTokensIncludedInMessages ? '工具目录（计入消息）' : '工具目录';
   const breakdown = [usage?.messageTokens, usage?.toolTokens, usage?.reservedOutputTokens].some(Number.isFinite)
@@ -36,7 +34,7 @@ export function ConversationContext({ messages, showUsage = true }) {
       {estimate && <p className="context-estimate" title="本地估算，不是服务计费用量。">{estimate}</p>}
       {breakdown && <p className="context-breakdown">{breakdown}</p>}
       {(route || usage?.model || Number.isFinite(usage?.toolCount) || groups.length > 0) && <p className="context-route">
-        {[route, execution ? `执行 ${execution}` : '', usage?.model, Number.isFinite(usage?.toolCount) ? `工具 ${usage.toolCount}` : '', groups.length ? `启用 ${groups.join('、')}` : ''].filter(Boolean).join(' · ')}
+        {[route && `用途：${route}`, usage?.model, Number.isFinite(usage?.toolCount) ? `工具 ${usage.toolCount}` : '', groups.length ? `启用 ${groups.join('、')}` : ''].filter(Boolean).join(' · ')}
       </p>}
       {compression && <p className="context-compression">{compression}</p>}
       {saved && <><strong>{checkpointLabel}</strong>{saved.summary && <pre>{saved.summary}</pre>}</>}

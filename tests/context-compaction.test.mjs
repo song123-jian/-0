@@ -84,10 +84,14 @@ test('unknown capacity makes no proactive summary request, while explicit compac
 });
 
 test('failed or cancelled summary never replaces source or an existing valid checkpoint', async () => {
-  const events = [], input = options({ emit: event => events.push(event), summarize: async () => { throw Error('HTTP 503'); } });
+  const providerFailure = Object.assign(Error('HTTP 503'), { httpStatus: 503, providerDetail: 'fixture provider private detail' });
+  const events = [], input = options({ emit: event => events.push(event), summarize: async () => { throw providerFailure; } });
   const result = await compaction.prepareContext(input);
   assert.deepEqual(result.messages, input.messages); assert.equal(result.checkpoint, null);
   assert.ok(events.some(event => event.type === 'context-compaction-failed'));
+  const failureEvent = events.find(event => event.type === 'context-compaction-failed');
+  assert.equal(failureEvent.httpStatus, 503);
+  assert.ok(!JSON.stringify(failureEvent).includes('fixture provider private detail'));
   await assert.rejects(compaction.prepareContext({ ...input, compactOnly: true }), /HTTP 503/);
   const manual = await compaction.prepareContext(options({ compactOnly: true }));
   const extendedHistory = [...history, latest, { role: 'assistant', content: '新的有效结果。'.repeat(200) }];
@@ -130,6 +134,46 @@ const connection = { endpoint: 'http://127.0.0.1/chat/completions', apiKey: 'fix
   contextWindowTokens: 272_000, maxOutputTokens: 2_048 };
 const resolveContextPolicy = async connection => modelContext.resolveStandaloneModelContext(connection);
 const modelReply = content => Response.json({ choices: [{ message: { role: 'assistant', content }, finish_reason: 'stop' }] });
+
+test('all four purpose routes keep summary generation within the selected model output limit', async () => {
+  const routes = ['current', 'app-server', 'decoder-only', 'encoder-decoder'];
+  const protocols = ['chat', 'responses'];
+  const messages = [{ role: 'system', content: '保留当前任务的系统约束。' }, ...history, latest];
+  for (const executionRoute of routes) for (const apiProtocol of protocols) {
+    const selectedModel = 'fixture-' + executionRoute + '-' + apiProtocol;
+    const selectedConnection = { ...connection, endpoint: 'https://fixture.invalid/v1/chat/completions', apiProtocol,
+      model: selectedModel, maxOutputTokens: 2_048 };
+    const events = [], requests = [];
+    const result = await standalone.runStandaloneTask({ connection: selectedConnection, executionRoute, compactOnly: true, messages,
+      emit: event => events.push(event), fetchImpl: async (url, init) => {
+        const request = JSON.parse(init.body);
+        assert.equal(request.model, selectedModel);
+        if (apiProtocol === 'responses' && url.endsWith('/responses/compact')) {
+          requests.push({ kind: 'native', model: request.model });
+          return Response.json({ error: { message: 'Compaction is not supported by this model.' } }, { status: 404 });
+        }
+        const outputLimit = apiProtocol === 'responses' ? request.max_output_tokens : request.max_tokens;
+        const prompt = apiProtocol === 'responses' ? request.instructions : request.messages[0].content;
+        assert.equal(prompt, compaction.SUMMARY_PROMPT);
+        requests.push({ kind: 'summary', model: request.model, outputLimit });
+        if (outputLimit > selectedConnection.maxOutputTokens) {
+          return Response.json({ error: { message: 'Configured model output limit exceeded.' } }, { status: 400 });
+        }
+        return apiProtocol === 'responses'
+          ? streamedResponse([{ type: 'message', role: 'assistant', content: [{ type: 'output_text', text: summary }] }])
+          : modelReply(summary);
+      } });
+    assert.equal(result.text, '已压缩当前聊天的上下文。', executionRoute + '/' + apiProtocol);
+    assert.equal(requests.filter(request => request.kind === 'summary').length, 1);
+    assert.equal(requests.length, apiProtocol === 'responses' ? 2 : 1);
+    assert.ok(requests.every(request => request.model === selectedModel));
+    assert.ok(requests.filter(request => request.kind === 'summary').every(request => request.outputLimit <= selectedConnection.maxOutputTokens));
+    const metrics = events.find(event => event.type === 'request-metrics');
+    assert.equal(metrics?.configuredRoute, executionRoute);
+    assert.equal(metrics?.executionRoute, executionRoute === 'current' ? 'app-server' : executionRoute);
+    assert.ok(!events.some(event => event.type === 'context-compaction-failed'), executionRoute + '/' + apiProtocol);
+  }
+});
 
 test('Sol budgets the full wire request and compacts imported or resumed history at the input boundary', async () => {
   const sol = { ...connection, model: 'gpt-6.2-sol', contextWindowTokens: 0, maxOutputTokens: 160_000, toolProtocol: 'native' };
@@ -442,6 +486,7 @@ test('Responses retries an explicit compaction rejection using the same protocol
     assert.ok(calls.some(call => call.instructions.includes('负责为同一任务生成紧凑')));
     assert.ok(calls.at(-1).input.some(item => typeof item.content === 'string' && item.content.includes(summary)));
     assert.equal(events.filter(event => event.type === 'context-compaction-failed').length, 1);
+    assert.equal(events.find(event => event.type === 'context-compaction-failed').httpStatus, streamed ? undefined : 400);
     assert.equal(result.text, responseText.content[0].text);
   }
 });
@@ -460,6 +505,15 @@ test('manual Responses compaction falls back only after explicit rejection and s
   });
   assert.deepEqual(calls.map(url => new URL(url).pathname), ['/v1/responses/compact', '/v1/responses']);
   assert.equal(events[0].summary, responseText.content[0].text);
+  const failedEvents = [], providerDetail = 'fixture provider private detail';
+  await assert.rejects(standalone.runStandaloneTask({ ...manual, emit: event => failedEvents.push(event),
+    fetchImpl: async url => {
+      assert.ok(url.endsWith('/compact'));
+      return Response.json({ error: { message: providerDetail } }, { status: 503 });
+    } }));
+  const failureEvent = failedEvents.find(event => event.type === 'context-compaction-failed');
+  assert.equal(failureEvent.httpStatus, 503);
+  assert.ok(!JSON.stringify(failureEvent).includes(providerDetail));
   const controller = new AbortController();
   await assert.rejects(standalone.runStandaloneTask({ ...manual, signal: controller.signal, onNativeCompaction,
     fetchImpl: async url => {
@@ -531,6 +585,9 @@ test('the same failed cycle is not repeated on a resumed request without new tok
     } };
   await assert.rejects(standalone.runStandaloneTask({ ...config, contextCycle: { pending: '244800' } }));
   assert.equal(summaryRequests, 1);
+  const failureEvent = events.find(event => event.type === 'context-compaction-failed');
+  assert.equal(failureEvent.httpStatus, 500);
+  assert.ok(!JSON.stringify(failureEvent).includes('fixture unavailable'));
   assert.deepEqual(snapshots.at(-1), { pendingTokens: '244800', failedAt: '244800', replacement: null });
   await assert.rejects(standalone.runStandaloneTask({ ...config, contextCycle: { pending: '244800', failedAt: '244800' } }));
   assert.equal(summaryRequests, 1);

@@ -10,7 +10,7 @@ const { createModelQualityMonitor } = require('./model-quality.cjs');
 const { compressContext, estimateContextInput, estimateTokens, normalizeCapacity, messagePayloadTokens } = require('./context-compression.cjs');
 const { groupsForTools } = require('./context-tool-router.cjs');
 const { modelOutputReservation, reachedAutoCompaction, resolveStandaloneModelContext } = require('./app-server-model-context.cjs');
-const { createTurnCompactor, responsesBinding } = require('./context-compaction.cjs');
+const { createTurnCompactor, responsesBinding, compactionFailureDetails } = require('./context-compaction.cjs');
 const { completion: channelCompletion, sendModelRequest, normalizeCompactedWindow, RESPONSES_REPLAY } = require('./model-api-channel.cjs');
 const { createModelLoopGuard, completedEffectKey, MAX_RECOVERIES } = require('./model-loop-guard.cjs');
 const { modelRequestTimeouts, stopReason, abortable, createModelWatchdog, modelTimeout } = require('./model-execution-policy.cjs');
@@ -566,7 +566,7 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
           aborted(signal);
           remoteDisabled ||= Boolean(error.unsupported);
           emit({ type: 'context-compaction-failed', mode: event.mode, stage: event.stage, compactionId: id,
-            message: '未收到新的加密压缩项，保留原记录并尝试文字摘要。' });
+            message: '未收到新的加密压缩项，保留原记录并尝试文字摘要。', ...compactionFailureDetails(error) });
         }
         if (items) {
           aborted(signal);
@@ -849,11 +849,12 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
       const presentation = presentationFor();
       let summaryId, summaryText = '';
       const rejectsCompaction = field => (responses?.threshold && field === 'threshold') || (window && field === 'window');
-      const retryWithSummary = async () => {
+      const retryWithSummary = async httpStatus => {
         remoteDisabled = true;
         responseWindow = null;
         emit({ type: 'context-compaction-failed', mode: 'auto', stage: 'responses', compactionId: crypto.randomUUID(),
-          message: '服务拒绝了 Responses 压缩，本次使用文字摘要兼容路径。' });
+          message: '服务拒绝了 Responses 压缩，本次使用文字摘要兼容路径。',
+          ...compactionFailureDetails({ httpStatus }) });
         await compactBetweenRequests(false, { stage: round ? 'mid-turn' : 'pre-turn', protectedIndices: protectedIndices() });
         retry = adapting = true;
       };
@@ -903,7 +904,7 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
           const reportedCapacity = contextRejected ? contextLimitFromError(detail) : null;
           if (reportedCapacity?.inputOnly) gatewayInputLimit = Math.min(gatewayInputLimit, reportedCapacity.tokens);
           if (!signal?.aborted && [400, 422].includes(response.status) && !isAuthenticationFailure(detail)
-            && rejectsCompaction(responsesRejection(detail))) await retryWithSummary();
+            && rejectsCompaction(responsesRejection(detail))) await retryWithSummary(response.status);
           if (!retry && !signal?.aborted && contextRejected && !semanticRetry && !(strictBudget() && boundedContextRetry)) {
             semanticRetry = true;
             boundedContextRetry ||= strictBudget();

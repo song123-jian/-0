@@ -9,6 +9,8 @@ const SPEC = '修复 clamp.js 中的 clamp(value, min, max)，把有限数字 va
 const START = SPEC + ' 先调用 read_clamp_fixture，参数 path 为 clamp.js，读取当前实现，等待续接再提交修复。';
 const RESUME = '继续完成原任务。使用已有的 clamp.js 工具结果，只返回修正后的函数。';
 const TEXT = '请概括这段文字为一句中文，保留订单号、失败原因和是否重试。订单 A-17 提交失败，原因是库存不足。系统不会自动重试。';
+const GENERAL = '这是通用问答对比。只返回“通用对话”四个字，不要补充其他内容。';
+const OFFICE = '这是办公数据对比。只返回“办公与数据”五个字，不要补充其他内容。';
 const tools = [{ type: 'function', function: { name: TOOL, description: '读取本次对比使用的 clamp.js 示例源码。', parameters: {
   type: 'object', properties: { path: { type: 'string', enum: ['clamp.js'] } }, required: ['path'], additionalProperties: false,
 } } }];
@@ -45,6 +47,14 @@ function gradeSummary(value) {
     && /库存不足|缺货/u.test(text) && /(?:不会|未|不再|不支持|不)\s*(?:自动)?重试/u.test(text)
     && !/\n/u.test(text);
 }
+
+function gradeExactLabel(value, label) {
+  const text = String(value || '').trim().replace(/[“”"'。.!！?？\s]/gu, '');
+  return text === label;
+}
+
+const gradeGeneral = value => gradeExactLabel(value, '通用对话');
+const gradeOffice = value => gradeExactLabel(value, '办公与数据');
 
 async function benchmarkArchitectureProfile(run, profile, connection, { signal } = {}) {
   const settings = { ...connection, maxOutputTokens: 768, retryLimit: 0, reportUsage: false };
@@ -98,9 +108,12 @@ async function benchmarkArchitectureProfile(run, profile, connection, { signal }
   const grade = gradeClampCode(code);
   const resume = checkpoint ? grade.passed === grade.total ? 'passed' : 'failed' : initialStatus === 'failed' ? 'unavailable' : 'no-tool';
   const { text, ...textTiming } = await runFinal([user(TEXT)]);
+  const { text: general, ...generalTiming } = await runFinal([user(GENERAL)]);
+  const { text: office, ...officeTiming } = await runFinal([user(OFFICE)]);
   signal?.throwIfAborted();
   settings.apiKey = null;
-  return { ...profile, tools: attempts, resume, code: { ...grade, ...codeTiming }, text: { passed: gradeSummary(text), ...textTiming } };
+  return { ...profile, tools: attempts, resume, code: { ...grade, ...codeTiming }, text: { passed: gradeSummary(text), ...textTiming },
+    general: { passed: gradeGeneral(general), ...generalTiming }, office: { passed: gradeOffice(office), ...officeTiming } };
 }
 
-module.exports = { benchmarkArchitectureProfile, gradeClampCode };
+module.exports = { benchmarkArchitectureProfile, gradeClampCode, gradeSummary, gradeGeneral, gradeOffice };

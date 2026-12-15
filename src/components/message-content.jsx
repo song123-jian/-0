@@ -208,9 +208,11 @@ export function AssistantTranscript({ message, onApplyCode, onPath, onApproval, 
   const activityRunning = message.pending && message.phase !== 'paused' && !message.approval && !message.inputQuestion;
   const renderEntry = entry => {
     if (entry.type === 'file-read-note') return <React.Fragment key={'read-' + entry.id}>
-      <p className="message-file-read">{entry.parts.map((part, index) => typeof part === 'string' ? part : part.path && onOpenFile
-        ? <button key={index} type="button" className="message-path-link" title={part.text} onClick={() => onOpenFile(part.path)}>{part.text}</button>
-        : <React.Fragment key={index}>{part.text}</React.Fragment>)}</p>
+      <div className="message-file-read">{(entry.lines || [entry.parts]).map((line, lineIndex) => <p key={lineIndex} className="message-file-read-line">
+        {line.map((part, index) => typeof part === 'string' ? part : part.path && onOpenFile
+          ? <button key={index} type="button" className="message-path-link" title={part.text} onClick={() => onOpenFile(part.path)}>{part.text}</button>
+          : <React.Fragment key={index}>{part.text}</React.Fragment>)}
+      </p>)}</div>
       {entry.images && <MessageImageGallery images={entry.images} label="已读取" />}
     </React.Fragment>;
     if (entry.type === 'text') return entry.text && <MessageContent key={'text-' + entry.start} content={entry.text} onPath={onPath} onApplyCode={entry.final && !message.error ? onApplyCode : undefined} />;

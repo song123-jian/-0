@@ -158,11 +158,16 @@ test('file inspections become concise ordered notes without splitting unrelated 
     operation('read_file', 'unknown'), operation('read_file', 'legacy', 0, 'succeeded', 'tests/legacy.md · 从第 2 行'),
   ];
   const rows = presentation.messageDisplayEntries({ content: '', operations });
-  const notes = rows.filter(row => row.type === 'file-read-note').map(row => row.text);
+  const readNotes = rows.filter(row => row.type === 'file-read-note');
+  const notes = readNotes.map(row => row.text);
   assert.deepEqual(notes, [
-    '已读取 checkpoint.md、HANDOFF.md。',
+    '已读取 checkpoint.md。 已读取 HANDOFF.md。',
     '未能读取 missing.txt。 已读取文件片段，原记录未保存文件名。 已读取 legacy.md。',
   ]);
+  assert.deepEqual(readNotes[0].lines.map(line => line.map(part => typeof part === 'string' ? part : part.text).join('')),
+    ['已读取 checkpoint.md。', '已读取 HANDOFF.md。']);
+  assert.deepEqual(readNotes[0].lines.map(line => line.find(part => typeof part === 'object')),
+    [{ text: 'checkpoint.md', path: operations[0].path }, { text: 'HANDOFF.md', path: operations[1].readPaths[1] }]);
   assert.deepEqual(rows.find(row => row.type === 'steps').entries.map(entry => entry.operation.id), ['search', 'write']);
   assert.doesNotMatch(JSON.stringify(notes), /docs\\|private\/|tests\//);
 });
@@ -173,6 +178,7 @@ test('document and spreadsheet notes stay concise beside browser, skill, and com
     { ...operation('read_file', 'text'), path: '阅读记录.txt' },
     { ...operation('spreadsheet_read', 'sheet'), path: '报价单.xlsx' },
     { ...operation('browser_snapshot', 'web'), path: 'https://example.com/help?token=hidden' },
+    { ...operation('browser_snapshot', 'web-next'), path: 'https://example.com/next' },
     { ...operation('skill_read', 'skill'), path: 'reference/流程.md' },
     operation('run_command', 'cmd'), operation('browser_search', 'search'), operation('edit_file', 'edit'),
     { ...operation('artifact_read', 'verify'), path: '合同.docx' },
@@ -180,7 +186,7 @@ test('document and spreadsheet notes stay concise beside browser, skill, and com
   ];
   const rows = presentation.messageDisplayEntries({ content: '', operations });
   assert.deepEqual(rows.filter(row => row.type === 'file-read-note').map(row => row.text), [
-    '已读取 合同.docx、阅读记录.txt、报价单.xlsx。 已读取网页 example.com/help。 已读取技能资料 流程.md。',
+    '已读取 合同.docx。 已读取 阅读记录.txt。 已读取 报价单.xlsx。 已读取网页 example.com/help、example.com/next。 已读取技能资料 流程.md。',
     '已读取 合同.docx。 未能读取 缺失.txt。',
   ]);
   assert.deepEqual(rows.find(row => row.type === 'steps').entries.map(item => item.operation.id), ['cmd', 'search', 'edit']);

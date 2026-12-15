@@ -3,7 +3,7 @@
 const { randomUUID } = require('node:crypto');
 const { createContextCycle } = require('./context-cycle.cjs');
 const { runModelTask } = require('./agent-runtime.cjs');
-const { prepareContext, summarizeHistory, responsesBinding, restoreResponsesCheckpoint } = require('./context-compaction.cjs');
+const { prepareContext, summarizeHistory, responsesBinding, restoreResponsesCheckpoint, compactionFailureDetails } = require('./context-compaction.cjs');
 const { requestResponsesCompaction } = require('./model-api-channel.cjs');
 const { abortable } = require('./model-execution-policy.cjs');
 const { redact } = require('./model-team.cjs');
@@ -25,7 +25,10 @@ async function runStandaloneTask({ executionRoute, compactOnly, onNativeCompacti
     contextHistory.historyIds, contextHistory.checkpoint, contextHistory.scope, binding
   ) : null;
   const summarize = async ({ messages, maxOutputTokens, capacityTokens, signal, connection: target = options.connection }) => {
-    const connection = { ...target, maxOutputTokens, contextWindowTokens: capacityTokens ?? target.contextWindowTokens };
+    const contextWindowTokens = capacityTokens ?? target.contextWindowTokens;
+    const configuredOutputLimit = modelOutputReservation(target, contextWindowTokens);
+    const summaryOutputTokens = configuredOutputLimit > 0 ? Math.min(maxOutputTokens, configuredOutputLimit) : maxOutputTokens;
+    const connection = { ...target, maxOutputTokens: summaryOutputTokens, contextWindowTokens };
     const result = await runModelTask({ connection, messages, signal, fetchImpl: options.fetchImpl, maxRounds: 1, preserveInput: true,
       emit: item => { if (item.type === 'request-metrics') report({ ...item, requestKind: 'compact' }); } });
     return redact(result.text, [target.apiKey].filter(Boolean));
@@ -79,7 +82,8 @@ async function runStandaloneTask({ executionRoute, compactOnly, onNativeCompacti
     return { text: '已压缩当前聊天的上下文。', operations: 0, rounds: 0 };
   } catch (error) {
     if (event.stage !== 'responses' || !options.signal?.aborted) emit({ type: 'context-compaction-failed', ...event,
-      message: event.stage === 'responses' ? '未收到新的加密压缩项。已保留原聊天和已有检查点。' : '未生成新摘要。已保留原聊天和已有摘要。' });
+      message: event.stage === 'responses' ? '未收到新的加密压缩项。已保留原聊天和已有检查点。' : '未生成新摘要。已保留原聊天和已有摘要。',
+      ...compactionFailureDetails(error) });
     throw error;
   }
 }

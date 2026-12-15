@@ -203,7 +203,7 @@ async function requestResponsesCompaction(connection, messages, { fetchImpl = fe
   const response = await fetchImpl(url.href, { method: 'POST', signal, redirect: 'error', allowTransportFallback: false,
     headers: { authorization: 'Bearer ' + connection.apiKey, 'content-type': 'application/json' },
     body: JSON.stringify({ model: connection.model, input: [...window, ...responsesInput(messages)] }) });
-  const rejected = unsupported => Object.assign(new Error('Responses 压缩请求未完成（HTTP ' + response.status + '）。'), { unsupported });
+  const rejected = unsupported => Object.assign(new Error('Responses 压缩请求未完成（HTTP ' + response.status + '）。'), { unsupported, httpStatus: response.status });
   const checkSupport = [400, 422].includes(response.status);
   if (!response.ok && !checkSupport) {
     await response.body?.cancel().catch(() => {});

@@ -14,9 +14,10 @@ function queuedContent(text, materials) {
 }
 
 export function createQueuedMessage(text, selection, materials = {}) {
-  const { images, attachments, fileContext } = materials;
+  const { images, attachments, fileContext, fileContextMeta } = materials;
   return { id: crypto.randomUUID(), text: queuedContent(text, materials), createdAt: new Date().toISOString(),
     ...(images?.length ? { images } : {}), ...(attachments?.length ? { attachments } : {}), ...(fileContext ? { fileContext } : {}),
+    ...(fileContext && fileContextMeta ? { fileContextMeta } : {}),
     mode: selection.mode, modelMode: selection.modelMode, model: selection.model,
     ...(selection.modelSelection && { modelSelection: selection.modelSelection }),
     ...(selection.modelArchitecture && { modelArchitecture: selection.modelArchitecture }),

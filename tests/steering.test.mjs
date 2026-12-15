@@ -18,6 +18,19 @@ test('steering queue validates, drains once, and expires after close', () => {
   assert.throws(() => queue.enqueue({ id: 's3', text: '已结束' }), /已结束/);
 });
 
+test('steering queue keeps sanitized source metadata and leaves legacy text unqualified', () => {
+  const queue = createSteeringQueue();
+  queue.enqueue({ id: 'qualified', text: '总结原文', fileContext: '完整原文',
+    fileContextMeta: { kind: 'chat', sourceResolved: true, truncated: false } });
+  queue.enqueue({ id: 'directory', text: '总结目录', fileContext: '目录清单',
+    fileContextMeta: { kind: 'folder', sourceResolved: true, truncated: false } });
+  queue.enqueue({ id: 'legacy', text: '总结旧资料', fileContext: '旧版资料' });
+  const [qualified, directory, legacy] = queue.drain();
+  assert.deepEqual(qualified.fileContextMeta, { kind: 'chat', sourceResolved: true, truncated: false });
+  assert.deepEqual(directory.fileContextMeta, { kind: 'folder', sourceResolved: false, truncated: false });
+  assert.equal(legacy.fileContextMeta, undefined);
+});
+
 test('withdrawal can only remove still-pending steering and keeps sibling items', () => {
   const queue = createSteeringQueue();
   queue.enqueue({ id: 'to-withdraw', text: '移除整个未发送补充' });
@@ -46,7 +59,7 @@ test('a running supplement restarts model generation and removes the abandoned p
   const controller = new AbortController();
   let firstRequestStarted, firstResponseCancelled = false;
   const firstStarted = new Promise(resolve => { firstRequestStarted = resolve; });
-  const task = runModelTask({ connection: { endpoint: 'http://fixture', model: 'fixture', apiKey: 'fixture' },
+  const task = runModelTask({ connection: { endpoint: 'http://fixture/v1/chat/completions', model: 'fixture', apiKey: 'fixture' },
     signal: controller.signal, messages: [{ role: 'user', content: '原始实施任务' }],
     takeSteering: () => queue.drain(), subscribeSteering: listener => { listeners.add(listener); return () => listeners.delete(listener); },
     emit: event => events.push(event),
@@ -97,7 +110,7 @@ test('a running tool is not interrupted by a supplement and its side effect is n
   const toolStarted = new Promise(resolve => { startTool = resolve; });
   const toolGate = new Promise(resolve => { releaseTool = resolve; });
   let toolEffects = 0, toolWasAborted = false;
-  const task = runModelTask({ connection: { endpoint: 'http://fixture', model: 'fixture' },
+  const task = runModelTask({ connection: { endpoint: 'http://fixture/v1/chat/completions', model: 'fixture' },
     signal: controller.signal, messages: [{ role: 'user', content: '原始实施任务' }], takeSteering: () => queue.drain(),
     subscribeSteering: listener => { listeners.add(listener); return () => listeners.delete(listener); },
     tools: [{ type: 'function', function: { name: 'write_file', parameters: { type: 'object' } } }],
@@ -144,7 +157,7 @@ test('runtime injects steering at the next model request boundary and acknowledg
   const queue = createSteeringQueue();
   const requests = [], events = [];
   const result = await runModelTask({
-    connection: { endpoint: 'http://fixture', model: 'fixture', apiKey: 'fixture' },
+    connection: { endpoint: 'http://fixture/v1/chat/completions', model: 'fixture', apiKey: 'fixture' },
     messages: [{ role: 'user', content: '执行任务' }],
     takeSteering: () => queue.drain(),
     emit: event => events.push(event),
@@ -166,7 +179,7 @@ test('runtime injects steering at the next model request boundary and acknowledg
 
 test('a supplement queued during a final text response continues the same task', async () => {
   const queue = createSteeringQueue(), requests = [], events = [];
-  const result = await runModelTask({ connection: { endpoint: 'http://fixture', model: 'fixture' },
+  const result = await runModelTask({ connection: { endpoint: 'http://fixture/v1/chat/completions', model: 'fixture' },
     messages: [{ role: 'user', content: '原始任务' }], takeSteering: () => queue.drain(), emit: event => events.push(event),
     fetchImpl: async (_url, input) => {
       const body = JSON.parse(input.body); requests.push(body);
@@ -181,7 +194,7 @@ test('a supplement queued during a final text response continues the same task',
 
 test('a supplement queued before goal_finish delays completion until it is handled', async () => {
   const queue = createSteeringQueue(), requests = [], events = [];
-  const result = await runModelTask({ connection: { endpoint: 'http://fixture', model: 'fixture' }, goal: {},
+  const result = await runModelTask({ connection: { endpoint: 'http://fixture/v1/chat/completions', model: 'fixture' }, goal: {},
     messages: [{ role: 'user', content: '持续目标' }], takeSteering: () => queue.drain(), emit: event => events.push(event),
     fetchImpl: async (_url, input) => {
       const body = JSON.parse(input.body); requests.push(body);
@@ -199,7 +212,7 @@ test('a supplement queued before goal_finish delays completion until it is handl
 test('several running supplements are injected in order once without replaying a tool', async () => {
   const queue = createSteeringQueue(), requests = [], events = [];
   let effects = 0;
-  await runModelTask({ connection: { endpoint: 'http://fixture', model: 'fixture' }, messages: [{ role: 'user', content: '原始任务' }],
+  await runModelTask({ connection: { endpoint: 'http://fixture/v1/chat/completions', model: 'fixture' }, messages: [{ role: 'user', content: '原始任务' }],
     takeSteering: () => queue.drain(), emit: event => events.push(event),
     tools: [{ type: 'function', function: { name: 'write_file', parameters: { type: 'object' } } }],
     executeTool: async () => { effects++; queue.enqueue({ id: 'first', text: '补充第一条' }); queue.enqueue({ id: 'second', text: '补充第二条' }); return { ok: true }; },
@@ -217,7 +230,7 @@ test('an attachment-only running supplement reaches the same model and has one r
   const queue = createSteeringQueue(), requests = [], receipts = [];
   const images = [{ name: 'reference.png', dataUrl: 'data:image/png;base64,AAEC' }];
   const attachments = [{ name: 'ref.txt', size: 15, parsed: true, format: 'text', text: 'FILE_MARKER_195' }];
-  const result = await runModelTask({ connection: { endpoint: 'http://fixture', model: 'fixture', apiKey: 'fixture' },
+  const result = await runModelTask({ connection: { endpoint: 'http://fixture/v1/chat/completions', model: 'fixture', apiKey: 'fixture' },
     messages: [{ role: 'user', content: '原任务' }], takeSteering: () => queue.drain(),
     emit: event => { if (event.type === 'steering-accepted') receipts.push(event.steeringId); },
     fetchImpl: async (_url, input) => {
@@ -238,7 +251,7 @@ test('an attachment-only running supplement reaches the same model and has one r
 
 test('an oversized supplement is deferred without interrupting the original reply or claiming a receipt', async () => {
   const queue = createSteeringQueue(), events = [], requests = [];
-  const result = await runModelTask({ connection: { endpoint: 'http://fixture', model: 'fixture', apiKey: 'fixture', contextWindowTokens: 4096 },
+  const result = await runModelTask({ connection: { endpoint: 'http://fixture/v1/chat/completions', model: 'fixture', apiKey: 'fixture', contextWindowTokens: 4096 },
     messages: [{ role: 'user', content: '原任务' }], takeSteering: () => queue.drain(),
     emit: event => events.push(event),
     fetchImpl: async (_url, input) => {

@@ -19,6 +19,19 @@ test('queue entries capture their model, mode, permission and project without ch
   assert.deepEqual(selection, before);
 });
 
+test('queued file context retains source qualification and sanitizes it when reopened', () => {
+  const fileContextMeta = { kind: 'chat', sourceResolved: true, truncated: false };
+  const item = createQueuedMessage('总结已附加聊天', selection, { fileContext: '完整聊天正文', fileContextMeta });
+  assert.deepEqual(item.fileContextMeta, fileContextMeta);
+  const reopened = normalizeLibrary({ conversations: [{ ...plan(), queuedMessages: [item] }] }).conversations[0].queuedMessages[0];
+  assert.deepEqual(reopened.fileContextMeta, fileContextMeta);
+
+  const legacy = normalizeLibrary({ conversations: [{ ...plan(), queuedMessages: [{ ...item, fileContextMeta: undefined }] }] })
+    .conversations[0].queuedMessages[0];
+  assert.equal(legacy.fileContext, '完整聊天正文');
+  assert.equal(legacy.fileContextMeta, undefined);
+});
+
 test('the timeline keeps queued input visible once across requeue, edit and retry', () => {
   const first = { id: 'first-user', role: 'user', content: '队列消息', queueItemId: 'queue-item' };
   const error = { id: 'first', role: 'assistant', content: '', error: '发送失败' };

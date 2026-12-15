@@ -38,6 +38,7 @@ function prepareTurnReplay(chat, action) {
     user.content = action.text;
     delete user.mode;
     delete user.fileContext;
+    delete user.fileContextMeta;
     delete user.contextName;
   }
   if (typeof user.content !== 'string' || user.content.length > 64000 || user.content.includes('\0')

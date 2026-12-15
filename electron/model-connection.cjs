@@ -166,6 +166,8 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
     const profiles = architectureProfiles(state.config, { requireCredential: false });
     const entries = profiles.flatMap(profile => {
       const result = saved.entries.find(item => item?.mode === profile.mode && item.signature === comparisonKey(state.config, profile));
+      // Version 1 records from before the general/office samples remain valid.
+      // The core code/text/tool fields are required; newer task metrics are optional.
       if (!result || !result.tools || !result.code || !result.text) return [];
       const { signature, ...entry } = result;
       return [entry];

@@ -60,5 +60,6 @@ export function chatContextExcerpt(chat, pattern) {
   const truncated = start > 0 || end < text.length;
   const excerpt = text.slice(start, end).trim();
   return { path: chat.title, kind: 'chat', truncated,
+    fileContextMeta: { kind: 'chat', sourceResolved: !truncated && Boolean(excerpt), truncated },
     content: `${message.role === 'user' ? '用户' : '助手'}${truncated ? '（节选）' : ''}：\n${start ? '…' : ''}${excerpt}${end < text.length ? '…' : ''}` };
 }

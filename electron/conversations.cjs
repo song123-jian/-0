@@ -10,6 +10,7 @@ const { normalizeConversationGoal, normalizeGoalRun } = require('./conversation-
 const { cloneHistoricalMessages } = require('./conversation-turns.cjs');
 const { isLegacyRecoverableNetworkMessage } = require('./model-network-errors.cjs');
 const { ACCOUNT, RESOURCE_ID } = require('../team-service/store.cjs');
+const { normalizeFileContextMeta } = require('./file-context.cjs');
 
 const MODES = ['answer', 'plan', 'code', 'office'];
 const CHAT_OUTPUT_KINDS = ['document', 'presentation', 'spreadsheet', 'site'];
@@ -137,6 +138,12 @@ function normalizeMessage(message) {
   const contextUsage = message.role === 'assistant' ? normalizeContextUsage(message.contextUsage) : null;
   let attachments = [];
   try { attachments = normalizeAttachmentRecords(message.attachments); } catch { /* Keep the message if an old attachment is invalid. */ }
+  const rawFileContext = message.role === 'user' && typeof message.fileContext === 'string' && !message.fileContext.includes('\0')
+    ? message.fileContext : '';
+  const fileContext = rawFileContext.slice(0, 2 * 1024 * 1024);
+  const normalizedFileContextMeta = normalizeFileContextMeta(message.fileContextMeta, fileContext);
+  const fileContextMeta = normalizedFileContextMeta && rawFileContext.length > fileContext.length
+    ? { ...normalizedFileContextMeta, sourceResolved: false, truncated: true } : normalizedFileContextMeta;
   return {
     id: validId(message.id), role: message.role, content: message.content,
     ...(message.role === 'user' && typeof message.queueItemId === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(message.queueItemId) ? { queueItemId: message.queueItemId } : {}),
@@ -164,7 +171,8 @@ function normalizeMessage(message) {
     ...(['auto', 'manual'].includes(message.modelSelection) && { modelSelection: message.modelSelection }),
     ...(typeof message.skillId === 'string' && message.skillId.length <= 1024 && !/[\x00-\x1f\x7f]/.test(message.skillId) ? { skillId: message.skillId } : {}),
     contextName: String(message.contextName || '').slice(0, 200),
-    ...(message.role === 'user' && typeof message.fileContext === 'string' && !message.fileContext.includes('\0') ? { fileContext: message.fileContext.slice(0, 2 * 1024 * 1024) } : {}),
+    ...(fileContext ? { fileContext } : {}),
+    ...(fileContext && fileContextMeta ? { fileContextMeta } : {}),
     ...(message.role === 'user' && normalizeReplyReference(message.replyTo) ? { replyTo: normalizeReplyReference(message.replyTo) } : {}),
     ...(images.length ? { images } : {}),
     ...(attachments.length ? { attachments } : {}),
@@ -199,6 +207,7 @@ function normalizeQueuedMessages(value, now) {
     let attachments;
     try { attachments = normalizeAttachmentRecords(item.attachments); } catch { continue; }
     const fileContext = typeof item.fileContext === 'string' && item.fileContext.length <= 1_048_576 && !item.fileContext.includes('\0') ? item.fileContext.trim() : '';
+    const fileContextMeta = normalizeFileContextMeta(item.fileContextMeta, fileContext);
     if (!(item.text.trim() || images.length || attachments.length || fileContext)) continue;
     seen.add(item.id);
     queued.push({ id: item.id, text: item.text.trim(), mode: validMode(item.mode),
@@ -207,7 +216,8 @@ function normalizeQueuedMessages(value, now) {
       scopeProjectId: validProjectId(item.scopeProjectId), workspaceRoot: typeof item.workspaceRoot === 'string' && item.workspaceRoot.length <= 32768 && !item.workspaceRoot.includes('\0') ? item.workspaceRoot : '',
       createdAt: Number.isFinite(Date.parse(item.createdAt)) ? item.createdAt : now,
       ...(validEffort(item.reasoningEffort) ? { reasoningEffort: item.reasoningEffort } : {}),
-      ...(images.length ? { images } : {}), ...(attachments.length ? { attachments } : {}), ...(fileContext ? { fileContext } : {}) });
+      ...(images.length ? { images } : {}), ...(attachments.length ? { attachments } : {}), ...(fileContext ? { fileContext } : {}),
+      ...(fileContext && fileContextMeta ? { fileContextMeta } : {}) });
     if (queued.length === 20) break;
   }
   return queued;

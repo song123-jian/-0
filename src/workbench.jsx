@@ -111,6 +111,26 @@ function readableError(error) {
   return String(error?.message || error || '操作失败。').replace(/^Error invoking remote method '[^']+': /, '');
 }
 
+function executorRouteStatus(request) {
+  if (!request) return '';
+  const pending = Boolean(request.pendingModel);
+  const task = pending ? request.pendingTask : request.routingTask;
+  const candidateLevel = pending ? request.pendingCandidateLevel : request.executingCandidateLevel;
+  const reason = pending ? request.pendingReason : request.executingReason;
+  const comparisonStatus = pending ? request.pendingComparisonStatus : request.executingComparisonStatus;
+  const automatic = pending ? request.pendingAutomatic : request.executingAutomatic;
+  const model = pending ? request.pendingModel : request.executingModel;
+  const architecture = pending ? request.pendingArchitecture : request.executingArchitecture;
+  return [
+    pending ? (request.paused ? '恢复后接续' : '待接续') : automatic && task ? '自动选路：' + task : task ? '任务：' + task : '',
+    model,
+    architectureRouting.ARCHITECTURE_NAMES[architecture],
+    architectureRouting.ROUTE_CANDIDATE_NAMES[candidateLevel],
+    architectureRouting.ROUTE_REASON_NAMES[reason] || reason,
+    architectureRouting.COMPARISON_STATUS_NAMES[comparisonStatus] || comparisonStatus,
+  ].filter(Boolean).join(' · ');
+}
+
 const RUN_EVENT_TYPES = new Set([
   'run-prepared', 'phase', 'approval', 'input-question', 'paused', 'resumed', 'auto-handoff-state',
   'executor-switch-queued', 'executor-changed', 'executor-switch-expired', 'steering-queued',
@@ -120,10 +140,11 @@ const RUN_EVENT_TYPES = new Set([
 function summarizeRunEvent(event = {}) {
   const at = typeof event.at === 'string' && Number.isFinite(Date.parse(event.at)) ? new Date(event.at).toISOString() : new Date().toISOString();
   const summary = { type: String(event.type || 'event').slice(0, 80), at };
-  for (const key of ['phase', 'outcome', 'status', 'model', 'architecture', 'requestKind', 'restoreMode', 'restoreModel']) {
+  for (const key of ['phase', 'outcome', 'status', 'model', 'architecture', 'task', 'routingTask', 'candidateLevel', 'reason', 'comparisonStatus', 'requestKind', 'restoreMode', 'restoreModel']) {
     if (typeof event[key] === 'string' && event[key].trim()) summary[key] = event[key].trim().slice(0, 120);
   }
   if (Number.isSafeInteger(event.serial) && event.serial >= 0) summary.serial = event.serial;
+  if (typeof event.automatic === 'boolean') summary.automatic = event.automatic;
   return summary;
 }
 
@@ -771,6 +792,11 @@ function App() {
       request.pendingModelMode = event.modelMode;
       request.pendingModel = event.model;
       request.pendingArchitecture = event.architecture;
+      request.pendingTask = architectureRouting.TASK_NAMES[event.task || event.routingTask] || '';
+      request.pendingCandidateLevel = event.candidateLevel || '';
+      request.pendingReason = event.reason || '';
+      request.pendingComparisonStatus = event.comparisonStatus || '';
+      request.pendingAutomatic = event.automatic === true;
       request.pendingSwitchSerial = event.serial;
       setLiveRequests([...activeRequestsRef.current.values()]);
       showNotice(request.paused ? `${event.model} 已排队，恢复任务后接续` : `${event.model} 已排队，当前操作收尾后接续`);
@@ -779,9 +805,19 @@ function App() {
         request.pendingModelMode = '';
         request.pendingModel = '';
         request.pendingArchitecture = '';
+        request.pendingTask = '';
+        request.pendingCandidateLevel = '';
+        request.pendingReason = '';
+        request.pendingComparisonStatus = '';
+        request.pendingAutomatic = false;
       }
       request.executingModel = event.model;
       request.executingArchitecture = event.architecture;
+      request.routingTask = architectureRouting.TASK_NAMES[event.task || event.routingTask] || '';
+      request.executingCandidateLevel = event.candidateLevel || '';
+      request.executingReason = event.reason || '';
+      request.executingComparisonStatus = event.comparisonStatus || '';
+      request.executingAutomatic = event.automatic === true;
       setLiveRequests([...activeRequestsRef.current.values()]);
       updateRequestMessages(items => items.map(item => item.id === event.requestId
         ? { ...item, modelMode: event.modelMode, model: event.model, modelArchitecture: event.architecture } : item));
@@ -790,6 +826,11 @@ function App() {
       request.pendingModelMode = '';
       request.pendingModel = '';
       request.pendingArchitecture = '';
+      request.pendingTask = '';
+      request.pendingCandidateLevel = '';
+      request.pendingReason = '';
+      request.pendingComparisonStatus = '';
+      request.pendingAutomatic = false;
       setLiveRequests([...activeRequestsRef.current.values()]);
       showNotice(event.message);
     } else if (event.type === 'steering-queued') {
@@ -1549,7 +1590,8 @@ function App() {
     if (action === 'attach:conversation') {
       if (!chat) throw Error('请选择一条聊天记录。');
       const content = conversationText(chat, project);
-      setFileContext({ path: `聊天记录/${chat.title || '未命名聊天'}.md`, kind: 'conversation', content });
+      setFileContext({ path: `聊天记录/${chat.title || '未命名聊天'}.md`, kind: 'conversation', content,
+        fileContextMeta: { kind: 'conversation', sourceResolved: Boolean(content.trim()), truncated: false } });
       showNotice('聊天记录已附加，发送时才提交给当前模型');
     } else if (action === 'attach:folder') {
       if (!project?.path) throw Error('此聊天没有所属项目文件夹。');
@@ -1565,7 +1607,8 @@ function App() {
         `表格：${sameWorkspace ? tablePath || '无已保存表格' : '无已保存表格'}${sameWorkspace && currentSheet ? `；${currentSheet.name}，${currentSheet.rowCount} 行 × ${currentSheet.columnCount} 列` : ''}`,
         `图片：${sameWorkspace ? imagePath || '无' : '无'}`,
       ].join('\n');
-      setFileContext({ path: 'Scodex 工作台', kind: 'workbench', content });
+      setFileContext({ path: 'Scodex 工作台', kind: 'workbench', content,
+        fileContextMeta: { kind: 'workbench', sourceResolved: false, truncated: false } });
       showNotice('工作台状态已附加，发送时才提交给当前模型');
     } else if (action === 'attach:file') {
       await attachSelectedFile(CHAT_ATTACHMENT_FILTERS);
@@ -2118,7 +2161,8 @@ function App() {
     if (/\.(png|jpe?g|webp|bmp|gif|ico|pdf|docx?|xlsx?|pptx?|zip|7z|rar|exe|dll)$/i.test(filePath)) throw new Error('此处附加文本或代码文件；图片和表格请使用对应工具，PDF 等二进制文件暂不支持作为文本附件。');
     const file = activeFile === filePath ? { path: activeFile, content: editorValue } : await window.scodex.readTextFile(filePath);
     if (file.content.includes('\u0000')) throw new Error('该文件不是可直接附加的 UTF-8 文本。');
-    setFileContext({ path: file.path, content: file.content });
+    setFileContext({ path: file.path, kind: 'file', content: file.content,
+      fileContextMeta: { kind: 'file', sourceResolved: Boolean(file.content.trim()), truncated: false } });
     setActiveView('assistant');
     showNotice('文件内容仅在发送时提交给当前模型');
     return true;
@@ -2134,8 +2178,12 @@ function App() {
     if (!canShareContext) { showNotice('仅对话权限下不能附加表格内容'); return; }
     if (!currentSheet) return;
     const rows = currentSheet.rows.slice(0, 200).map((row) => row.slice(0, 50));
+    const truncated = currentSheet.rowCount > 200 || currentSheet.columnCount > 50
+      || currentSheet.rows.length > 200 || currentSheet.rows.some(row => row.length > 50);
+    const hasTableData = rows.some(row => row.some(value => value !== null && value !== undefined && String(value).trim()));
     const content = `工作表：${currentSheet.name}；原表 ${currentSheet.rowCount} 行 × ${currentSheet.columnCount} 列。\n以下为当前编辑状态的快照（最多 200 行 × 50 列，超出部分未附加）：\n${stringifyCsv(rows)}`;
-    setFileContext({ path: tablePath || '未保存表格.csv', content, kind: 'table' });
+    setFileContext({ path: tablePath || '未保存表格.csv', content, kind: 'table', truncated,
+      fileContextMeta: { kind: 'table', sourceResolved: hasTableData && !truncated, truncated } });
     setActiveView('assistant');
     setSendMode('office');
     showNotice('表格快照已附加，发送消息时才提交给模型');
@@ -2171,7 +2219,8 @@ function App() {
     const items = current.items.slice(0, 300);
     const truncated = items.length < current.items.length;
     const content = `目录清单（当前层级，${items.length} 项${truncated ? '，其余未附加' : ''}，不含文件正文）：\n${items.map((item) => `${item.directory ? '[文件夹]' : '[文件]'} ${item.name}`).join('\n')}`;
-    return setDraftContext({ path: current.directory, kind: 'folder', content, truncated });
+    return setDraftContext({ path: current.directory, kind: 'folder', content, truncated,
+      fileContextMeta: { kind: 'folder', sourceResolved: false, truncated } });
   });
 
   const addChatContext = (id, query) => setDraftContext(chatContextExcerpt(
@@ -2431,6 +2480,7 @@ function App() {
       const steeringAttachments = detached ? [] : attachments;
       const attachedContext = detached ? null : fileContext;
       const steeringContext = attachedContext ? formatAttachedContext(attachedContext) : '';
+      const steeringContextMeta = attachedContext?.fileContextMeta;
       if (!(steeringText || steeringImages.length || steeringAttachments.length || steeringContext)) return;
       if (!canShareContext && (steeringImages.length || steeringAttachments.length || steeringContext)) throw Error('当前为仅对话权限，请先更改权限再附加本机内容。');
       if (storageBusyRef.current || attachmentReading.current) throw Error('正在处理附件或聊天存储，请稍候。');
@@ -2439,7 +2489,7 @@ function App() {
         throw Error('待发送消息与补充需求共可保留 20 条。');
       }
       const item = createQueuedMessage(steeringText, activeRequest.queueSelection, {
-        images: steeringImages, attachments: steeringAttachments, fileContext: steeringContext,
+        images: steeringImages, attachments: steeringAttachments, fileContext: steeringContext, fileContextMeta: steeringContextMeta,
       });
       if (steeringContext.length > 1_048_576 || steeringContext.includes('\0')) throw Error('附加的文件上下文过长或无效。');
       const entry = { item, ready: false, deferred: false };
@@ -2450,7 +2500,8 @@ function App() {
         if (!detached) revealFollowUpRef.current = { chatId: targetChat.id, id: item.id };
         setMessages(items => insertSteeringMessage(items, { requestId: activeRequest.requestId, steeringId: item.id, text: item.text, followUp: item }), targetChat.id);
         const result = await window.scodex.steerMessage({ requestId: activeRequest.requestId, conversationId: targetChat.id,
-          steeringId: item.id, text: item.text, images: steeringImages, attachments: steeringAttachments, fileContext: steeringContext });
+          steeringId: item.id, text: item.text, images: steeringImages, attachments: steeringAttachments, fileContext: steeringContext,
+          fileContextMeta: steeringContextMeta });
         entry.ready = true;
         entry.locallyQueued = result.queued === false;
         setMessages(items => updateSteeringStatus(items, activeRequest.requestId, item.id, 'queued'), targetChat.id);
@@ -2523,21 +2574,26 @@ function App() {
     const requestSupport = connectionCapability(appState?.connection, requestModelMode, requestModel);
     const requestEffort = requestSupport.supported === true ? compatibleEffort(requestedEffort, requestSupport) : '';
     const context = !compactOnly && !resuming && !detached && (!newDraft || composerInWorkspace || fileContext?.kind === 'chat') ? fileContext : null;
+    const outgoingContextSource = workflow?.queueItem?.fileContext ? workflow.queueItem : retryContent?.fileContext ? retryContent : context;
     const outgoingContext = !compactOnly && !resuming ? workflow?.queueItem?.fileContext || retryContent?.fileContext || formatAttachedContext(context) : '';
+    const outgoingContextMeta = outgoingContext ? outgoingContextSource?.fileContextMeta : undefined;
     if ((!resuming && !text && !outgoingImages.length && !outgoingAttachments.length && !outgoingContext) || attachmentReading.current || storageBusyRef.current || !targetChat) { if (detached) throw Error('工作台正在处理附件或聊天存储，请稍候。'); return; }
     if ([...activeRequestsRef.current.values()].some((request) => request.conversationId === targetChat.id)) { if (detached) throw Error('此聊天仍在运行。'); return; }
     if (goalExecution && goalStartError) throw Error(goalStartError);
     if (!canShareContext && (outgoingImages.length || outgoingAttachments.length || outgoingContext)) { if (detached || replayAction) throw Error('当前为仅对话权限，请先更改权限再重试附件'); showNotice('当前为仅对话权限，请先更改权限再重试附件'); return; }
     const outputDraft = !detached && !retryContent && !workflow && !handoff && !goalExecution && text === targetChat.draft.trim() ? getChatOutput(targetChat.draftOutputKind, text) : null;
-    const requestedMode = compactOnly ? targetChat.mode : workflow?.mode || continuation?.mode
+    const inlineTextOnly = !appState?.localModelActive && !targetChat.planMode && !compactOnly && !resuming && !goalExecution && !handoff
+      && (!workflow || workflow.queueItem) && !retryContent?.skillId && !activeSkill && !outgoingImages.length && !outgoingAttachments.length
+      && !outgoingContext && architectureRouting.isInlineTextRequest(text);
+    const requestedMode = compactOnly ? targetChat.mode : inlineTextOnly ? 'answer' : workflow?.mode || continuation?.mode
       || (targetChat.planMode ? 'plan' : retryContent?.mode || outputDraft?.mode || inferWorkMode(text));
     const retryIndex = replay || !retryContent ? targetMessages.length : targetMessages.findIndex(item => item.id === retryContent.userId);
     const priorMessages = targetMessages.slice(0, retryIndex);
-    const planTurn = !compactOnly && !continuation ? resolvePlanTurn(text, requestedMode, priorMessages, replyTo, { queued: Boolean(workflow?.queueItem) }) : null;
+    const planTurn = !compactOnly && !continuation && !inlineTextOnly ? resolvePlanTurn(text, requestedMode, priorMessages, replyTo, { queued: Boolean(workflow?.queueItem) }) : null;
     const requestMode = planTurn?.kind === 'confirmed' ? 'code' : planTurn?.kind === 'plan' ? 'plan' : requestedMode;
     if (!replyTo && planTurn?.proposal) replyTo = createReplyReference(planTurn.proposal);
     const availableSkills = newDraft && !composerInWorkspace ? [] : enabledSkills;
-    const automaticSkill = resuming ? null : outputDraft ? availableSkills.find(skill => outputDraft.skills.test(`${skill.id} ${skill.name}`)) : findAutomaticSkill(text, availableSkills);
+    const automaticSkill = resuming || inlineTextOnly ? null : outputDraft ? availableSkills.find(skill => outputDraft.skills.test(`${skill.id} ${skill.name}`)) : findAutomaticSkill(text, availableSkills);
     const executionEnabled = !compactOnly && canShareContext && (continuation ? true : workflow ? workflow.executionEnabled === true : handoff ? handoff.executionEnabled === true : retryContent?.executionEnabled !== false);
     const requestId = resuming ? resumeMessageId : window.crypto.randomUUID();
     const retrySkill = retryContent?.skillId ? enabledSkills.find((item) => item.id === retryContent.skillId) : null;
@@ -2546,7 +2602,7 @@ function App() {
     const outgoingSkill = !compactOnly && canShareContext ? retrySkill || resumedSkill || (outputDraft ? automaticSkill || attachedSkill : (!detached ? attachedSkill : null) || automaticSkill) : null;
     if (!newDraft && !retryContent && targetChat.mode !== requestMode) updateChat(() => ({ mode: requestMode }), targetChat.id);
     const userEntry = { id: `${requestId}-user`, role: 'user', createdAt: workflow?.queueItem?.createdAt || new Date().toISOString(), content: text,
-      ...(workflow?.queueItem ? { queueItemId: workflow.queueItem.id } : {}), executionEnabled, modelMode: requestModelMode, model: requestModel, modelSelection: requestSelection, modelArchitecture: requestArchitecture, reasoningEffort: requestEffort, ...(replyTo ? { replyTo } : {}), ...(outgoingImages.length ? { images: outgoingImages } : {}), ...(outgoingAttachments.length ? { attachments: outgoingAttachments } : {}), skillName: outgoingSkill?.name || '', skillId: outgoingSkill?.id || '', mode: requestMode, contextName: context ? attachedContextName(context) : retryContent?.contextName || '', ...(outgoingContext ? { fileContext: outgoingContext } : {}) };
+      ...(workflow?.queueItem ? { queueItemId: workflow.queueItem.id } : {}), executionEnabled, modelMode: requestModelMode, model: requestModel, modelSelection: requestSelection, modelArchitecture: requestArchitecture, reasoningEffort: requestEffort, ...(replyTo ? { replyTo } : {}), ...(outgoingImages.length ? { images: outgoingImages } : {}), ...(outgoingAttachments.length ? { attachments: outgoingAttachments } : {}), skillName: outgoingSkill?.name || '', skillId: outgoingSkill?.id || '', mode: requestMode, contextName: context ? attachedContextName(context) : retryContent?.contextName || '', ...(outgoingContext ? { fileContext: outgoingContext, ...(outgoingContextMeta ? { fileContextMeta: outgoingContextMeta } : {}) } : {}) };
     const assistantEntry = { ...(resuming ? resumeTranscriptMessage(continuation.interrupted) : { id: requestId, role: 'assistant', content: '', pending: true, startedAt: Date.now() }),
       mode: requestMode, executionEnabled, modelMode: requestModelMode, model: requestModel, modelArchitecture: requestArchitecture, runtimeNarrative: true };
     if (compactOnly) { userEntry.contextAction = true; assistantEntry.contextAction = true; }
@@ -2621,7 +2677,7 @@ function App() {
     setLiveRequests([...activeRequestsRef.current.values()]);
     const dispatch = async () => { try {
       const history = priorMessages.filter((item) => includesModelHistory(item) && (item.role === 'user' || item.role === 'assistant') && (item.content || item.error || item.cancelled || item.resumable || item.images?.length || item.attachments?.length || item.fileContext || item.operations?.length))
-        .map((item) => ({ id: item.id, role: item.role, content: item.content || '', mode: item.mode, executionEnabled: item.executionEnabled, ...(item.replyTo ? { replyTo: item.replyTo } : {}), ...(item.error ? { error: item.error } : {}), ...(item.cancelled ? { cancelled: true } : {}), ...(item.resumable ? { resumable: true } : {}), ...(item.steering ? { steering: item.steering } : {}), ...(canShareContext ? { images: item.images, attachments: item.attachments, operations: item.operations, fileContext: item.fileContext, fileChanges: item.fileChanges } : {}) }));
+        .map((item) => ({ id: item.id, role: item.role, content: item.content || '', mode: item.mode, executionEnabled: item.executionEnabled, ...(item.replyTo ? { replyTo: item.replyTo } : {}), ...(item.error ? { error: item.error } : {}), ...(item.cancelled ? { cancelled: true } : {}), ...(item.resumable ? { resumable: true } : {}), ...(item.steering ? { steering: item.steering } : {}), ...(canShareContext ? { images: item.images, attachments: item.attachments, operations: item.operations, fileContext: item.fileContext, fileContextMeta: item.fileContextMeta, fileChanges: item.fileChanges } : {}) }));
       if (requestWorkspace === workspaceRoot) await window.scodex.updateDirtyPaths([...(fileDirty && activeFile ? [activeFile] : []), ...(tableDirty && tablePath ? [tablePath] : []), ...(imageDirty && imagePath ? [imagePath] : [])]);
       await window.scodex.sendMessage({
         requestId,
@@ -2650,6 +2706,7 @@ function App() {
         skill: outgoingSkill?.content || '',
         skillId: outgoingSkill?.id || '',
         fileContext: outgoingContext,
+        fileContextMeta: outgoingContextMeta,
         images: outgoingImages,
         attachments: outgoingAttachments,
       });
@@ -2701,9 +2758,12 @@ function App() {
     if (!canShareContext && (imageAttachments.length || attachments.length || fileContext)) throw Error('当前为仅对话权限，请先更改权限再附加本机内容。');
     const queuedContext = formatAttachedContext(fileContext);
     if (queuedContext.length > 1_048_576 || queuedContext.includes('\0')) throw Error('附加的文件上下文过长或无效。');
-    const item = createQueuedMessage(prompt, { mode: currentChat.planMode ? 'plan' : inferWorkMode(prompt),
+    const inlineTextOnly = !appState?.localModelActive && !imageAttachments.length && !attachments.length && !queuedContext
+      && architectureRouting.isInlineTextRequest(prompt);
+    const item = createQueuedMessage(prompt, { mode: currentChat.planMode ? 'plan' : inlineTextOnly ? 'answer' : inferWorkMode(prompt),
       modelMode, model: selectedModel, modelSelection, modelArchitecture, reasoningEffort, executionEnabled: canShareContext,
-      scopeProjectId: appState?.activeProjectId, workspaceRoot }, { images: imageAttachments, attachments, fileContext: queuedContext });
+      scopeProjectId: appState?.activeProjectId, workspaceRoot }, { images: imageAttachments, attachments, fileContext: queuedContext,
+      fileContextMeta: fileContext?.fileContextMeta });
     if (modelModeError(appState, modelMode)) throw Error(modelModeError(appState, modelMode));
     revealFollowUpRef.current = { chatId: currentChat.id, id: item.id };
     updateChat(chat => ({ queuedMessages: [...(chat.queuedMessages || []), item], queuePaused: chat.queuedMessages?.length ? chat.queuePaused : false, draft: '', draftOutputKind: undefined }));
@@ -3493,8 +3553,7 @@ function App() {
                 requireProject={Boolean(chatDraft.teamTask)} disabled={draftSubmitting || storageBusy || attachmentLoading} onProject={chooseDraftProject}
                 onCreate={trigger => openProjectDialog(chatDraft.id, trigger)} />}
               <div className="composer-status-row">
-                {currentRequest?.pendingModel ? <span className="executor-switch-status" role="status">{currentRequest.paused ? '恢复后接续' : '待接续'} · {currentRequest.pendingModel} · {architectureRouting.ARCHITECTURE_NAMES[currentRequest.pendingArchitecture]}</span>
-                  : currentRequest?.executingModel && <span className="executor-switch-status" role="status">{currentRequest.executingModel} · {architectureRouting.ARCHITECTURE_NAMES[currentRequest.executingArchitecture]}</span>}
+                {executorRouteStatus(currentRequest) && <span className="executor-switch-status" role="status">{executorRouteStatus(currentRequest)}</span>}
                 <ConversationContext key={currentChat?.id} messages={messages} showUsage={preferences.showContextWindowUsage !== false} />
               </div>
               <div className="composer-box">
@@ -3622,7 +3681,7 @@ function App() {
                             </select>
                           </label>
                           <label className="composer-execution-option">
-                            <span>模型</span>
+                            <span>{automaticModel ? '默认模型' : '模型'}</span>
                             <select className="composer-model-button" aria-label="选择模型" title="选择模型" value={selectedModel || ''} disabled={!availableModels.length || currentRequest?.switchSubmitting || storageBusy} onChange={(event) => selectChatExecution(modelMode, event.target.value)}>
                               {!availableModels.length && <option value="">请先配置模型</option>}
                               {availableModels.map((model) => <option key={model} value={model}>{model}</option>)}
@@ -3630,7 +3689,7 @@ function App() {
                           </label>
                           <label className="composer-execution-option">
                             <span>执行路线</span>
-                            <select className="composer-model-mode composer-architecture" aria-label="执行路线" title="执行路线"
+                            <select className="composer-model-mode composer-architecture" aria-label="执行路线" title="自动选路可能换模型；手动标记不会更换模型或 API 协议"
                               value={automaticModel ? 'auto' : modelArchitecture || 'configured'}
                               disabled={!currentChat || storageBusy || currentRequest?.switchSubmitting}
                               onChange={(event) => {

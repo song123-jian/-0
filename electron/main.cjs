@@ -153,7 +153,8 @@ const { createGitHubPulls, githubRepository } = require('./github-pulls.cjs');
 const { readConversationLibrary, writeConversationLibrary, migrateConversationDirectory, cleanupConversationAlternate } = require('./conversation-storage.cjs');
 const { archiveInactiveConversations } = require('./conversation-retention.cjs');
 const { createModelConnection, normalizeAddress } = require('./model-connection.cjs');
-const { ARCHITECTURE_NAMES, architectureTask, selectArchitectureRoute, configuredArchitectureRoute, isArchitectureRoute, routeBinding, sameRoute } = require('./architecture-routing.cjs');
+const { ARCHITECTURE_NAMES, TASK_NAMES, ROUTE_REASON_NAMES, architectureTask, onlineArchitectureTask, isInlineTextRequest, selectArchitectureRoute, configuredArchitectureRoute, isArchitectureRoute, routeBinding, sameRoute } = require('./architecture-routing.cjs');
+const { normalizeFileContextMeta, hasQualifiedTextSource } = require('./file-context.cjs');
 const { createModelCapabilityStore } = require('./model-capability-store.cjs');
 const { createArtifactTools } = require('./artifact-tools.cjs');
 const { createVisualizationTools } = require('./visualization-tools.cjs');
@@ -177,6 +178,11 @@ const { createPermissionAudit, evaluatePermission, normalizePermissionSettings, 
 
 const MAX_TEXT_BYTES = 8 * 1024 * 1024;
 const MAX_SKILL_FILES = 1000;
+const routeSelectionMetadata = (selection, { task, automatic = false, configured = false } = {}) => selection
+  ? { task: selection.task || task, candidateLevel: selection.candidateLevel, reason: selection.reason,
+    comparisonStatus: selection.comparisonStatus, automatic }
+  : { task, candidateLevel: automatic ? 'preserved' : 'manual', reason: automatic ? 'no-candidate' : configured ? 'configured' : 'manual',
+    comparisonStatus: automatic ? 'unavailable' : 'manual', automatic };
 const appServer = createScodexAppServer({ execute: executeChatTurn,
   onApprovalState: pending => panelBrowser?.suspendApproval(pending) });
 const capabilityGateway = createCapabilityGateway({ appVersion: require('../package.json').version });
@@ -996,18 +1002,28 @@ async function executeChatTurn(turn, payload) {
     const requestedMode = continuation?.mode || payload.mode;
     const sourceInput = continuation?.source || payload;
     const planHistory = continuation ? payload.messages.slice(0, payload.messages.indexOf(continuation.source)) : payload.messages;
-    const planTurn = payload.compactOnly ? null : resolvePlanTurn(taskPrompt, requestedMode, planHistory, sourceInput.replyTo, { queued: payload.queuedMessage === true });
+    const hasImages = Boolean(sourceInput.images?.length);
+    const attachedInput = Boolean(sourceInput.fileContext || hasImages || sourceInput.attachments?.length || payload.skillId);
+    const inlineTextOnly = !localModelSelected && !intentPreview && !payload.goalExecution && !payload.requestKind && !payload.background
+      && !payload.compactOnly && !attachedInput && requestedMode === 'answer' && isInlineTextRequest(taskPrompt);
+    const planTurn = payload.compactOnly || inlineTextOnly ? null : resolvePlanTurn(taskPrompt, requestedMode, planHistory, sourceInput.replyTo, { queued: payload.queuedMessage === true });
     if (planTurn?.kind === 'clarify') {
       terminalEvent = { type: 'complete', text: '请先获取可实施的方案，或引用已有方案并明确确认实施。找到方案后，再开始修改和验证。', operations: 0 };
       return;
     }
     const workMode = planTurn?.kind === 'confirmed' ? 'code' : planTurn?.kind === 'plan' ? 'plan' : requestedMode;
-    const implementationContext = implementationConfirmationContext(taskPrompt, workMode, planHistory, sourceInput.replyTo, planTurn);
+    const implementationContext = inlineTextOnly ? '' : implementationConfirmationContext(taskPrompt, workMode, planHistory, sourceInput.replyTo, planTurn);
     let execution = payload.compactOnly !== true && requestToolsEnabled(payload, requestPreferences, continuation);
+    const sourceFileContext = typeof sourceInput.fileContext === 'string' ? sourceInput.fileContext : '';
+    const sourceFileContextMeta = normalizeFileContextMeta(sourceInput.fileContextMeta, sourceFileContext);
     const continuationInput = { agentSettings: requestAgentSettings,
       mode: workMode, execution, contextAccess: requestPreferences.contextAccess,
       projectId: requestScope.projectId, skillId: payload.skillId || '', replyTo: sourceInput.replyTo,
-      taskPrompt, ...(implementationContext ? { implementationContext } : {}), images: normalizeChatImages(sourceInput.images), attachments: normalizeAttachmentRecords(sourceInput.attachments), fileContext: sourceInput.fileContext || '' };
+      taskPrompt, ...(implementationContext ? { implementationContext } : {}), images: normalizeChatImages(sourceInput.images),
+      attachments: normalizeAttachmentRecords(sourceInput.attachments), fileContext: sourceFileContext,
+      ...(sourceFileContextMeta ? { fileContextMeta: sourceFileContextMeta } : {}) };
+    // Keep the existing checkpoint permission fingerprint; inline text never needs local tools.
+    if (inlineTextOnly) execution = false;
     const checkpointFingerprint = crypto.createHash('sha256').update(JSON.stringify(continuationInput)).digest('hex');
     const { agentSettings: checkpointSettings, mode: checkpointMode, ...checkpointInput } = continuationInput;
     const requestFingerprint = crypto.createHash('sha256').update(JSON.stringify({ teamSettings, agentSettings: checkpointSettings, mode: checkpointMode,
@@ -1019,8 +1035,8 @@ async function executeChatTurn(turn, payload) {
     }
     const attachmentOnlyAnswer = workMode === 'answer' && !taskPrompt
       && Boolean(continuationInput.images.length || continuationInput.attachments.length || continuationInput.fileContext);
-    const requestReadOnly = !payload.goalExecution && (attachmentOnlyAnswer || isClearlyReadOnlyRequest(taskPrompt, workMode, continuation, planTurn));
-    const codeReview = requestReadOnly && !payload.compactOnly && !payload.requestKind && !payload.background
+    const requestReadOnly = !payload.goalExecution && (inlineTextOnly || attachmentOnlyAnswer || isClearlyReadOnlyRequest(taskPrompt, workMode, continuation, planTurn));
+    const codeReview = requestReadOnly && !inlineTextOnly && !payload.compactOnly && !payload.requestKind && !payload.background
       && /代码(?:质量|审查|评审)|(?:检查|审查|评审).{0,20}(?:代码|源码)|\b(?:code review|review (?:the )?(?:code|changes|diff))\b/iu.test(taskPrompt);
     const leanReview = codeReview && !continuation;
     const toolsReadOnly = requestReadOnly || requestPermissionSettings.sandboxMode === 'read-only';
@@ -1029,7 +1045,7 @@ async function executeChatTurn(turn, payload) {
     const goalExecution = goalInput && execution && !toolsReadOnly && workMode !== 'plan' && !payload.requestKind && !payload.background
       ? { objective: goalInput.objective } : null;
     if (payload.goalExecution && !goalExecution) throw new Error('请先保存目标并开启任务访问；规划、定时和协作请求不启动持续目标。');
-    const implementationRequested = requiresToolExecution(taskPrompt, workMode, planTurn);
+    const implementationRequested = !inlineTextOnly && requiresToolExecution(taskPrompt, workMode, planTurn);
     const selectedMode = directMode || payload.modelMode || (payload.requestKind === 'subagent' ? 'subagent' : undefined);
     const routeOptions = { readOnly: toolsReadOnly, toolsEnabled: execution, compactOnly: payload.compactOnly,
       requestKind: payload.requestKind, resume: resuming, confirmedPlan: planTurn?.kind === 'confirmed' };
@@ -1039,16 +1055,22 @@ async function executeChatTurn(turn, payload) {
       : roleLeader ? 'main' : implementationModeForRequest(teamSettings, selectedMode, routeOptions);
     const manualRoute = payload.modelSelection === 'manual';
     const automaticRoute = !manualRoute && (payload.modelSelection === 'auto' || teamSettings.architectureRoutingEnabled);
-    const forcedImplementation = !manualRoute && teamSettings.implementationMode && existingMode === teamSettings.implementationMode
-      && (existingMode !== selectedMode || routeOptions.confirmedPlan);
-    const pinnedArchitecture = Boolean(manualRoute || payload.requestKind || payload.compactOnly || payload.background || forcedImplementation);
-    const task = architectureTask({ prompt: taskPrompt, mode: workMode,
+    const forcedImplementation = !manualRoute && !roleLeader && !resuming && teamSettings.implementationMode && existingMode === teamSettings.implementationMode
+      && (existingMode !== selectedMode || routeOptions.confirmedPlan || independentWorkEnabled(teamSettings, { ...routeOptions, modelMode: selectedMode }));
+    // A routing tag does not certify image input support.
+    const pinnedArchitecture = Boolean(manualRoute || intentPreview || payload.requestKind || payload.compactOnly || payload.background || hasImages || forcedImplementation);
+    const taskInput = { prompt: taskPrompt, mode: workMode,
       technical: implementationRequested || codeReview || Boolean(goalExecution),
+      attached: attachedInput, pinned: Boolean(payload.goalExecution || planTurn),
+    };
+    const task = localModelSelected ? architectureTask({ ...taskInput,
       attached: Boolean(continuationInput.fileContext || continuationInput.images.length || continuationInput.attachments.length || payload.skillId),
-      pinned: Boolean(payload.goalExecution || planTurn),
-    });
-    const selectedArchitecture = !localModelSelected && automaticRoute
-      ? selectArchitectureRoute({ ...teamSettings, architectureRoutingEnabled: true }, { task, selectedMode, pinned: pinnedArchitecture, resumed: Boolean(continuation) })
+    }) : onlineArchitectureTask({ ...taskInput, inlineText: inlineTextOnly,
+      sourceResolved: hasQualifiedTextSource({ attachments: continuationInput.attachments,
+        fileContext: continuationInput.fileContext, fileContextMeta: continuationInput.fileContextMeta }) });
+    const attemptOnlineRouting = !localModelSelected && automaticRoute && !pinnedArchitecture && !continuation;
+    const selectedArchitecture = attemptOnlineRouting
+      ? selectArchitectureRoute({ ...teamSettings, architectureRoutingEnabled: true }, { task, selectedMode })
       : null;
     const savedArchitecture = resuming ? restoredCheckpoint?.architectureRoute : null;
     const manualArchitecture = manualRoute && !forcedImplementation && isArchitectureRoute(payload.modelArchitecture) ? payload.modelArchitecture : '';
@@ -1107,17 +1129,25 @@ async function executeChatTurn(turn, payload) {
     }
     const intentModelRoute = intentPreview && !translatingLocally ? taskIntentModelRoute(connection, onlineTaskPilot) : null;
     if (intentPreview && !intentModelRoute) throw new Error('需求预检需要可用的 GPT Chat Completions 路由。');
-    architectureRoute = routeBinding(connection, routed || { mode: requestModelMode, type: 'current', task });
+    const automaticSelection = attemptOnlineRouting || Boolean(localRoute && !manualArchitecture);
+    const routeMetadata = routeSelectionMetadata(selectedArchitecture || (routed?.candidateLevel ? routed : null), {
+      task, automatic: automaticSelection, configured: Boolean(configured && !manualArchitecture),
+    });
+    architectureRoute = routeBinding(connection, { ...(routed || { mode: requestModelMode, type: 'current' }), task, ...routeMetadata });
     let executionLabel = DEBATE_ROLE_LABELS[executionRole];
     emit({ type: 'executor-changed', modelMode: requestModelMode, model: connection.model, architecture: architectureRoute.type,
-      serial: 0, automatic: Boolean(selectedArchitecture || localRoute && !manualArchitecture) });
-    if (selectedArchitecture || localRoute) {
-      const selection = selectedArchitecture || localRoute;
+      task, routingTask: task, candidateLevel: architectureRoute.candidateLevel, reason: architectureRoute.reason,
+      comparisonStatus: architectureRoute.comparisonStatus, serial: 0, automatic: automaticSelection });
+    if (attemptOnlineRouting || localRoute) {
       const now = new Date().toISOString();
+      const reason = ROUTE_REASON_NAMES[architectureRoute.reason] || architectureRoute.reason;
       emit({ type: 'operation', operation: {
-        id: crypto.randomUUID(), name: 'architecture_route', status: 'succeeded', title: '已按任务选模型',
-        startedAt: now, endedAt: now, detail: executionLabel + ' · ' + ARCHITECTURE_NAMES[selection.type]
-          + ' · ' + connection.model + (selection.measured ? ' · 已通过任务对比' : ' · 按任务类型匹配'),
+        id: crypto.randomUUID(), name: 'architecture_route', status: 'succeeded',
+        title: attemptOnlineRouting ? '自动选路结果' : '已按任务选模型', startedAt: now, endedAt: now,
+        detail: attemptOnlineRouting
+          ? [TASK_NAMES[task], connection.model, ARCHITECTURE_NAMES[architectureRoute.type], reason,
+            architectureRoute.comparisonStatus === 'measured' && '参考同类任务对比'].filter(Boolean).join(' · ')
+          : executionLabel + ' · ' + ARCHITECTURE_NAMES[localRoute.type] + ' · ' + connection.model + ' · 按任务类型匹配',
       } });
     }
     if (planTurn?.kind === 'confirmed' && !resuming) {
@@ -1195,9 +1225,9 @@ async function executeChatTurn(turn, payload) {
     const delegateRoles = roleMode ? (roleLeader && requestModelMode === 'main' ? availableRoles : []) : null;
     const delegateAvailable = delegateRoles ? delegateRoles.length > 0 : modeRouteEnabled(teamSettings, 'subagent');
     const allowSubagentEdits = !toolsReadOnly && !delegateRoles;
-    const fileContext = typeof payload.fileContext === 'string' ? payload.fileContext : '';
-    const images = normalizeChatImages(payload.images);
-    const attachments = normalizeAttachmentRecords(payload.attachments);
+    const fileContext = continuationInput.fileContext;
+    const images = continuationInput.images;
+    const attachments = continuationInput.attachments;
     const userPrompt = typeof payload.prompt === 'string' ? payload.prompt.trim() : '';
     const prompt = resuming ? taskPrompt : userPrompt || (images.length ? '请描述这些图片。' : attachments.length || fileContext ? '请查看这些附件。' : '');
     if (requestScope.storedChat && requestPreferences.useLearningMemory && requestPreferences.learnFromChats && !payload.requestKind
@@ -1816,7 +1846,8 @@ async function executeChatTurn(turn, payload) {
         if (update.reasoningEffort && !requestAgentSettings.availableReasoningEfforts.includes(update.reasoningEffort)) throw new Error('所选回答深度当前不可用。');
         const config = localModelSelected ? teamSettings : await modelConnection.get();
         const auto = update.modelSelection === 'auto';
-        const automatic = auto && !localModelSelected
+        const automaticRequested = auto && !localModelSelected && !hasImages && !forcedImplementation && !continuation;
+        const automatic = automaticRequested
           ? selectArchitectureRoute({ ...config, architectureRoutingEnabled: true }, { task, selectedMode: update.modelMode })
           : null;
         const mode = automatic?.mode || update.modelMode;
@@ -1832,7 +1863,16 @@ async function executeChatTurn(turn, payload) {
         try {
           await checkPermission('model-network', { hostname: hostnameFromUrl(selected.endpoint) }, { source: update.automatic ? '模型自动接力' : '运行中切换执行模型', permissionSettings: requestAgentSettings, workspaceRoot: requestWorkspace, interactive: !update.automatic && payload.background !== true });
           switchedConnections.push(selected);
-          return { connection: selected, modelMode: mode, architecture: type };
+          const metadata = automatic
+            ? routeSelectionMetadata(automatic, { task, automatic: true })
+            : routeSelectionMetadata(null, { task, automatic: Boolean(update.automatic || automaticRequested), configured: Boolean(!automaticRequested && !update.automatic && update.modelArchitecture) });
+          if (update.automatic) {
+            metadata.candidateLevel = 'handoff';
+            metadata.reason = 'runtime-handoff';
+            metadata.comparisonStatus = 'not-applicable';
+            metadata.automatic = true;
+          }
+          return { connection: selected, modelMode: mode, architecture: type, ...metadata };
         } catch (error) { selected.apiKey = null; throw error; }
       },
     };
@@ -2275,12 +2315,18 @@ async function executeChatTurn(turn, payload) {
         }
         if (executorControl.pending === update) executorControl.pending = null;
         connection = update.connection;
-        architectureRoute = routeBinding(connection, { ...architectureRoute, mode: update.modelMode, type: update.architecture });
+        architectureRoute = routeBinding(connection, { ...architectureRoute, mode: update.modelMode, type: update.architecture,
+          task: update.task || architectureRoute.task, candidateLevel: update.candidateLevel || architectureRoute.candidateLevel,
+          reason: update.reason || architectureRoute.reason, comparisonStatus: update.comparisonStatus || architectureRoute.comparisonStatus,
+          automatic: typeof update.automatic === 'boolean' ? update.automatic : architectureRoute.automatic });
         executionRole = executionRoleForMode(update.modelMode);
         executionLabel = DEBATE_ROLE_LABELS[executionRole];
         modelTeam?.setExecutorRole?.(executionRole);
         const now = new Date().toISOString();
-        emit({ type: 'executor-changed', modelMode: update.modelMode, model: connection.model, architecture: architectureRoute.type, serial: update.serial, automatic: Boolean(update.automatic), handoffKind: update.handoffKind });
+        emit({ type: 'executor-changed', modelMode: update.modelMode, model: connection.model, architecture: architectureRoute.type,
+          task: architectureRoute.task || task, routingTask: architectureRoute.task || task, candidateLevel: architectureRoute.candidateLevel,
+          reason: architectureRoute.reason, comparisonStatus: architectureRoute.comparisonStatus, serial: update.serial,
+          automatic: Boolean(update.automatic || architectureRoute.automatic), handoffKind: update.handoffKind });
         emit({ type: 'operation', operation: { id: crypto.randomUUID(), name: 'executor_switch', title: '执行模型已切换', status: 'succeeded', startedAt: now, endedAt: now, detail: `${executionLabel} · ${ARCHITECTURE_NAMES[architectureRoute.type]} · ${connection.model} 接续当前任务。` } });
         return { connection, systemPrompt: systemPrompt(), continuationNote: update.continuationNote };
       },
@@ -4118,7 +4164,8 @@ function installHandlers() {
     turn.assertTeamAccess?.();
     assertContextAccess(preferences, payload);
     const steeringId = typeof payload.steeringId === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(payload.steeringId) ? payload.steeringId : crypto.randomUUID();
-    turn.steering.enqueue({ id: steeringId, text: payload.text, images: payload.images, attachments: payload.attachments, fileContext: payload.fileContext });
+    turn.steering.enqueue({ id: steeringId, text: payload.text, images: payload.images, attachments: payload.attachments,
+      fileContext: payload.fileContext, fileContextMeta: payload.fileContextMeta });
     turn.emit({ type: 'steering-queued', steeringId });
     return { requestId, steeringId, queued: true };
   });
@@ -4151,7 +4198,9 @@ function installHandlers() {
     if (entry.pending) entry.pending.connection.apiKey = null;
     const serial = ++entry.serial;
     entry.pending = { ...selected, serial };
-    turn.emit({ type: 'executor-switch-queued', modelMode: selected.modelMode, model: selected.connection.model, architecture: selected.architecture, serial });
+    turn.emit({ type: 'executor-switch-queued', modelMode: selected.modelMode, model: selected.connection.model, architecture: selected.architecture,
+      task: selected.task || '', routingTask: selected.task || '', candidateLevel: selected.candidateLevel, reason: selected.reason,
+      comparisonStatus: selected.comparisonStatus, automatic: Boolean(selected.automatic), serial });
     entry.publish();
     return { queued: true, serial };
   });

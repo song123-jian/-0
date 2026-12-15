@@ -45,7 +45,7 @@ test('question and ownership-plan tools remain available when their runtime gate
 
 test('architecture selector labels are shared by settings and chat controls', () => {
   assert.deepEqual(Object.entries(routing.ARCHITECTURE_NAMES), [
-    ['current', '现有 App Server 路线'], ['app-server', 'Scodex App Server'], ['decoder-only', 'Decoder-Only'], ['encoder-decoder', 'Encoder-Decoder'],
+    ['current', '默认（不指定用途）'], ['app-server', '通用对话与办公'], ['decoder-only', '代码与工具'], ['encoder-decoder', '翻译与摘要'],
   ]);
   const settings = fs.readFileSync(new URL('../src/components/architecture-routing-settings.jsx', import.meta.url), 'utf8');
   const chat = fs.readFileSync(new URL('../src/workbench.jsx', import.meta.url), 'utf8');

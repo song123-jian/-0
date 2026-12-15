@@ -7,9 +7,10 @@ const { createHash, randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const http = require('node:http');
 const path = require('node:path');
+const { isDeepStrictEqual } = require('node:util');
 const { connect, freePort, wait } = require('./agent-workflow-ui.cjs');
 const { MODEL_MODES, modeField } = require('../electron/model-modes.cjs');
-const { ARCHITECTURE_NAMES } = require('../electron/architecture-routing.cjs');
+const { ARCHITECTURE_NAMES, TASK_NAMES } = require('../electron/architecture-routing.cjs');
 
 const [, , application, output, fixtureRoot] = process.argv;
 assert.ok(application && output && fixtureRoot, 'Usage: node tests/execution-settings-ui.cjs <Scodex.exe> <new report.json> <existing fixture parent>');
@@ -20,6 +21,7 @@ const version = require('../package.json').version;
 const answer = '测试回复正文。';
 const summary = '独立的可展示摘要。';
 const staleText = '待撤回的临时正文。';
+const stoppedText = '停止前保留的正文。';
 const file = 'one-write.txt';
 const write = { command: "Add-Content -LiteralPath 'one-write.txt' -Value 'one'", cwd: '.', timeout_ms: 10000 };
 const read = { command: "Get-Content -LiteralPath 'one-write.txt'", cwd: '.', timeout_ms: 10000 };
@@ -28,6 +30,8 @@ const outputs = [{ type: 'reasoning', id: 'rs_fixture', summary: [{ type: 'summa
 const calls = [], closed = [], fixtureErrors = [];
 const credential = Object.fromEntries(MODEL_MODES.map(({ id }) => [id, randomUUID()]));
 const report = { version, application: executable, checks: [], status: 'failed' };
+const priorMatrixPath = process.env.SCODEX_EXECUTION_VERIFIED_MATRIX;
+const priorRoutePaths = (process.env.SCODEX_EXECUTION_VERIFIED_ROUTES || '').split(path.delimiter).filter(Boolean);
 let scenario = '', finalSwitch = false, windowHandle, socket, page;
 
 function complete(res, model, items = outputs) {
@@ -54,6 +58,18 @@ async function serve(req, res) {
   assert.equal(body.model, mode + '-fixture');
   const request = { mode, scenario, verbosity: body.text?.verbosity, summary: body.reasoning?.summary };
   calls.push(request);
+  if (scenario.startsWith('route-')) Object.assign(request, { path: req.url, model: body.model, toolCount: body.tools?.length || 0 });
+  if (scenario === 'route-error') {
+    res.writeHead(400, { 'content-type': 'application/json' });
+    res.end(json({ error: { message: 'ROUTING_FIXTURE_SERVICE_REFUSED' } }));
+    return;
+  }
+  if (scenario === 'route-hold') {
+    res.writeHead(200, { 'content-type': 'text/event-stream' });
+    res.write('data: ' + json({ type: 'response.output_text.delta', delta: stoppedText }) + '\n\n');
+    res.on('close', () => closed.push('route-hold:' + mode));
+    return;
+  }
   if (scenario === 'compat' && (request.verbosity || request.summary)) {
     const param = request.verbosity ? 'text.verbosity' : 'reasoning.summary';
     res.writeHead(400, { 'content-type': 'application/json' });
@@ -205,7 +221,17 @@ async function run() {
     await wait(() => page.evaluate('performance.timeOrigin!==' + origin), 'Reload configured connections');
     await ready();
     await preferences('low', 'concise');
-    for (const { id } of MODEL_MODES) {
+    if (priorMatrixPath) {
+      const prior = JSON.parse(await fs.readFile(priorMatrixPath, 'utf8'));
+      assert.equal(prior.version, version);
+      assert.equal(prior.exeSha256, report.exeSha256);
+      assert.deepEqual(prior.fixtureErrors, []);
+      const matrix = MODEL_MODES.flatMap(({ id }) => Object.keys(ARCHITECTURE_NAMES).map(route =>
+        ({ mode: id, route, verbosity: 'low', summary: 'concise' })));
+      assert.deepEqual(prior.checks.slice(0, matrix.length), matrix);
+      report.reusedMatrix = { report: path.resolve(priorMatrixPath), checks: matrix.length };
+    }
+    for (const { id } of priorMatrixPath ? [] : MODEL_MODES) {
       for (const route of Object.keys(ARCHITECTURE_NAMES)) {
         await startChat(id, route);
         scenario = 'matrix';
@@ -221,16 +247,112 @@ async function run() {
         report.checks.push({ mode: id, route, verbosity: 'low', summary: 'concise' });
       }
     }
+    const priorRoutes = [];
+    if (priorRoutePaths.length) report.reusedRoutes = [];
+    for (const priorRoutePath of priorRoutePaths) {
+      const prior = JSON.parse(await fs.readFile(priorRoutePath, 'utf8'));
+      assert.equal(prior.version, version);
+      assert.equal(prior.exeSha256, report.exeSha256);
+      assert.deepEqual(prior.fixtureErrors, []);
+      const reused = { report: path.resolve(priorRoutePath), checks: [] };
+      priorRoutes.push({ checks: prior.checks, reused });
+      report.reusedRoutes.push(reused);
+    }
+    const reuseRoute = expected => {
+      const comparable = JSON.parse(json(expected));
+      const prior = priorRoutes.find(({ checks }) => checks.some(check => isDeepStrictEqual(check, comparable)));
+      if (!prior) return false;
+      prior.reused.checks.push(comparable);
+      return true;
+    };
+    const expectRoute = async ({ prompt, base = 'main', mode, task, tag, fallback, noTools = false, route = 'auto' }) => {
+      scenario = 'route-' + (task || 'manual');
+      const expected = { scenario, route, task, model: mode + '-fixture', tag, path: '/' + mode + '/v1/responses', ...(noTools && { toolCount: 0 }) };
+      // Reuse only an exact completed assertion record from this candidate.
+      if (reuseRoute(expected)) return;
+      await startChat(base, route);
+      const before = calls.length;
+      const cursor = await send(prompt);
+      const end = await finished(cursor);
+      const events = await page.evaluate('window.__events.slice(' + cursor + ')');
+      const executor = events.find(event => event.type === 'executor-changed');
+      assert.equal(executor?.requestId, end.requestId);
+      assert.equal(executor.model, mode + '-fixture');
+      assert.equal(executor.architecture, tag);
+      assert.equal(executor.routingTask, task);
+      assert.equal(calls.length, before + 1);
+      assert.equal(calls.at(-1).path, '/' + mode + '/v1/responses');
+      assert.equal(calls.at(-1).model, executor.model);
+      if (noTools) assert.equal(calls.at(-1).toolCount, 0);
+      const choice = events.find(event => event.type === 'item/completed' && event.item?.operation?.name === 'architecture_route')?.item.operation;
+      if (task) {
+        assert.equal(choice?.title, '自动选路结果');
+        assert.ok(choice.detail.includes(TASK_NAMES[task]) && choice.detail.includes(executor.model));
+        if (fallback) assert.ok(choice.detail.includes(fallback), choice.detail);
+        await wait(() => page.evaluate('document.body.innerText.includes("自动选路结果")'), 'Routing result rendered');
+      } else assert.equal(choice, undefined);
+      assert.equal(await page.evaluate('document.querySelector(' + json(routeControl) + ').value'), route);
+      assert.equal(await page.evaluate('document.querySelector(' + json(modelControl) + ').value'), base);
+      report.checks.push({ scenario, route, task, model: executor.model, tag, path: calls.at(-1).path, ...(noTools && { toolCount: 0 }) });
+    };
+    await expectRoute({ prompt: '请翻译下面的文字：\n请修复程序，执行修改并更新项目。', mode: 'mode4', task: 'text', tag: 'encoder-decoder', noTools: true });
+    await expectRoute({ prompt: '解释这个 JavaScript 函数的行为。', mode: 'mode5', task: 'code', tag: 'decoder-only' });
+    await expectRoute({ prompt: '分析这组数据：上月销量 12，本月销量 18。', base: 'mode4', mode: 'main', task: 'office', tag: 'app-server' });
+    await expectRoute({ prompt: '说明季节变化。', base: 'mode4', mode: 'main', task: 'general', tag: 'app-server' });
+    await expectRoute({ prompt: '请翻译下面的文字：Hello.', mode: 'main', tag: 'app-server', route: 'configured', noTools: true });
+
+    const saveRouteAvailability = async enabled => {
+      await page.evaluate('window.scodex.saveModelConnection(' + json({ ...config, mode4RouteEnabled: enabled }) + ').then(()=>true)');
+      const origin = await page.evaluate('performance.timeOrigin');
+      await page.command('Page.reload');
+      await wait(() => page.evaluate('performance.timeOrigin!==' + origin), 'Reload route availability');
+      await ready();
+    };
+    await saveRouteAvailability(false);
+    await expectRoute({ prompt: 'Summarize this text: This is a test.', mode: 'main', task: 'text', tag: 'app-server', noTools: true, fallback: '使用通用或默认配置' });
+    await saveRouteAvailability(true);
+
+    scenario = 'route-error';
+    const expectedError = { scenario, path: '/mode4/v1/responses', outcome: 'error', alternateServiceRequests: 0 };
+    if (!reuseRoute(expectedError)) {
+      await startChat('main', 'auto');
+      const failed = await finished(await send('请翻译下面的文字：A sample service refusal.'), 'error');
+      assert.match(failed.message, /ROUTING_FIXTURE_SERVICE_REFUSED|400/);
+      assert.deepEqual(calls.filter(item => item.scenario === scenario).map(item => item.path), [expectedError.path]);
+      report.checks.push(expectedError);
+    }
+
     await startChat('main', 'auto');
-    let cursor = await send('请翻译下面的文字：\nThis is a test.');
-    await finished(cursor);
-    assert.equal(calls.at(-1).mode, 'mode4');
-    assert.equal(await page.evaluate('document.querySelector(' + json(routeControl) + ').value'), 'auto');
-    assert.equal(await page.evaluate('document.querySelector(' + json(modelControl) + ').value'), 'main');
-    report.checks.push('automatic text route without overwriting selection');
+    scenario = 'route-hold';
+    let cursor = await send('请翻译下面的文字：Resume the existing stream.');
+    await wait(() => page.evaluate('document.querySelector(".executor-switch-status")?.textContent.includes("mode4-fixture")'
+      + '&&document.querySelector(".executor-switch-status")?.textContent.includes("自动选路：翻译与摘要")'), 'Live routing result');
+    await wait(() => page.evaluate('document.querySelector(".assistant-message")?.innerText.includes(' + json(stoppedText) + ')'), 'First fixture stream delivered');
+    const started = await page.evaluate('window.__events.slice(' + cursor + ').find(event=>event.type==="executor-changed")');
+    assert.ok(started?.requestId);
+    await click('[aria-label="停止生成"]');
+    const stopped = await finished(cursor, 'cancelled');
+    assert.equal(stopped.requestId, started.requestId);
+    await wait(() => closed.includes('route-hold:mode4'), 'Stopped route stream closed');
+    await choose(modelControl, 'advisor');
+    await choose(routeControl, 'auto');
+    await wait(() => page.evaluate('document.querySelector(' + json(modelControl) + ')?.value==="advisor"'), 'New default model selected after stop');
+    scenario = 'route-resume';
+    const resumed = await finished(await send('继续'));
+    assert.equal(resumed.requestId, started.requestId);
+    assert.equal(resumed.text.split(stoppedText).length - 1, 1, resumed.text);
+    assert.ok(resumed.text.indexOf(stoppedText) < resumed.text.indexOf(answer), resumed.text);
+    await wait(() => page.evaluate('Array.from(document.querySelectorAll(".assistant-message"), el=>el.innerText).join("\\n").includes(' + json(answer) + ')'), 'Resumed answer rendered');
+    const visible = await page.evaluate('Array.from(document.querySelectorAll(".assistant-message"), el=>el.innerText).join("\\n")');
+    assert.equal(visible.split(stoppedText).length - 1, 1, visible);
+    assert.deepEqual(calls.filter(item => item.scenario === scenario).map(({ path, model }) => ({ path, model })),
+      [{ path: '/mode4/v1/responses', model: 'mode4-fixture' }]);
+    report.checks.push({ scenario, path: '/mode4/v1/responses', originalRequestId: started.requestId,
+      defaultModeAfterStop: 'advisor', retainedPrefixCount: 1, visibleAnswer: true });
 
     await preferences('default', 'none');
     await startChat('main', 'app-server');
+    scenario = 'defaults';
     cursor = await send('解释雨的形成。');
     await finished(cursor);
     assert.equal(calls.at(-1).verbosity, undefined);

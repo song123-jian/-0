@@ -13,6 +13,10 @@ const TIMEOUT_SUMMARY_OUTPUT_TOKENS = 1_024;
 const RECENT_USER_TOKEN_LIMIT = 20_000;
 const MIN_SUMMARY_SOURCE_TOKENS = estimateTokens(SUMMARY_PROMPT);
 const FAILURE_MESSAGE = '未生成新摘要。已保留原聊天和已有摘要。';
+function compactionFailureDetails(error) {
+  const httpStatus = error?.httpStatus;
+  return Number.isInteger(httpStatus) && httpStatus >= 400 && httpStatus <= 599 ? { httpStatus } : {};
+}
 const validId = value => typeof value === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(value);
 const historyHash = messages => crypto.createHash('sha256').update(JSON.stringify(messages)).digest('hex');
 const tokenCount = estimateContextInput;
@@ -296,7 +300,7 @@ async function prepareContext({ messages, historyStart, historyIds, historyUserI
   } catch (error) {
     if (signal?.aborted) throw stopReason(signal);
     emit({ type: 'context-compaction-failed', mode, stage, compactionId,
-      message: FAILURE_MESSAGE });
+      message: FAILURE_MESSAGE, ...compactionFailureDetails(error) });
     if (compactOnly) throw error;
     cycle?.failed();
     return { messages: prepared, checkpoint: restored.checkpoint, compacted: false, failed: true };
@@ -396,7 +400,8 @@ function createTurnCompactor({ summarize, signal, emit, autoCompactionTimeoutMs,
         if (signal?.aborted) throw stopReason(signal);
         failed = true;
         if (cycle && !force) cycle.failed();
-        emit({ type: 'context-compaction-failed', mode, stage, compactionId, message: FAILURE_MESSAGE });
+        emit({ type: 'context-compaction-failed', mode, stage, compactionId, message: FAILURE_MESSAGE,
+          ...compactionFailureDetails(error) });
         return false;
       } finally { running = false; }
     },
@@ -404,4 +409,4 @@ function createTurnCompactor({ summarize, signal, emit, autoCompactionTimeoutMs,
 }
 
 module.exports = { SUMMARY_PROMPT, historyHash, normalizeCheckpoint, createNativeCheckpoint, restoreCheckpoint,
-  responsesBinding, createResponsesCheckpoint, restoreResponsesCheckpoint, summarizeHistory, prepareContext, createTurnCompactor };
+  responsesBinding, createResponsesCheckpoint, restoreResponsesCheckpoint, summarizeHistory, prepareContext, createTurnCompactor, compactionFailureDetails };

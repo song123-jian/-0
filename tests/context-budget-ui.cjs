@@ -224,10 +224,10 @@ async function main() {
   await click(executionOptions);
   const routes = await page.evaluate('Array.from(document.querySelector(".composer-architecture").options, option => ({value:option.value,label:option.textContent.trim()}))');
   const architectureOptions = [
-    { value: 'current', label: '现有 App Server 路线' },
-    { value: 'app-server', label: 'Scodex App Server' },
-    { value: 'decoder-only', label: 'Decoder-Only' },
-    { value: 'encoder-decoder', label: 'Encoder-Decoder' },
+    { value: 'current', label: '默认（不指定用途）' },
+    { value: 'app-server', label: '通用对话与办公' },
+    { value: 'decoder-only', label: '代码与工具' },
+    { value: 'encoder-decoder', label: '翻译与摘要' },
   ];
   assert.deepEqual(routes, [
     { value: 'auto', label: '自动选路' }, { value: 'configured', label: '按模型配置' }, ...architectureOptions,
@@ -254,7 +254,7 @@ async function main() {
   assert.ok(first.usage.toolCount > 0);
   assert.equal(first.usage.reservedOutputTokens, 512);
   const short = await panel();
-  for (const label of ['消息', '工具目录', '输出预留', 'Decoder-Only', '启用 core']) assert.ok(short.text.includes(label), short.text);
+  for (const label of ['消息', '工具目录', '输出预留', '用途：代码与工具', '启用 core']) assert.ok(short.text.includes(label), short.text);
   assert.equal(short.overflow, false);
   record('按模型配置发送并核对请求预算与路线', { usage: first.usage, panel: short.text });
 

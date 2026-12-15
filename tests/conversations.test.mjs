@@ -43,7 +43,8 @@ test('new replies keep their actual completion time and old or active replies ga
 test('conversation round trip keeps selection, mode, drafts, names and failed or interrupted responses', () => {
   const first = createConversation('code');
   const second = { ...createConversation('office'), title: '报表', draft: '尚未发送', pinned: true,
-    messages: [{ id: 'u1', role: 'user', content: '汇总', mode: 'office', contextName: '报表.csv', fileContext: '文件：报表.csv\n真实列' },
+    messages: [{ id: 'u1', role: 'user', content: '汇总', mode: 'office', contextName: '报表.csv', fileContext: '文件：报表.csv\n真实列',
+      fileContextMeta: { kind: 'file', sourceResolved: true, truncated: false } },
       { id: 'a1', role: 'assistant', content: '部分回答', pending: true, error: 'HTTP 503' }] };
   const library = normalizeLibrary({ activeId: second.id, conversations: [first, second] });
   assert.equal(library.activeId, second.id);
@@ -53,9 +54,25 @@ test('conversation round trip keeps selection, mode, drafts, names and failed or
   assert.equal(library.conversations[1].messages[1].cancelled, true);
   assert.equal(library.conversations[1].messages[1].error, 'HTTP 503');
   assert.equal(library.conversations[1].messages[0].fileContext, '文件：报表.csv\n真实列');
+  assert.deepEqual(library.conversations[1].messages[0].fileContextMeta, { kind: 'file', sourceResolved: true, truncated: false });
   assert.doesNotMatch(safeHistory(library.conversations[1].messages)[0].content, /真实列/);
   assert.match(safeHistory(library.conversations[1].messages, { fileContextSourceId: 'u1' })[0].content, /真实列/);
   assert.deepEqual(normalizeLibrary(JSON.parse(JSON.stringify(library))), library);
+});
+
+test('legacy file context remains readable without being promoted to a resolved source', () => {
+  const library = normalizeLibrary({ conversations: [{ id: 'legacy-context', messages: [{ role: 'user', content: '翻译附件', fileContext: '旧版原文' }] }] });
+  const message = library.conversations[0].messages[0];
+  assert.equal(message.fileContext, '旧版原文');
+  assert.equal(message.fileContextMeta, undefined);
+});
+
+test('history truncation also revokes source qualification', () => {
+  const fileContextMeta = { kind: 'file', sourceResolved: true, truncated: false };
+  const saved = normalizeLibrary({ conversations: [{ id: 'large-context', messages: [{ role: 'user', content: '总结附件',
+    fileContext: '原文'.repeat(1024 * 1024 + 1), fileContextMeta }] }] }).conversations[0].messages[0];
+  assert.equal(saved.fileContext.length, 2 * 1024 * 1024);
+  assert.deepEqual(saved.fileContextMeta, { kind: 'file', sourceResolved: false, truncated: true });
 });
 
 test('request context budget survives storage with legacy and invalid records', () => {
