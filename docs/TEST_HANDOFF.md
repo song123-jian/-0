@@ -1,5 +1,20 @@
 # Scodex 测试交接
 
+## 1.3.209 源码仓库同步（2026-12-15）
+
+**对象与基线：** Windows 工作区 `D:\cx\Scodex`，分支 `main`，目标 `origin/main`。推送前执行 `git fetch origin`，本地 HEAD 与远端均为 `534338d3d4f9baa669b849353ef7814dd1c3a7f0`，分支差异 `0/0`。
+
+| 检查 | 操作与预期 | 实际结果 |
+| --- | --- | --- |
+| 内容范围 | 暂存所有实质性跟踪差异与 `electron/file-context.cjs`、`tests/file-context.test.mjs`；排除未跟踪旧包。 | **通过**：41 个目标路径；39 修改、2 新增；1,188 行新增、261 行删除。`v1.3.207-source.zip`（103,895,565 字节）未暂存，仍留在本地。 |
+| 差异检查 | 对暂存差异执行 `git -c core.whitespace=cr-at-eol diff --cached --check`。 | **通过**：无空白错误。 |
+| 常见凭据模式 | 在 41 个变更文件中检查私钥头、常见 API/Hub token 形状和凭据赋值形状。 | **未发现匹配**；该定向模式扫描不等同于完整安全审计。 |
+| 功能测试 | 本轮仅整理、提交和同步既有源码，不运行测试。 | **未运行**。此前有效结果保留在各功能验收章节：文件呈现 17/17、路线回归 14/14；压缩相关回归 45/45。Electron 文件呈现实际界面仍尚未完成验证，见本交接第一节。 |
+| 提交与推送 | 提交 41 个路径到 `main` 并推送到 `origin`。 | **通过**：源码提交 `ab191155e053fed61e1a5f178880ecf170c3fb36`；`git push origin main` 成功。 |
+| 远端回读 | `git ls-remote origin refs/heads/main`，随后 `git fetch origin` 并比较分支。 | **通过**：远端 `main` 回读为 `ab191155e053fed61e1a5f178880ecf170c3fb36`；本地与远端差异 `0/0`。 |
+
+**工作区整理：** `core.autocrlf=true` 下有 638 个内容与 HEAD 相同的 LF 文件仅因索引缓存的 CRLF 文件尺寸状态而显示修改。仅刷新这些无内容差异路径的索引元数据，没有重写文件；同步后状态只剩未跟踪旧源码 ZIP。未构建或替换桌面程序。
+
 ## 文档读取逐文件呈现验收（2026-12-15）
 
 **对象与环境：** 源码 `1.3.209`，Windows 工作区，Node.js `v24.17.0`。共享入口为 `AssistantTranscript` → `messageDisplayEntries` → `fileReadEntry`；数据来自隔离单元夹具，未读取用户资料或连接模型服务。四条用途路线共用该呈现组件。
