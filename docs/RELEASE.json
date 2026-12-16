@@ -1,0 +1,19 @@
+{
+  "applicationVersion": "1.3.214",
+  "tag": "v1.3.214",
+  "platform": "win32-x64",
+  "artifact": "Scodex-Workbench-1.3.214-x64.exe",
+  "bytes": 254487759,
+  "sha256": "5d25f24617be31fe3df85d3335b003041f13f389fa5a3d3bfc3e5ef902f0e567",
+  "authenticode": "unsigned",
+  "appAsarSha256": "b78c129c98365fd0f9fb9ff610f1bde79e8b550968d21b323fca3064aa04c6a8",
+  "artifactUrl": "https://github.com/song123-jian/-0/releases/download/v1.3.214/Scodex-Workbench-1.3.214-x64.exe",
+  "bundledWorkspaceTools": [
+    "Node.js 24.11.0",
+    "Python 3.13.9",
+    "pip 25.3"
+  ],
+  "git": "system PATH",
+  "isolatedDesktopChecks": 16,
+  "focusedSourceTests": 144
+}

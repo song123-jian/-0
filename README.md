@@ -1,77 +1,27 @@
 # Scodex Workbench
 
-A Windows desktop workbench built with Electron, React, and Vite. Start a conversation and complete local tasks without creating a project; projects are optional and the last project can be archived or deleted. It brings project files, coding tasks, Git and pull-request workflows, installed skills, and MCP connections into one local application.
+Scodex 工作台是基于 Electron、React 和 Vite 的 Windows 桌面应用。它支持无项目对话、本地任务、项目文件、Git 和拉取请求、技能及 MCP 连接。
 
-## Source and release status
+## 下载 Windows x64 便携版
 
-This checkout contains Scodex Workbench source version **1.3.207**. The Windows x64 program reports **1.3.207.0** in its executable metadata.
+从 [1.3.214 发行页](https://github.com/song123-jian/-0/releases/tag/v1.3.214) 下载 **Scodex-Workbench-1.3.214-x64.exe**。将文件放在普通目录中，双击即可启动。程序会临时解包，正常退出后清理临时文件。EXE 无 Authenticode 签名。下载后用 [发行校验信息](docs/RELEASE.json) 核对 SHA-256。
 
-The chat timeline keeps text and tool activity in order. Expand tool groups for command and search results. The composer keeps model selection, execution settings, permissions, pause, resume, stop, and unsent drafts accessible.
+首次运行时程序使用本机资料目录。请在「模型与连接」填写自己的服务地址和凭据。便携包内置 Node.js、Python 和 pip。Git 功能使用系统 PATH 中已有的 Git，缺少时可安装 [Git for Windows](https://gitforwindows.org/) 后重启工作台。设置里的「重新安装」只修复便携包内置工具。
 
-[Project handoff](docs/HANDOFF.md) · [Acceptance tests](docs/TEST_HANDOFF.md)
+受限命令仍依赖 Windows ProcessContainer。遇到 PSEC 不可用时，请按 [Microsoft 支持表](https://github.com/microsoft/mxc/blob/v1.1.0/docs/backends/process-container/os-version-support.md) 检查 Windows 版本与更新状态。
 
-## Download
+## 从源码开发
 
-Download the [Scodex Workbench Windows x64 ZIP](https://github.com/song123-jian/-0/releases/tag/v1.3.207) and extract the entire archive. Double-click `EXE快捷启动.lnk` or open `Scodex工作台.exe` in the extracted folder. Keep `resources`, `locales`, and the other files beside the EXE. The release includes SHA-256 checksums and a per-file manifest.
+需要 Windows x64、Node.js 24.x 和 npm。以下命令在源码根目录运行。
 
-The Windows ZIP includes the accepted runtime, the translation runtime and its bundled models, and the workspace runtimes. The source checkout includes the application code, build scripts, and development inputs. Complete offline packaging also uses version-matched runtime assets from the release.
+    npm ci
+    npm exec --no -- install-electron
+    npm run prepare:windows-sandbox
+    npm run build
+    npm run dev
 
-## Requirements
+test 脚本运行单元测试。需要单独安装旧版 Windows 命令行启动器的用例可通过 SCODEX_LEGACY_ROOT 指定其目录。测试记录和本机隔离复验方法见[测试交接](docs/TEST_HANDOFF.md)。
 
-- Windows 10 or later, x64
-- Node.js 24.x and npm for source development; the downloaded application includes its workspace runtimes
+完整 Windows 便携包所需的固定版本资源及构建步骤见[构建输入](docs/BUILD_INPUTS.md)。仓库只跟踪本版源码与所需构建材料。成品 EXE 存放在同仓库的发行资产中。
 
-### Windows command sandbox
-
-Read-only and workspace-write commands require Windows ProcessContainer (PSEC). For Windows 11 25H2 x64, the bundled MXC 1.1.0 runner requires OS build `26200.9278` or later. Use `winver` to check the build. On earlier builds, use Windows Update and complete any requested restart. [Microsoft MXC 1.1.0 Windows support table](https://github.com/microsoft/mxc/blob/v1.1.0/docs/backends/process-container/os-version-support.md)
-
-From the extracted folder containing `Scodex工作台.exe`, run the bundled probe in PowerShell.
-
-```powershell
-& '.\resources\windows-command-sandbox\wxc-exec.exe' --probe
-```
-
-Check the JSON for `probes.baseContainerApiPresent: true` and a healthy ProcessContainer status before testing restricted commands. The probe can exit with code `0` even when it reports `PSEC is not enabled`. In that state Scodex refuses restricted commands.
-
-## Development
-
-```powershell
-npm ci
-npm run prepare:windows-sandbox
-npm run dev
-```
-
-Windows x64 packaging checks the pinned MXC runner and MIT license in the source tree and in the packaged application. It downloads verified copies from the npm registry when files are missing. For an offline build, supply the pinned `@microsoft/mxc-sdk@1.1.0` npm archive locally.
-
-```powershell
-npm run prepare:windows-sandbox -- 'D:\packages\mxc-sdk-1.1.0.tgz'
-```
-
-If a local resource fails verification, move the reported file aside and rerun the command. Already verified files are reused. The generated resources go under `resources/windows-command-sandbox/`.
-
-Run the automated tests and build the renderer with:
-
-```powershell
-npm test
-npm run build
-```
-
-Create the Windows x64 portable build and run the smoke checks with:
-
-```powershell
-npm run dist
-```
-
-The portable build uses the Node, Python, pip, and Git archives under `resources/workspace-tools-bundle/`. Build outputs and local application data are not source files and are excluded from Git.
-
-## Project layout
-
-- `electron/` — main process, IPC, local tools, Git/PR, SKILL, and MCP services
-- `src/` — React interface and renderer-side application code
-- `tests/` — unit tests and isolated UI acceptance drivers
-- `scripts/` — build-time support scripts
-- `docs/WORKFLOW.md` — development, verification, Git, SKILL, and MCP workflow notes
-
-## Data and external services
-
-Application credentials and user data remain local and are not included in this repository. GitHub and MCP access use the user-configured services and authentication. Local loopback fixtures are for development tests only; they do not establish compatibility with public services.
+[项目交接](docs/HANDOFF.md) · [开发流程](docs/WORKFLOW.md)

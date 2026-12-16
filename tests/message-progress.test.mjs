@@ -11,7 +11,7 @@ test('silent model phases and operation summaries name observed activity without
   assert.deepEqual(operationSummary({ name: 'read_file', status: 'succeeded', path: 'src\\entry.cjs' }),
     { caption: '读取了文件', preview: 'entry.cjs' });
   assert.deepEqual(operationSummary({ name: 'run_command', status: 'succeeded', exitCode: 0 }),
-    { caption: '运行了命令', preview: '' });
+    { caption: '已运行', preview: '' });
 });
 
 test('message progress distinguishes active, failed, cancelled, and complete states', () => {
@@ -31,7 +31,7 @@ test('command summaries keep a concise target through running, success and failu
   assert.equal(command.operation.id, 'verify');
   assert.equal(operationSummary(command.operation).caption, '正在运行命令');
   assert.deepEqual(operationSummary(running), { caption: '正在运行命令', preview: 'node verify.cjs' });
-  assert.deepEqual(operationSummary({ ...operation, status: 'succeeded', exitCode: 0 }), { caption: '运行了命令', preview: 'node verify.cjs' });
+  assert.deepEqual(operationSummary({ ...operation, status: 'succeeded', exitCode: 0 }), { caption: '已运行', preview: 'node verify.cjs' });
   assert.deepEqual(operationSummary({ ...operation, status: 'failed', exitCode: 2 }), { caption: '命令执行失败', preview: 'node verify.cjs' });
   assert.equal(operationSummary({ ...running, detail: 'node -e "SAMPLE_NOT_FOR_SUMMARY"' }).preview, 'node');
   assert.equal(operationSummary({ ...running, detail: '$env:TOKEN="SAMPLE_NOT_FOR_SUMMARY"; node verify.cjs' }).preview, '项目目录');
@@ -54,10 +54,9 @@ test('mixed operations retain order and identity as prose arrives', () => {
     { ...item('failure', opening.length, 'register_implementation_plan'), status: 'failed' }];
   const live = messageDisplayEntries({ content: opening, operations: operations.slice(0, 2), pending: true });
   const complete = messageDisplayEntries({ content: opening + '\n\n核对结果。', operations });
-  assert.deepEqual(complete.map(row => row.type), ['text', 'operation', 'file-read-note', 'operation', 'operation', 'operation', 'text']);
-  assert.deepEqual(complete.flatMap(row => row.entries?.map(entry => entry.operation) || row.operation || []),
-    operations.filter(operation => operation.name !== 'read_file'));
-  assert.equal(live[1].operation.id, complete[1].operation.id);
+  assert.deepEqual(complete.map(row => row.type), ['text', 'steps', 'operation', 'operation', 'text']);
+  assert.deepEqual(complete.flatMap(row => row.entries?.map(entry => entry.operation) || row.operation || []), operations);
+  assert.equal(live[1].entries[0].operation.id, complete[1].entries[0].operation.id);
 });
 
 test('live progress uses the current request and authorized tool target without exposing raw input', async () => {
@@ -122,25 +121,6 @@ test('completed progress is compact and recorded commentary is separated from th
   assert.deepEqual(messageContentParts({ content: '旧记录保留全文' }), { activity: '', answer: '旧记录保留全文' });
 });
 
-test('run commands keep their command and output inside a toggleable operation', () => {
-  const events = fs.readFileSync(new URL('../src/components/transcript-events.jsx', import.meta.url), 'utf8');
-
-  assert.match(events, /<details[^\n]*data-operation-name=\{operation\}>\s*<summary[\s\S]*?aria-controls=\{bodyId\}>[\s\S]*?<div className="agent-operation-body" id=\{bodyId\}>\{children\}<\/div>\s*<\/details>/);
-  assert.match(events, /const isCommand = toolKind === 'command';/);
-  assert.match(events, /<TranscriptDisclosure[^>]*operation=\{operation\.name\}[^>]*>[\s\S]*?\{isCommand \? <CommandDetails operation=\{operation\}[\s\S]*?<\/TranscriptDisclosure>/);
-  assert.match(events, /function CommandDetails[\s\S]*?className="agent-shell-content"[\s\S]*?<code>\{detail\}<\/code>[\s\S]*?<pre className="agent-operation-output"[^>]*>\{operation\.output\}<\/pre>/);
-});
-
-test('activity groups start closed and individual details follow manual disclosure state', () => {
-  const events = fs.readFileSync(new URL('../src/components/transcript-events.jsx', import.meta.url), 'utf8');
-  const transcript = fs.readFileSync(new URL('../src/components/message-content.jsx', import.meta.url), 'utf8');
-  assert.match(events, /function TranscriptEventGroup[\s\S]*?const \[open, setOpen\] = useState\(false\)/);
-  assert.match(events, /open=\{open\} onOpenChange=\{setOpen\}/);
-  assert.match(events, /open=\{toolKind \? open : undefined\} onOpenChange=\{toolKind \? onOpenChange : undefined\}/);
-  assert.match(events, /<summary onClick=[\s\S]*?onOpenChange\(!open\)/);
-  assert.match(transcript, /open=\{expandedOperations\.has\(operation\.id\)\}/);
-});
-
 const item = (id, contentOffset, name = 'run_command') => ({ id, contentOffset, name, status: 'succeeded' });
 const order = (message) => messageTranscript(message).map(entry => entry.type === 'text' ? entry.text : entry.operation.id);
 
@@ -187,15 +167,13 @@ test('leading warnings stay visible and interleaved failures stay ordered inside
     { ...item('warning', commentary.length, 'independent_model'), status: 'failed' },
   ];
   const entries = messageDisplayEntries({ content, operations, finalContentOffset: commentary.length });
-  assert.deepEqual(entries.map(entry => entry.type), ['operation', 'operation', 'steps', 'file-read-note', 'steps', 'text', 'steps', 'text']);
-  const [setup, compaction, activity, read, followup, before, gap, after] = entries;
+  assert.deepEqual(entries.map(entry => entry.type), ['operation', 'operation', 'steps', 'text', 'steps', 'text']);
+  const [setup, compaction, activity, before, gap, after] = entries;
   const [command, warning] = gap.entries;
   assert.equal(setup.operation.id, 'skill');
   assert.equal(compaction.operation.id, 'compaction');
-  assert.deepEqual(activity.entries.map(entry => entry.operation.id), ['team', 'model-1', 'adapter']);
+  assert.deepEqual(activity.entries.map(entry => entry.operation.id), ['team', 'model-1', 'adapter', 'read', 'search', 'transport']);
   assert.equal(activity.entries[0].operation, team);
-  assert.equal(read.text, '已读取文件片段，原记录未保存文件名。');
-  assert.deepEqual(followup.entries.map(entry => entry.operation.id), ['search', 'transport']);
   assert.deepEqual([before.text, command.operation.id, warning.operation.id, after.text, after.final],
     [commentary, 'command', 'warning', answer, true]);
 });
@@ -204,9 +182,9 @@ test('ordinary inspection and actionable results keep their existing placement',
   const operations = [item('read', 0, 'read_file'), item('search', 0, 'search_text'),
     item('edit', 0, 'edit_file'), { ...item('screenshot', 0, 'browser_screenshot'), screenshot: { path: 'saved', dataUrl: 'data:image/png;base64,AAAA' } }];
   const entries = messageDisplayEntries({ content: '答复', operations });
-  assert.deepEqual(entries.map(entry => entry.type), ['file-read-note', 'steps', 'operation', 'text']);
-  assert.equal(entries[0].text, '已读取文件片段，原记录未保存文件名。');
-  assert.equal(entries[2].operation, operations[3]);
+  assert.deepEqual(entries.map(entry => entry.type), ['steps', 'operation', 'text']);
+  assert.deepEqual(entries[0].entries.map(entry => entry.operation), operations.slice(0, 3));
+  assert.equal(entries[1].operation, operations[3]);
 });
 
 

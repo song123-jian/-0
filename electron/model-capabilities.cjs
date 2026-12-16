@@ -27,10 +27,19 @@ function compatibleEffort(requested, capability) {
   const lower = capability.efforts.filter(e => EFFORT_ORDER.indexOf(e) <= EFFORT_ORDER.indexOf(requested));
   return lower.at(-1) || capability.efforts[0] || '';
 }
+// Share observations only within the same service, credential revision and wire protocol.
+function capabilityIdentity(config, mode, revision, model) {
+  const service = config.directory?.bindings?.[mode];
+  if (!service) return model;
+  return JSON.stringify([service, revision || 'pending', config[modeField(mode, 'apiProtocol')] || 'chat', model]);
+}
 function connectionCapability(connection, role = 'main', model) {
   const endpoint = connection?.[modeField(role, 'baseUrl')] || connection?.baseUrl;
   const id = model ?? (connection?.[modeField(role, 'model')] || (role === 'subagent' ? connection?.model : ''));
-  return modelCapability(endpoint, id, connection?.reasoningCapabilities);
+  const service = connection?.directory?.bindings?.[role];
+  const identity = capabilityIdentity(connection || {}, role, connection?.serviceRevisions?.[service], id);
+  const record = connection?.reasoningCapabilities?.[capabilityKey(endpoint, identity)];
+  return normalizeCapability(record) || modelCapability(endpoint, id);
 }
 function reasoningSupport(error, requested) {
   if (![400, 422].includes(error?.httpStatus) || !EFFORT_ORDER.includes(requested)) return null;
@@ -61,4 +70,4 @@ function metadataCapability(model) {
   if (model?.supports_reasoning === false || model?.capabilities?.reasoning === false) return normalizeCapability({ supported: false, efforts: [], source: 'metadata' });
   return null;
 }
-module.exports = { EFFORT_ORDER, capabilityKey, normalizeCapability, modelCapability, compatibleEffort, connectionCapability, reasoningSupport, metadataCapability };
+module.exports = { capabilityIdentity, EFFORT_ORDER, capabilityKey, normalizeCapability, modelCapability, compatibleEffort, connectionCapability, reasoningSupport, metadataCapability };

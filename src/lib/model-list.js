@@ -16,7 +16,7 @@ export function configuredConnectionModels(state, mode = 'main') {
 export function connectionModels(state, mode = 'main') {
   const models = configuredConnectionModels(state, mode);
   const connection = state?.connection;
-  if (mode !== 'main' || !connection?.baseUrl || connection.subagentBaseUrl !== connection.baseUrl || !connection.subagentModel || connection.subagentModel === connection.model) return models;
+  if (connection?.directory || mode !== 'main' || !connection?.baseUrl || connection.subagentBaseUrl !== connection.baseUrl || !connection.subagentModel || connection.subagentModel === connection.model) return models;
   return models.filter((model) => model !== connection.subagentModel);
 }
 
@@ -34,6 +34,12 @@ export function modelModeError(state, mode) {
   const credential = credentialField(mode), model = state?.connection?.[modeField(mode, 'model')];
   if (!configuredConnectionModels(state, mode).length || state?.connection?.[credential] === false || mode !== 'main' && !model) return `${label}尚未配置完整，请在“模型与连接”中配置对应模型和 API Key。`;
   return '';
+}
+
+export function preferredModelMode(state, chat, preserve = false) {
+  const fallback = state?.connection?.directory?.defaultMode;
+  if (fallback && !preserve && !chat?.modelSelection && (!chat?.messages?.length || !chat?.model)) return fallback;
+  return chatModelMode(chat?.modelMode);
 }
 
 export function availableModelMode(state, preferred, automatic) {

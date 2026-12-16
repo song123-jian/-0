@@ -39,7 +39,7 @@ const cycleFixture = ['context', 'mid-turn', 'automatic-fallback', 'responses-co
 const executionFixture = responsesSuite || scope === 'mid-turn' || attachmentSteer || referenceRead || transcriptCommand || timeoutRecovery || nativeReview;
 const fixtureContextWindow = solSuite || scope === 'unknown-capacity' || referenceRead || nativeReview ? 0
   : timeoutRecovery ? 120_000 : cycleFixture ? 272_000 : executionFixture ? 30_000 : 12_000;
-const procedure = path.resolve(process.env.SCODEX_COMPACTION_PROCEDURE || path.join(root, 'docs', 'WORKFLOW.md')).replaceAll('\\', '/');
+const procedure = 'C:/Users/Administrator/.codex/AGENTS-配套/专项流程.md';
 const protectedFixture = path.join(fixture, '.codex', 'config.toml');
 const unknownReply = '模型收到完整历史和当前请求。';
 const referenceReply = '已读取指定专项流程。';
@@ -708,10 +708,11 @@ async function contextChecks() {
       assert.equal(answer.content, done.text);
       assert.equal(answer.operations.filter(op => op.name === 'read_file' && op.status === 'succeeded').length, 1);
       assert.equal(answer.operations.filter(op => op.name === 'context_compaction' && op.status === 'succeeded').length, 1);
-      const readSummaries = 'Array.from(document.querySelectorAll(".assistant-transcript .message-file-read"), row => row.textContent)';
-      const expectedReadSummaries = ['已读取 mid.txt。'];
+      const readSummaries = `Array.from(document.querySelectorAll('.assistant-transcript .activity-files[data-operation-name=read_file]'),
+        row => [row.querySelector('.activity-label').textContent, row.querySelector('.activity-file-link').textContent].join(' '))`;
+      const expectedReadSummaries = ['已读取 mid.txt'];
       assert.deepEqual(await page.evaluate(readSummaries), expectedReadSummaries);
-      assert.equal(await page.evaluate('document.querySelectorAll(\'[data-operation-name="read_file"]\').length'), 0);
+      assert.equal(await page.evaluate('document.querySelectorAll(".assistant-transcript .message-file-read").length'), 0);
       const completed = (await events()).filter(event => event.type === 'context-compacted');
       assert.deepEqual(completed.map(event => event.stage), ['mid-turn']);
       assert.equal(completed[0].cycle.peakTokens, cycleLimit);
@@ -998,7 +999,8 @@ async function layoutChecks() {
 }
 async function checkLiveCommand() {
   const count = (await events()).length;
-  await input(promptSelector, '请实际运行测试命令，核对控制台输出。');
+  await input(promptSelector, busyExit ? '请实际运行测试命令，核对控制台输出。'
+    : '请实际运行测试命令，核对控制台输出、项目搜索和网页搜索的权限提示。');
   await click('[aria-label="发送消息"]');
   const transcript = '.assistant-message:last-of-type .assistant-transcript';
   const activity = transcript + ' > [data-operation-name="run_command"]';
@@ -1024,7 +1026,7 @@ async function checkLiveCommand() {
     if (!label?.includes(${json(commandDirectory)})) return false;
     const summary = row.querySelector('summary');
     return { before: row.previousElementSibling?.innerText, label, expanded: row.open,
-      detailVisible: row.querySelector('.agent-shell').checkVisibility({ visibilityProperty: true }),
+      detailVisible: row.querySelector('.activity-shell')?.checkVisibility({ visibilityProperty: true }) ?? false,
       preview: summary.innerText, height: summary.getBoundingClientRect().height };
   })()`), 'Live command names the authorized working directory');
   assert.equal(running.before, commandOpening);
@@ -1032,7 +1034,7 @@ async function checkLiveCommand() {
   assert.equal(running.expanded, false);
   assert.equal(running.detailVisible, false);
   assert.match(running.preview, /Start-Sleep/);
-  assert.ok(running.height > 0 && running.height <= 26);
+  assert.equal(running.height, 33);
   if (!busyExit) {
     await click(activity + '.running > summary');
     assert.equal(await readOpenText(activity + '.running', '.agent-shell-heading'), 'Shell');
@@ -1075,12 +1077,14 @@ async function checkLiveCommand() {
     if (!group?.querySelector('[data-operation-name=run_command].running')) return false;
     return { open: group.open, visible: group.querySelector('.agent-command-operation').checkVisibility(), caption: group.querySelector('summary').innerText };
   })()`), 'Live tool group displayed');
-  assert.equal(groupBeforeClick.open, false, 'A running group should start closed even after a child was manually opened');
-  assert.equal(groupBeforeClick.visible, false);
+  assert.equal(groupBeforeClick.open, true, 'The visible command stays open as subsequent calls join the running group');
+  assert.equal(groupBeforeClick.visible, true);
   assert.match(groupBeforeClick.caption, /进行中/);
   await page.evaluate(`document.querySelector(${json(group + ' > summary')}).scrollIntoView({ block: 'center' })`);
   const capture = await page.command('Page.captureScreenshot', { format: 'png', fromSurface: true });
   await fs.writeFile(path.join(output, 'running-commands.png'), Buffer.from(capture.data, 'base64'), { flag: 'wx' });
+  await click(group + ' > summary');
+  assert.equal(await page.evaluate(`document.querySelector(${json(group)}).open`), false);
   await click(group + ' > summary');
   const grouped = await wait(() => page.evaluate(`(() => {
     const group = document.querySelector(${json(group + '[open]')});
@@ -1091,7 +1095,7 @@ async function checkLiveCommand() {
   })()`), 'Consecutive live commands and searches are visible as rows');
   assert.deepEqual(grouped.names, ['run_command', 'search_text', 'browser_search', 'run_command']);
   assert.deepEqual(grouped.expanded, [true, false, false, false]);
-  assert.ok(grouped.heights.every(height => height > 0 && height <= 26), json(grouped.heights));
+  assert.ok(grouped.heights.every(height => height === 33), json(grouped.heights));
   assert.equal(await readOutput(groupedSuccess), commandOutput);
   await click(groupedSuccess + ' > summary');
   for (const row of [groupedSuccess, local, web, group + ' [data-operation-name=run_command].running']) {
@@ -1101,23 +1105,25 @@ async function checkLiveCommand() {
   assert.match(finalWait, /第 3 轮.*下一步/);
   assert.equal(await page.evaluate(`document.querySelector(${json(group)})?.open`), true);
   assert.equal(await detailsVisible(failedCommand), false);
-  const inspectionRows = transcript + ' :is(.message-file-read, [data-operation-name=list_directory])';
-  assert.equal(await page.evaluate(`document.querySelectorAll(${json(inspectionRows)}).length`), 0);
-  assert.equal(await page.evaluate(`document.querySelectorAll(${json(transcript + ' .agent-command-operation')}).length`), 2);
+  const listing = group + ' .activity-files[data-operation-name=list_directory]';
+  assert.equal(await page.evaluate(`document.querySelector(${json(listing + ' .activity-target')})?.textContent`), commandDirectory);
+  assert.equal(await page.evaluate(`document.querySelectorAll(${json(transcript + ' .agent-command-operation')}).length`), 3);
   await click(group + ' > summary');
   releaseFinalCommandReply();
   await settled(count);
   assert.equal(await progress(), '用时');
   const finishedTime = transcript + ' .message-progress[data-state="complete"] .message-finished-at';
   assert.ok(await page.evaluate(`document.querySelector(${json(finishedTime)})?.dateTime`));
-  assert.match(await page.evaluate(`document.querySelector(${json(group + ' > summary')}).innerText`), /2 项失败/);
+  assert.match(await page.evaluate(`document.querySelector(${json(group + ' > summary')}).getAttribute('aria-label')`), /失败/);
+  assert.equal(await page.evaluate(`document.querySelectorAll(${json(group + ' .activity-row.failed')}).length`), 2);
   assert.equal(await page.evaluate(`document.querySelector(${json(group)})?.open`), false);
   await click(group + ' > summary');
   for (const row of [groupedSuccess, local, web, failedCommand]) assert.equal(await detailsVisible(row), false);
   await click(groupedSuccess + ' > summary');
   assert.equal(await readOutput(groupedSuccess), commandOutput);
   assert.equal(await readOpenText(groupedSuccess, '.agent-exit-code'), '0');
-  assert.match(await readOpenText(groupedSuccess, '.agent-tool-details'), /工作目录.*tool-fixture/s);
+  const shellStatus = groupedSuccess + ' .activity-shell-status';
+  assert.match(await page.evaluate(`document.querySelector(${json(shellStatus)}).getAttribute('aria-label')`), /工作目录.*tool-fixture.*退出码 0/s);
   await click(groupedSuccess + ' > summary');
   await click(local + ' > summary');
   assert.equal(await readOutput(local), transcriptSearchLine);
@@ -1134,13 +1140,13 @@ async function checkLiveCommand() {
     const message = (await saved('mid-chat')).messages.at(-1);
     return message.content.endsWith('本轮验收已完成。') && !message.pending && message.operations;
   }, 'Completed operations persisted'));
-  assert.equal(await page.evaluate(`document.querySelectorAll(${json(inspectionRows)}).length`), 0);
+  assert.equal(await page.evaluate(`document.querySelectorAll(${json(listing)}).length`), 1);
   assert.equal(entries.find(item => item.name === 'list_directory').status, 'succeeded');
   assert.equal(entries.filter(item => item.name === 'run_command').length, 3);
   assert.match(entries.find(item => item.detail === transcriptReadCommand).output, new RegExp(transcriptQuery));
   assert.equal(entries.find(item => item.name === 'browser_search').detail, transcriptWebQuery);
   assert.equal(entries.find(item => item.name === 'search_text').output, transcriptSearchLine);
-  return { firstWait, running, groupBeforeClick, grouped, secondWait, finalWait, fileAndDirectoryRowsHidden: true, commandOutput, exitCodes: [0, 7], projectSearch: transcriptSearchLine,
+  return { firstWait, running, groupBeforeClick, grouped, secondWait, finalWait, nativeDirectoryRows: 1, shellRows: 3, commandOutput, exitCodes: [0, 7], projectSearch: transcriptSearchLine,
     webSearchBlockedAndRecorded: true, modelRequests: bodies.length, persisted: true };
 }
 const timeoutCases = timeoutTeam ? [scope] : ['timeout-recover', 'timeout-repeat', 'timeout-summary', 'timeout-new'];

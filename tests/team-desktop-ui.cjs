@@ -104,12 +104,18 @@ async function key(key, code, keyCode, modifiers = 0, text = undefined) {
 }
 
 async function openTeam(keyboard = false) {
-  const target = '.activity-rail [aria-label="团队任务"]';
+  const trigger = '.activity-rail [aria-label="更多"]';
+  const target = '#activity-more-menu [data-view="team"]';
   if (keyboard) {
-    assert.equal(await get('(() => { const el = document.querySelector(' + json(target) +
+    assert.equal(await get('(() => { const el = document.querySelector(' + json(trigger) +
       '); el.focus(); return el === document.activeElement; })()'), true);
     await key(' ', 'Space', 32, 0, ' ');
+    await until('Boolean(document.querySelector(' + json(target) + '))', 'Team entry');
+    await key('Tab', 'Tab', 9);
+    assert.equal(await get('document.activeElement.matches(' + json(target) + ')'), true);
+    await key(' ', 'Space', 32, 0, ' ');
   } else {
+    await click(trigger);
     await click(target);
   }
   await until('document.querySelector(".team-panel")?.getClientRects().length > 0', 'Team panel');

@@ -1,3 +1,4 @@
+import { baseOperationName, groupActivities } from './activity-model.js';
 import { localMessageReference, parseLocalPaths } from './message-paths.js';
 import { shellInspections } from './shell-inspection.js';
 const MAX_ELAPSED_MS = 7 * 24 * 60 * 60 * 1000;
@@ -119,6 +120,8 @@ export function applyCompactionEvent(message, event, now = Date.now()) {
   if (event.type === 'context-compacting') return { ...message, phase: message.phase === 'paused' ? 'paused' : 'compacting', compactionStartedAt: message.compactionStartedAt ?? now, compactionStage: event.stage };
   const succeeded = event.type === 'context-compacted';
   const cycle = event.cycle;
+  const httpFailure = !succeeded && Number.isInteger(event.httpStatus) && event.httpStatus >= 400 && event.httpStatus <= 599
+    ? '摘要服务返回 HTTP ' + event.httpStatus + '。' : '';
   const cycleLog = cycle ? ` · 周期 ${cycle.cycles} 次，起始 ${cycle.startTokens}，峰值 ${cycle.peakTokens}，下一周期余量 ${cycle.remainderTokens} tokens，归零时间 ${cycle.resetAt}` : '';
   const operation = {
     id: event.compactionId || message.id + '-context-compaction', name: 'context_compaction',
@@ -128,7 +131,7 @@ export function applyCompactionEvent(message, event, now = Date.now()) {
       + (succeeded ? Number.isFinite(event.beforeTokens) && Number.isFinite(event.afterTokens)
         ? `请求上下文估算：${event.beforeTokens} → ${event.afterTokens} tokens`
         : event.stage === 'responses' ? '已收到模型服务的加密压缩项。' : '已生成续接摘要，完整聊天记录仍可查看。'
-        : event.message || '') + cycleLog,
+        : httpFailure + (event.message || '')) + cycleLog,
     endedAt: cycle?.resetAt || event.checkpoint?.createdAt,
   };
   return { ...message, phase: message.phase === 'paused' ? 'paused' : 'preparing', compactionStartedAt: undefined, compactionStage: undefined,
@@ -170,7 +173,7 @@ const progressActions = {
   desktop_screenshot: '正在获取窗口画面', desktop_activate: '正在切换目标窗口', visualize_render: '正在生成交互图表',
 };
 
-function safePathLabel(value) {
+export function safePathLabel(value) {
   if (typeof value !== 'string' || /[\u0000-\u001f\u007f]/u.test(value)) return '';
   const label = value.split(/[\\/]/).filter(Boolean).at(-1);
   return label && label.length <= 80 && !/[:\u0000-\u001f\u007f]/u.test(label) ? label : '';
@@ -275,10 +278,6 @@ export function messageTranscript(message = {}) {
 const fileInspectionNames = new Set(['read_file', 'read_files', 'artifact_read', 'spreadsheet_read', 'image_read', 'list_directory', 'inspect_path']);
 const inspectionCache = new WeakMap();
 
-function baseOperationName(name) {
-  return name?.replace(/^(?:independent_|subagent\.|takeover_)+/, '');
-}
-
 function commandInspections(operation) {
   if (baseOperationName(operation.name) !== 'run_command' || operation.status === 'deferred' ||
       operation.diff || operation.screenshot || operation.visualization) return [];
@@ -286,168 +285,17 @@ function commandInspections(operation) {
   return inspectionCache.get(operation);
 }
 
-function inspectionEntries(entry) {
-  const operation = entry.operation;
-  const inspections = operation ? commandInspections(operation) : [];
-  if (!inspections.length) return [entry];
-  return inspections.map(({ name, target, query }, index) => ({
-    ...entry, operation: { id: inspections.length === 1 ? operation.id : operation.id + '-inspection-' + index, name, status: operation.status,
-      detail: query ? (sensitiveCommand(query) ? '敏感搜索词' : query) : target,
-      ...(name !== 'search_text' && { progressTarget: target }),
-    },
-  }));
-}
-
 const inspectionCaptions = new Map([
   ['read_file', '读取了文件'], ['read_files', '批量读取了文件'], ['list_directory', '查看了目录'], ['search_text', '搜索了内容'], ['inspect_path', '查看了路径'],
 ]);
 
 export function transcriptToolKind(name) {
-  if (name === 'run_command') return 'command';
-  if (name === 'browser_search' || name === 'search_text' || name === 'independent_search_text') return 'search';
-}
-
-const readSubjects = new Map([
-  ['read_file', '文件'], ['read_files', '文件'], ['artifact_read', '文件'], ['spreadsheet_read', '文件'],
-  ['list_directory', '目录'], ['inspect_path', '路径'],
-  ['image_read', '图片'], ['skill_read', '技能资料'], ['service_logs', '服务日志'],
-  ['browser_read', '网页'], ['browser_snapshot', '网页'], ['external_browser_snapshot', '网页'], ['browser_history', '浏览历史'],
-]);
-
-function readSubject(name) {
-  const kind = baseOperationName(name);
-  return readSubjects.get(kind) || (/^mcp_context_[a-f0-9]+_(?:read|prompt)$/.test(kind) ? '资料' : '');
-}
-
-function readTargets(operation, subject) {
-  const detail = operation.detail || '';
-  if (subject === '网页') {
-    const address = safeMessageUrl(operation.path) || safeMessageUrl(detail);
-    if (!address) return [];
-    const { host, pathname } = new URL(address);
-    return [{ text: host + (pathname === '/' ? '' : pathname) }];
-  }
-  if (subject === '浏览历史') return [];
-  if (subject === '服务日志' || subject === '资料') return detail.trim() ? [{ text: detail.trim().slice(0, 120) }] : [];
-  const recordedFile = /^(\S[^\r\n]*?) · 从第 \d+ 行$/u.exec(detail)?.[1];
-  const confirmedName = operation.progressTarget;
-  const paths = operation.readPaths?.length ? operation.readPaths : operation.path ? [operation.path] : [];
-  const openable = paths.length && operation.status === 'succeeded' && ['文件', '图片'].includes(subject);
-  const labels = paths.length ? paths : [confirmedName || recordedFile];
-  return labels.filter(path => typeof path === 'string' && !/[\u0000-\u001f\u007f]/u.test(path))
-    .map(path => ({ text: safePathLabel(path), ...(openable && { path }) }))
-    .filter(part => part.text);
-}
-
-function readAction(subject, status) {
-  const actions = {
-    文件: { read: '已读取', failed: '未能读取', deferred: '暂未读取', cancelled: '已停止读取', interrupted: '读取中断' },
-    图片: { read: '已查看图片', failed: '未能查看图片', deferred: '暂未查看图片', cancelled: '已停止查看图片', interrupted: '图片查看中断' },
-    目录: { read: '已查看目录', failed: '未能查看目录', deferred: '暂未查看目录', cancelled: '已停止查看目录', interrupted: '目录查看中断' },
-    路径: { read: '已检查路径', failed: '未能检查路径', deferred: '暂未检查路径', cancelled: '已停止检查路径', interrupted: '路径检查中断' },
-  };
-  if (actions[subject]) return actions[subject][status] || actions[subject].failed;
-  const verb = { read: '已读取', failed: '未能读取', deferred: '暂未读取', cancelled: '已停止读取', interrupted: '读取中断' }[status] || '未能读取';
-  return verb + subject;
-}
-
-function fileReadEntry(group) {
-  const summaries = [];
-  const images = [];
-  for (const { operation } of group) {
-    if (operation.status === 'running') continue;
-    const subject = readSubject(operation.name);
-    const status = operation.status === 'succeeded' ? 'read' : operation.status;
-    let summary = summaries.at(-1);
-    if (!summary || summary.subject !== subject || summary.status !== status) {
-      summary = { subject, status, targets: new Map(), events: [], unnamed: false, incomplete: false };
-      summaries.push(summary);
-    }
-    const targets = readTargets(operation, subject);
-    for (const target of targets) {
-      const key = target.path?.replaceAll('\\', '/').toLowerCase() || target.text;
-      if (summary.targets.has(key)) continue;
-      summary.targets.set(key, target);
-      summary.events.push(target);
-    }
-    if (!targets.length && !summary.unnamed) {
-      summary.unnamed = true;
-      summary.events.push({ unnamed: true });
-    }
-    summary.incomplete ||= operation.incompleteRead === true;
-    if (status === 'read' && operation.screenshot?.dataUrl) images.push(operation.screenshot);
-  }
-  const lines = [];
-  for (const { subject, status, events, incomplete } of summaries) {
-    const action = readAction(subject, status);
-    if (subject === '文件') {
-      for (const event of events) {
-        if (!event.unnamed) lines.push([action + ' ', event, '。']);
-        else if (status === 'read') lines.push(['已读取文件片段，原记录未保存文件名。']);
-        else if (status === 'failed') lines.push(['有文件读取未完成。']);
-        else lines.push([action + '文件。']);
-      }
-    } else {
-      let names = [];
-      const flushNames = () => {
-        if (names.length) lines.push([action + ' ', ...names.flatMap((target, index) => index ? ['、', target] : [target]), '。']);
-        names = [];
-      };
-      for (const event of events) {
-        if (!event.unnamed) names.push(event);
-        else {
-          flushNames();
-          lines.push([action + '。']);
-        }
-      }
-      flushNames();
-    }
-    if (incomplete) lines.push(['有' + subject + '读取未完成。']);
-  }
-  if (!lines.length) return null;
-  const parts = lines.flatMap((line, index) => index ? [' ', ...line] : line);
-  const text = lines.map(line => line.map(part => typeof part === 'string' ? part : part.text).join('')).join(' ');
-  return { type: 'file-read-note', id: group[0].operation.id, text, parts, lines, ...(images.length && { images }) };
+  if (baseOperationName(name) === 'run_command') return 'command';
+  if (name === 'browser_search' || baseOperationName(name) === 'search_text') return 'search';
 }
 
 export function messageDisplayEntries(message) {
-  const visibleOperations = message.operations;
-  const transcript = messageTranscript({ ...message, operations: visibleOperations }).flatMap(inspectionEntries);
-  const firstText = transcript.findIndex(entry => entry.type === 'text');
-  const lastText = transcript.findLastIndex(entry => entry.type === 'text');
-  const rows = [];
-  let operations = [];
-  let reads = [];
-  const flushReads = () => {
-    if (!reads.length) return;
-    const note = fileReadEntry(reads);
-    if (note) rows.push(note);
-    reads = [];
-  };
-  const flushOperations = () => {
-    if (!operations.length) return;
-    if (operations.length === 1 && !operations[0].operation.visualization) rows.push(operations[0]);
-    else rows.push({ type: 'steps', entries: operations });
-    operations = [];
-  };
-  for (const [index, entry] of transcript.entries()) {
-    const operation = entry.operation;
-    if (operation && readSubject(operation.name)) {
-      flushOperations();
-      reads.push(entry);
-      continue;
-    }
-    flushReads();
-    const deliveredImage = operation?.status === 'succeeded' && operation.screenshot?.dataUrl;
-    const standaloneChart = operation?.visualization && (index < firstText || index > lastText);
-    if (entry.type === 'text' || deliveredImage || standaloneChart || operation.name === 'context_compaction') {
-      flushOperations();
-      rows.push(entry);
-    } else if (operation.name !== 'model_quality_warning') operations.push(entry);
-  }
-  flushReads();
-  flushOperations();
-  return rows;
+  return groupActivities(messageTranscript(message));
 }
 
 export function formatDuration(value) {
@@ -764,7 +612,7 @@ function commandTarget(detail) {
 }
 
 function operationTarget(operation) {
-  const target = (operation.name === 'run_command' && commandTarget(operation.detail))
+  const target = (baseOperationName(operation.name) === 'run_command' && commandTarget(operation.detail))
     || operation.progressTarget || operation.path?.split(/[\\/]/).filter(Boolean).at(-1);
   return typeof target === 'string' ? target.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 96) : '';
 }
@@ -833,8 +681,8 @@ export function operationSummary(operation) {
     const line = operation.detail?.trimStart().split(/\r?\n/, 1)[0] || '';
     const confirmed = Number.isInteger(operation.exitCode) || (operation.status === 'running' && operation.path);
     const inlineCode = /^(?:(?:node(?:\.exe)?|python(?:3|\.exe)?|py)\s+-(?:e|p|c)\b|(?:powershell|pwsh)(?:\.exe)?\b.*\s-(?:e|enc|encodedcommand|command)\b)/i.test(line);
-    const command = confirmed && !sensitiveCommand(line) && !inlineCode ? line.slice(0, 160) : target;
-    const caption = operation.status === 'succeeded' ? '运行了命令' : operation.status === 'failed' ? '命令执行失败' : operationCaption(operation);
+    const command = confirmed && !sensitiveCommand(line) && !inlineCode ? line.slice(0, 240) : target;
+    const caption = operation.status === 'succeeded' ? '已运行' : operation.status === 'failed' ? '命令执行失败' : operationCaption(operation);
     return { caption, preview: command || (operation.detail ? 'PowerShell' : '') };
   }
   if (operation.status === 'succeeded' && inspectionCaptions.has(operation.name)) return { caption: inspectionCaptions.get(operation.name), preview: target };

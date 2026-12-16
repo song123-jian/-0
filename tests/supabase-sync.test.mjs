@@ -34,8 +34,8 @@ test('Supabase config accepts a project URL and rejects unsafe endpoints', () =>
   });
   assert.equal(config.projectUrl, 'https://example.supabase.co');
   assert.equal(normalizeSupabaseConfig({ ...DEFAULT_SUPABASE_SYNC, projectUrl: 'https://example.supabase.co/rest/v1' }).projectUrl, 'https://example.supabase.co');
-  const dashboard = 'https://supabase.com/dashboard/project/abcdefghijklmnopqrst/sql/new';
-  assert.equal(normalizeSupabaseConfig({ projectUrl: dashboard }).projectUrl, 'https://abcdefghijklmnopqrst.supabase.co');
+  const dashboard = 'https://supabase.com/dashboard/project/mdptlabjdscjusfmdczm/sql/new';
+  assert.equal(normalizeSupabaseConfig({ projectUrl: dashboard }).projectUrl, 'https://mdptlabjdscjusfmdczm.supabase.co');
   assert.throws(() => normalizeSupabaseConfig({ projectUrl: 'https://supabase.com/dashboard/projects' }), /项目地址/);
   assert.equal(config.syncId, 'workspace-main');
   assert.equal(config.enabled, true);
@@ -59,7 +59,7 @@ test('Supabase credentials are encrypted and never returned or written in plaint
 
 test('first connection generates a private pairing and reuses it on reconnect', async (t) => {
   const { file, service } = await fixture(t);
-  const projectUrl = 'https://abcdefghijklmnopqrst.supabase.co';
+  const projectUrl = 'https://mdptlabjdscjusfmdczm.supabase.co';
   const saved = await service.save({ projectUrl, enabled: true, autoSync: true, anonKey: 'sb_publishable_fixture' });
   assert.ok(saved.hasCredential && saved.hasSyncSecret && saved.autoSync);
   const address = await service.getSyncAddress();
@@ -77,7 +77,7 @@ test('first connection generates a private pairing and reuses it on reconnect', 
   await assert.rejects(disconnected.sync({}), /启用同步/);
   await assert.rejects(disconnected.getSyncAddress(), /连接 Supabase/);
   assert.equal(requests, 0);
-  const connected = await disconnected.save({ projectUrl: 'https://supabase.com/dashboard/project/abcdefghijklmnopqrst/sql/new',
+  const connected = await disconnected.save({ projectUrl: 'https://supabase.com/dashboard/project/mdptlabjdscjusfmdczm/sql/new',
     enabled: true, autoSync: true, anonKey: 'sb_publishable_fixture' });
   assert.equal(connected.projectUrl, projectUrl);
   assert.equal(await disconnected.getSyncAddress(), address);

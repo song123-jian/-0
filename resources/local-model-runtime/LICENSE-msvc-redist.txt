@@ -1,0 +1,12 @@
+Microsoft Visual C++ Redistributable x64, 14.44.35211.0
+Copyright Microsoft Corporation.
+
+These application-local runtime files are distributed unmodified from the Visual Studio 2022 VC143.CRT redistributable directory.
+Their distribution is subject to the Microsoft Software License Terms for Visual Studio 2022.
+REDIST list: https://learn.microsoft.com/en-us/visualstudio/releases/2022/redistribution
+
+msvcp140.dll
+msvcp140_1.dll
+msvcp140_codecvt_ids.dll
+vcruntime140.dll
+vcruntime140_1.dll

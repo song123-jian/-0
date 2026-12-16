@@ -175,7 +175,7 @@ async function sendModelRequest(connection, body, { fetchImpl = fetch, signal, m
     : protocol === 'responses' ? responsesBody(body, responses, presentation) : anthropicBody(body);
   const headers = protocol === 'anthropic' ? { 'content-type': 'application/json', 'x-api-key': connection.apiKey, 'anthropic-version': '2023-06-01' }
     : { 'content-type': 'application/json', authorization: 'Bearer ' + connection.apiKey };
-  const response = await fetchImpl(channelEndpoint(connection.endpoint, protocol), { allowTransportFallback: Boolean(responses), ...options,
+  const response = await fetchImpl(channelEndpoint(connection.endpoint, protocol), { ...(connection.proxyUrl ? { proxyUrl: connection.proxyUrl, proxyId: connection.serviceId } : {}), allowTransportFallback: Boolean(responses), ...options,
     method: 'POST', signal, headers, body: JSON.stringify(wire), redirect: 'error' });
   return protocol === 'chat' || responses && protocol === 'responses' || !response.ok ? response
     : adaptedResponse(response, protocol, body.model, signal, maxResponseBytes);
@@ -200,7 +200,7 @@ function normalizeCompactedWindow(items) {
 async function requestResponsesCompaction(connection, messages, { fetchImpl = fetch, signal, window = [] } = {}) {
   const url = new URL(channelEndpoint(connection.endpoint, 'responses'));
   url.pathname += '/compact';
-  const response = await fetchImpl(url.href, { method: 'POST', signal, redirect: 'error', allowTransportFallback: false,
+  const response = await fetchImpl(url.href, { ...(connection.proxyUrl ? { proxyUrl: connection.proxyUrl, proxyId: connection.serviceId } : {}), method: 'POST', signal, redirect: 'error', allowTransportFallback: false,
     headers: { authorization: 'Bearer ' + connection.apiKey, 'content-type': 'application/json' },
     body: JSON.stringify({ model: connection.model, input: [...window, ...responsesInput(messages)] }) });
   const rejected = unsupported => Object.assign(new Error('Responses 压缩请求未完成（HTTP ' + response.status + '）。'), { unsupported, httpStatus: response.status });

@@ -4,13 +4,15 @@ import { createRequire } from 'node:module';
 import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
+import { draftFor, project } from '../src/lib/model-center.js';
 
 const require = createRequire(import.meta.url);
 const { benchmarkChat, benchmarkApiChannels } = require('../electron/model-chat-benchmark.cjs');
+const { sendModelRequest } = require('../electron/model-api-channel.cjs');
 const { createModelFetch } = require('../electron/model-fetch.cjs');
 const { DEFAULT_CONNECTION, createModelConnection } = require('../electron/model-connection.cjs');
 const { createUsageLedger } = require('../electron/model-usage.cjs');
-const { runModelTask } = require('../electron/agent-runtime.cjs');
+const { readCompletion, runModelTask } = require('../electron/agent-runtime.cjs');
 const address = 'http://127.0.0.1:49712/v1';
 const otherAddress = 'http://127.0.0.1:49713/v1';
 const endpoint = address + '/chat/completions';
@@ -32,8 +34,8 @@ const encryption = {
   decryptString: value => value.toString('utf8'),
 };
 
-function probeStore(file, fetchImpl) {
-  return createModelConnection(file, { encryption, fetchImpl });
+function probeStore(file, fetchImpl, options = {}) {
+  return createModelConnection(file, { encryption, fetchImpl, ...options });
 }
 
 test('same short request is sent three times and only successful samples set the medians', async () => {
@@ -104,6 +106,46 @@ test('App Server benchmark samples without visible final text are excluded from 
   ]);
   assert.equal(result.firstTextMs, 12);
   assert.equal(result.durationMs, 40);
+});
+
+test('chat timing and protocol comparison retain the bound service proxy through the App Server runner', async t => {
+  const file = await temporaryFile(t, 'connection.json');
+  const proxyUrl = 'http://127.0.0.1:49714';
+  const requests = [];
+  const runConnectionTask = async ({ connection: route, fetchImpl, emit }) => {
+    const response = await sendModelRequest(route, {
+      model: route.model, stream: true, max_tokens: 64, messages: [{ role: 'user', content: '你好' }],
+    }, { fetchImpl });
+    const text = (await readCompletion(response, { apiKey: route.apiKey })).content;
+    emit({ type: 'request-metrics', status: 'succeeded', firstVisibleTextMs: 5, durationMs: 12 });
+    return { text };
+  };
+  const connection = probeStore(file, async (url, options) => {
+    requests.push({ url, proxyUrl: options.proxyUrl || '', proxyId: options.proxyId || '' });
+    if (url.endsWith('/responses')) return Response.json({ status: 'completed',
+      output: [{ type: 'message', content: [{ type: 'output_text', text: '你好' }] }] });
+    return new Response(frame({ content: '你好' }) + frame({}, 'stop'), {
+      headers: { 'content-type': 'text/event-stream' },
+    });
+  }, { runConnectionTask });
+  const saved = await connection.save({ ...DEFAULT_CONNECTION, name: 'Fixture', baseUrl: address, addresses: [address],
+    model, models: [model], apiKey, reasoningEffort: 'low', apiProtocol: 'chat' });
+  const draft = draftFor(saved);
+  draft.directory.services[0].proxyUrl = proxyUrl;
+  await connection.save(project(draft, draft));
+
+  const chatResult = await connection.benchmark({ address, modelChannel: 'main', model, reasoningEffort: 'low' });
+  assert.equal(chatResult.succeeded, 3);
+  assert.equal(requests.length, 3);
+  assert.ok(requests.every(request => request.proxyUrl === proxyUrl && request.proxyId === 'legacy-main'));
+
+  requests.length = 0;
+  const comparison = await connection.benchmarkChannels({ address, model, reasoningEffort: 'low' });
+  assert.equal(requests.length, 6);
+  assert.deepEqual(requests.map(request => request.url.endsWith('/responses') ? 'responses' : 'chat'),
+    ['chat', 'responses', 'responses', 'chat', 'chat', 'responses']);
+  assert.ok(requests.every(request => request.proxyUrl === proxyUrl && request.proxyId === 'legacy-main'));
+  assert.equal(comparison.results.every(result => result.succeeded === 3), true);
 });
 
 test('API channel comparison alternates routes and excludes unsuccessful samples from full-response medians', async () => {
@@ -190,7 +232,7 @@ test('channel auto-selection refuses stale settings and keeps the saved protocol
   await connection.save({ ...DEFAULT_CONNECTION, name: 'Fixture', baseUrl: address, addresses: [address], model, models: [model], apiKey,
     reasoningEffort: 'low', apiProtocol: 'chat' });
   const before = await fs.readFile(file);
-  await assert.rejects(connection.benchmarkChannels({ address: otherAddress, model, reasoningEffort: 'low' }), /先保存模型1/);
+  await assert.rejects(connection.benchmarkChannels({ address: otherAddress, model, reasoningEffort: 'low' }), /请先保存当前服务地址/);
   assert.equal(requests, 0);
   const result = await connection.benchmarkChannels({ address, model, reasoningEffort: 'low' });
   assert.equal(requests, 6);

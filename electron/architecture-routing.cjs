@@ -159,6 +159,16 @@ function selectArchitectureRoute(config, { task, selectedMode, pinned, resumed }
     if (result && !measured(result, metric)) return [];
     return [{ profile, result }];
   });
+  // Explicit assignments are per task. A single account/model can serve several purposes.
+  for (const type of preferred) {
+    const assigned = config.directory?.routes?.[type];
+    if (assigned) {
+      const profile = architectureProfiles(config).find(item => item.mode === assigned);
+      if (profile) return { ...profile, type, task, matched: type === preferred[0], measured: false,
+        candidateLevel: candidateLevel(type, preferred), reason: routeReason(type, preferred), comparisonStatus: 'not-applicable' };
+    }
+    if (ranked.some(item => item.profile.type === type)) break;
+  }
   const affinity = ({ profile }) => preferred.indexOf(profile.type);
   const selected = ranked.sort((a, b) => affinity(a) - affinity(b)
     || Number(Boolean(b.result)) - Number(Boolean(a.result))

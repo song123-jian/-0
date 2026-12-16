@@ -110,7 +110,7 @@ function createEditorSuggestions({ preferences, connection, authorize, validateF
         signal.throwIfAborted();
         const target = await connection(input.mode, input.model);
         signal.throwIfAborted();
-        await authorize(target.endpoint, input.auto === true);
+        await authorize(target, input.auto === true);
         signal.throwIfAborted();
         checkAccess();
         const messages = [{ role: 'system', content: system + (context.nextEdit ? nextInstruction : '') }, { role: 'user', content: JSON.stringify(context) }];
@@ -123,7 +123,7 @@ function createEditorSuggestions({ preferences, connection, authorize, validateF
         } else {
           let response;
           try {
-            response = await fetchImpl(target.endpoint, { method: 'POST', signal, redirect: 'error', allowTransportFallback: false,
+            response = await fetchImpl(target.endpoint, { ...(target.proxyUrl ? { proxyUrl: target.proxyUrl, proxyId: target.serviceId } : {}), method: 'POST', signal, redirect: 'error', allowTransportFallback: false,
               headers: { 'content-type': 'application/json', authorization: `Bearer ${target.apiKey}` },
               body: JSON.stringify({ model: target.model, stream: false, max_tokens: 1536, messages }),
             });

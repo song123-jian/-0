@@ -175,7 +175,7 @@ function createPromptOptimizer({ connection, authorize, fetchImpl, timeoutMs = 4
         const target = await connection(mode, model);
         signal.throwIfAborted();
         validateTarget(target, model);
-        await authorize(target.endpoint);
+        await authorize(target);
         signal.throwIfAborted();
         const result = await rewrite(target, text, signal, fetchImpl);
         signal.throwIfAborted();

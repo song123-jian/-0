@@ -331,8 +331,6 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .assistant-transcript > .message-progress { min-height: 26px; font-size: var(--transcript-event-size); }
 .assistant-transcript > .message-progress .spin { color: currentColor; }
 .assistant-transcript > .assistant-message-content { line-height: 1.65; margin-block: 5px; }
-.message-file-read { display: grid; gap: 1px; margin: 3px 0; color: var(--ink); font-size: var(--chat-output-font-size, 14px); line-height: 1.65; overflow-wrap: anywhere; }
-.message-file-read-line { margin: 0; }
 .assistant-transcript > .assistant-message-content:first-child { margin-block-start: 0; }
 .assistant-transcript > .assistant-message-content:last-child { margin-block-end: 0; }
 .assistant-transcript > .assistant-message-content > p:last-child { margin-bottom: 0; }
@@ -829,10 +827,16 @@ button:disabled { cursor: not-allowed; opacity: .48; }
 .activity-spacer { flex: 1; }
 .workspace-activity { background: #e2eef9; color: #2d83c9; }
 .activity-more { position: relative; }
-.activity-menu { position: absolute; z-index: 20; top: 0; left: 49px; display: flex; width: 224px; flex-direction: column; gap: 4px; padding: 8px; border: 1px solid #dce4e8; border-radius: 12px; background: #fff; box-shadow: 0 8px 24px #23344026; }
-.activity-menu button { display: flex; align-items: center; gap: 11px; padding: 11px; border: 0; border-radius: 7px; background: transparent; cursor: pointer; text-align: left; }
-.activity-menu button:hover { background: #eef3f6; }
-.activity-menu button svg:last-child { margin-left: auto; }
+.activity-menu { position: absolute; z-index: 20; top: 0; left: 49px; width: 248px; padding: 8px; border: 1px solid var(--line); border-radius: 12px; color: var(--ink); background: var(--paper); box-shadow: 0 8px 24px #23344026; }
+.activity-menu-group + .activity-menu-group { margin-top: 6px; padding-top: 6px; border-top: 1px solid var(--line); }
+.activity-menu-heading { padding: 3px 8px; color: var(--muted); font-size: .86em; font-weight: 600; overflow-wrap: anywhere; }
+.activity-menu button { display: flex; width: 100%; min-height: 34px; align-items: center; gap: 9px; padding: 6px 8px; border: 0; border-radius: 7px; color: inherit; background: transparent; cursor: pointer; font: inherit; text-align: start; }
+.activity-menu button > span { min-width: 0; overflow-wrap: anywhere; }
+.activity-menu button > svg { flex: none; }
+.activity-menu button:is(:hover, [aria-current="page"]) { background: var(--surface-strong); }
+.activity-menu button[aria-current="page"] { font-weight: 650; }
+.activity-menu button:focus-visible { outline: 2px solid var(--accent); outline-offset: -2px; }
+.activity-menu-current { margin-inline-start: auto; }
 .rail { padding-top: 18px; background: #f3f6f4; }
 .brand-copy strong { font-size: calc(20px + var(--font-step)); }
 .brand-copy span { font-size: calc(14px + var(--font-step)); }
@@ -2502,9 +2506,9 @@ button.review-comment-jump:hover { background: var(--surface); }
 .reference-shell > .activity-rail .activity-button > svg { transform:scale(1.11); }
 .reference-shell > .activity-rail .activity-button.active { color:#1b2024; background:#e2e9ee; }
 .reference-shell > .activity-rail .activity-button:hover { background:#e5ecf2; color:#252c31; }
-.reference-shell > .activity-rail .activity-menu { left:42px; max-height:calc(100vh - 190px); overflow:auto; font-size:14px; line-height:20px; color:var(--ink); background:var(--paper); border-color:var(--line); }
+.reference-shell > .activity-rail .activity-more { position:static; }
+.reference-shell > .activity-rail .activity-menu { top:12px; left:calc(100% - 5px); width:min(248px, calc(100vw - 54px)); max-height:calc(100% - 20px); overflow:auto; overscroll-behavior:contain; font-size:var(--ui-font-size); line-height:1.4; }
 .reference-shell > .activity-rail .activity-button:focus-visible { outline:2px solid var(--accent); outline-offset:-2px; }
-.reference-shell > .activity-rail .activity-menu button { font:inherit; color:inherit; }
 .reference-shell[data-theme="dark"] > .activity-rail { background:#202325; border-color:var(--line); }
 .reference-shell[data-theme="dark"] > .activity-rail .activity-button.active { background:#353b40; color:var(--ink); }
 @media(max-width:850px) {
@@ -2693,7 +2697,6 @@ button.review-comment-jump:hover { background: var(--surface); }
   --chat-gutter: clamp(52px, 9cqw, 80px);
   --chat-column: min(740px, 100%, calc(100cqw - var(--chat-gutter)));
   --chat-secondary: color-mix(in srgb, var(--ink) 68%, var(--paper));
-  --chat-activity-surface: color-mix(in srgb, var(--accent) 7%, var(--paper));
   --user-bubble: color-mix(in srgb, var(--accent) 10%, var(--paper));
   --chat-link: var(--accent);
 }
@@ -2732,21 +2735,7 @@ button.review-comment-jump:hover { background: var(--surface); }
   border-radius: 15px 15px 5px 15px;
   background: var(--user-bubble);
 }
-.reference-shell .task-chat-view .assistant-message-content a,
-.reference-shell .task-chat-view .message-file-read button { color: var(--chat-link); }
-.reference-shell .task-chat-view .transcript-disclosure.agent-operation-group > summary {
-  padding: 4px 9px;
-  border: 1px solid var(--line);
-  border-radius: 8px;
-  background: var(--chat-activity-surface);
-}
-.reference-shell .task-chat-view .transcript-disclosure.agent-operation-group > summary:is(:hover, :focus-visible),
-.reference-shell .task-chat-view .transcript-disclosure.agent-operation-group[open] > summary {
-  border-color: color-mix(in srgb, var(--accent) 36%, var(--line));
-}
-.reference-shell .task-chat-view .transcript-disclosure.agent-operation-group[data-state="running"] > summary { color: var(--accent); }
-.reference-shell .task-chat-view .transcript-disclosure.agent-operation > summary { border-radius: 7px; }
-.reference-shell .task-chat-view .transcript-disclosure[open] > .agent-operation-body { border-inline-start-color: color-mix(in srgb, var(--accent) 35%, var(--line)); }
+.reference-shell .task-chat-view .assistant-message-content a { color: var(--chat-link); }
 .reference-shell .task-chat-view .agent-approval {
   margin-block: 8px;
   padding: 12px;

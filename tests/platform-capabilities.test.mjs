@@ -56,3 +56,4 @@ test('来源变更规范化保留修订和幂等键', () => {
   assert.equal(change.observedAt, '2026-12-12T12:00:00.000Z');
   assert.equal(change.idempotencyKey, 'scodex-local-workspace:src/main.cjs:rev-7');
 });
+

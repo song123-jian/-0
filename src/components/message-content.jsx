@@ -1,9 +1,9 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Check, Clipboard, FileCode2, FileText, LoaderCircle, Maximize2, MessageSquareText, Pause, ShieldAlert, WrapText, X } from 'lucide-react';
 import { currentPlanStep, formatCompletionTime, formatDuration, messageDisplayEntries, messageProgressLabel, messageProgressState, modelWaitElapsedMs, parseInline, parseMessageBlocks, progressElapsedMs, reviewTranscriptEntry, showTranscriptProgress } from '../lib/message-presentation.js';
-import { AgentApproval, TranscriptEvent, TranscriptEventGroup, TranscriptOverview, ModelQualityNotice } from './transcript-events.jsx';
+import { AgentApproval, TranscriptOverview, ModelQualityNotice } from './transcript-events.jsx';
 import { HighlightedCode } from './highlighted-code.jsx';
-import { MessageImageGallery } from './message-image-gallery.jsx';
+import { ActivityTimeline } from './activity/ActivityTimeline.jsx';
 import { messagePathName, parseLocalPaths, sourceLocationLabel } from '../lib/message-paths.js';
 
 function PathButton({ token, onPath }) {
@@ -186,14 +186,6 @@ function ReviewComments({ comments, onPath }) {
 }
 
 export function AssistantTranscript({ message, onApplyCode, onPath, onApproval, onOpenFile, onBrowser, onServices, renderResult, question }) {
-  // Consecutive tools move into a group as the turn streams. Keep disclosure state with the operation ID.
-  const [expandedOperations, setExpandedOperations] = useState(() => new Set());
-  const setOperationOpen = (id, open) => setExpandedOperations(current => {
-    const next = new Set(current);
-    if (open) next.add(id);
-    else next.delete(id);
-    return next;
-  });
   const { entries, comments } = useMemo(() => {
     const comments = new Map();
     const entries = messageDisplayEntries(message).map(entry => {
@@ -205,30 +197,6 @@ export function AssistantTranscript({ message, onApplyCode, onPath, onApproval, 
     return { entries, comments: Array.from(comments.values()) };
   }, [message.content, message.operations, message.pending, message.finalContentOffset, message.error, message.cancelled]);
   const progress = showTranscriptProgress(message);
-  const activityRunning = message.pending && message.phase !== 'paused' && !message.approval && !message.inputQuestion;
-  const renderEntry = entry => {
-    if (entry.type === 'file-read-note') return <React.Fragment key={'read-' + entry.id}>
-      <div className="message-file-read">{(entry.lines || [entry.parts]).map((line, lineIndex) => <p key={lineIndex} className="message-file-read-line">
-        {line.map((part, index) => typeof part === 'string' ? part : part.path && onOpenFile
-          ? <button key={index} type="button" className="message-path-link" title={part.text} onClick={() => onOpenFile(part.path)}>{part.text}</button>
-          : <React.Fragment key={index}>{part.text}</React.Fragment>)}
-      </p>)}</div>
-      {entry.images && <MessageImageGallery images={entry.images} label="已读取" />}
-    </React.Fragment>;
-    if (entry.type === 'text') return entry.text && <MessageContent key={'text-' + entry.start} content={entry.text} onPath={onPath} onApplyCode={entry.final && !message.error ? onApplyCode : undefined} />;
-    if (entry.entries) {
-      const key = 'activity-' + entry.entries[0].operation.id;
-      return <TranscriptEventGroup key={key} entry={entry} active={activityRunning} renderEntry={renderEntry} />;
-    }
-    const { operation, index } = entry;
-    const failedManualCompaction = message.contextAction && message.error && operation.name === 'context_compaction' && operation.status === 'failed';
-    return <React.Fragment key={'operation-' + operation.id}>
-      <TranscriptEvent operation={failedManualCompaction ? { ...operation, output: message.error } : operation} index={index}
-        open={expandedOperations.has(operation.id)} onOpenChange={open => setOperationOpen(operation.id, open)}
-        onOpenFile={onOpenFile} onBrowser={onBrowser} onServices={onServices} />
-      {renderResult?.(operation)}
-    </React.Fragment>;
-  };
   return <div className="assistant-transcript">
     {!message.pending && <MessageProgress message={message} />}
     <ModelQualityNotice operations={message.operations} pending={message.pending} />
@@ -236,7 +204,10 @@ export function AssistantTranscript({ message, onApplyCode, onPath, onApproval, 
       <summary>推理摘要</summary>
       {message.reasoningSummaries.map(item => <p key={item.id}>{item.text}</p>)}
     </details>}
-    {entries.map(entry => renderEntry(entry))}
+    <ActivityTimeline key={message.id} message={message} entries={entries} onOpenFile={onOpenFile}
+      onBrowser={onBrowser} onServices={onServices} renderResult={renderResult}
+      renderText={entry => entry.text && <MessageContent key={'text-' + entry.start} content={entry.text}
+        onPath={onPath} onApplyCode={entry.final && !message.error ? onApplyCode : undefined} />} />
     {message.operations?.length > 0 && <TranscriptOverview operations={message.operations} onOpenFile={onOpenFile} />}
     <ReviewComments comments={comments} onPath={onPath} />
     {message.approval && <AgentApproval key={message.approval.id} approval={message.approval} onApproval={onApproval} />}

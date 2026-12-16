@@ -19,6 +19,7 @@ const middle = '已经核对参考页面。\n\n';
 const answerText = opening + middle + '查看摘要不会重置会话。';
 const registrationError = '片段依据须逐字引用对应模型的有效候选。';
 const dataUrl = 'data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+j6XcAAAAASUVORK5CYII=';
+const sampleOutput = '首条真实输出\n' + '列数据 '.repeat(80) + '\n' + '复核输出\n'.repeat(25);
 const chat = { id: 'parity-chat', title, projectId: 'fixture', mode: 'answer', createdAt: now, updatedAt: now, draft: '', messages: [
   { id: 'sample-user', role: 'user', createdAt: now, content: userText,
     images: Array.from({ length: 4 }, (_, i) => ({ name: `示例 ${i + 1}.png`, dataUrl })) },
@@ -36,6 +37,7 @@ const chat = { id: 'parity-chat', title, projectId: 'fixture', mode: 'answer', c
     { id: 'sample-compacted', name: 'context_compaction', status: 'succeeded', title: '上下文已自动压缩', detail: '请求上下文估算结果', contentOffset: opening.length },
     { id: 'sample-warning', name: 'context_compaction', status: 'failed', title: '上下文压缩失败', detail: '未生成新摘要。已保留原聊天和已有摘要。', contentOffset: opening.length },
     { id: 'sample-read', name: 'read_file', status: 'succeeded', path: 'docs/checkpoint.md', contentOffset: opening.length },
+    { id: 'sample-shell-read', name: 'run_command', status: 'succeeded', detail: 'Get-Content -LiteralPath HANDOFF.md', exitCode: 0, output: 'fixture only', contentOffset: opening.length },
     { id: 'sample-batch', name: 'read_files', status: 'succeeded', readPaths: ['docs/checkpoint.md', 'HANDOFF.md'], contentOffset: opening.length },
     { id: 'sample-document', name: 'artifact_read', status: 'succeeded', path: 'docs/合同.docx', contentOffset: opening.length },
     { id: 'sample-sheet', name: 'spreadsheet_read', status: 'succeeded', path: 'docs/报价单.xlsx', contentOffset: opening.length },
@@ -43,7 +45,7 @@ const chat = { id: 'parity-chat', title, projectId: 'fixture', mode: 'answer', c
     { id: 'sample-list', name: 'list_directory', status: 'succeeded', path: 'docs', contentOffset: opening.length },
     { id: 'sample-path', name: 'inspect_path', status: 'succeeded', path: 'docs/summary.json', contentOffset: opening.length },
     ...[
-      { id: 'group-command', name: 'run_command', status: 'succeeded', detail: 'Write-Output ' + 'very-long-fixture-value-'.repeat(35), path: 'fixture/tool-tests', output: '首条真实输出', exitCode: 0 },
+      { id: 'group-command', name: 'run_command', status: 'succeeded', detail: 'Write-Output ' + 'very-long-fixture-value-'.repeat(35), path: 'fixture/tool-tests', output: sampleOutput, exitCode: 0 },
       { id: 'sample-search', name: 'browser_search', status: 'succeeded', detail: 'synthetic search',
         path: 'https://example.invalid/?q=synthetic+search', output: '{"tab":{"title":"Fixture search result"},"needs_snapshot":true}' },
       { id: 'sample-search-failed', name: 'browser_search', status: 'failed', detail: 'blocked search query', output: '验收资料中的网络错误' },
@@ -114,8 +116,9 @@ async function click(selector) {
   await val(`(() => {
     const target = document.querySelector(${q(selector)});
     if (!target) return false;
-    const disclosureSummary = target.matches('.transcript-disclosure > summary, .agent-plan-summary > summary');
-    target.scrollIntoView({ container: 'nearest', block: disclosureSummary ? 'center' : 'nearest', behavior: 'instant' });
+    const disclosureSummary = target.matches('.activity-line, .transcript-disclosure > summary, .agent-plan-summary > summary');
+    const copy = target.matches('.activity-copy');
+    target.scrollIntoView({ container: copy ? 'all' : 'nearest', block: disclosureSummary || copy ? 'center' : 'nearest', behavior: 'instant' });
     return true;
   })()`);
   await nextPaint();
@@ -193,24 +196,37 @@ const registration = `${sampleAnswer} [data-operation-name="register_implementat
 const registrationGroup = `${sampleAnswer} [data-group=steps]:has(> .agent-operation-body > [data-operation-name=register_implementation_plan])`;
 const plan = `${sampleAnswer} .agent-plan-summary`;
 
+const fileGroup = sampleAnswer + ' .activity-group:has([data-operation-name=read_files])';
+async function checkNativeRows() {
+  const labels = await val(`Array.from(document.querySelectorAll(${q(fileGroup + ' .activity-files .activity-line')}),
+    row => [...row.children].map(el => el.textContent).filter(Boolean).join(' '))`);
+  assert.deepEqual(labels, ['已读取 checkpoint.md', '已读取 checkpoint.md', '已读取 HANDOFF.md', '已读取 合同.docx',
+    '已读取 报价单.xlsx', '已读取 核对结果.txt', '已查看目录 docs', '已检查路径 summary.json']);
+  assert.deepEqual(await val(`Array.from(document.querySelectorAll(${q(fileGroup + ' .activity-file-link')}), button => button.title)`),
+    ['checkpoint.md', 'checkpoint.md', 'HANDOFF.md', '合同.docx', '报价单.xlsx', '核对结果.txt']);
+  assert.equal(await val(`document.querySelector(${q(fileGroup + ' [data-operation-name=run_command] summary')}).innerText`),
+    '已运行 Get-Content -LiteralPath HANDOFF.md');
+  assert.deepEqual(await val(`Array.from(document.querySelectorAll(${q(fileGroup + ' .activity-children > [data-operation-name]')}), el => el.dataset.operationName)`),
+    ['read_file', 'run_command', 'read_files', 'artifact_read', 'spreadsheet_read', 'read_file', 'list_directory', 'inspect_path']);
+}
+
 async function checkActivity() {
   assert.ok(await exists(`${activity} > summary`));
   assert.ok(await exists(`${warning} > summary`));
   assert.ok(await exists(`${command} > summary`));
   const rows = await val(`Array.from(document.querySelector(${q(sampleAnswer + ' .assistant-transcript')}).children)
     .slice(0, 7).map(element => element.matches('details') ? element.querySelector('summary').innerText : element.textContent)`);
-  assert.match(rows[0], /9 项操作.*1 项已中断/s);
+  assert.equal(rows[0], '使用了技能 模型协作');
+  assert.match(await val(`document.querySelector(${q(activity + ' > summary')}).getAttribute('aria-label')`), /已中断/);
   assert.equal(rows[1], opening.trim());
-  assert.match(rows[2], /^运行了命令/);
+  assert.match(rows[2], /^已运行/);
   assert.equal(rows[3], '上下文已自动压缩');
   assert.equal(rows[4], '上下文压缩失败');
-  assert.equal(rows[5], '已读取 checkpoint.md、HANDOFF.md、合同.docx、报价单.xlsx、核对结果.txt。 已查看目录 docs。 已检查路径 summary.json。');
+  assert.equal(rows[5], '已读取文件 运行了命令');
   assert.equal(rows[6], middle.trim());
-  assert.equal(await val(`document.querySelectorAll(${q(sampleAnswer + ' .message-file-read')}).length`), 1);
-  assert.deepEqual(await val(`Array.from(document.querySelectorAll(${q(sampleAnswer + ' .message-file-read button')}), button => button.title)`),
-    ['checkpoint.md', 'HANDOFF.md', '合同.docx', '报价单.xlsx', '核对结果.txt']);
-  assert.doesNotMatch(rows[5], /docs\\|docs\//);
-  assert.equal(await val(`document.querySelectorAll(${q(sampleAnswer + ' :is([data-operation-name="read_file"],[data-operation-name="read_files"],[data-operation-name="artifact_read"],[data-operation-name="spreadsheet_read"],[data-operation-name="list_directory"],[data-operation-name="inspect_path"])')}).length`), 0);
+  assert.equal(await exists(fileGroup + '[open]'), false);
+  await click(fileGroup + ' > summary');
+  await checkNativeRows();
   const activityGeometry = () => val(`(() => {
     const group = document.querySelector(${q(activity)});
     const summaryHeight = group.querySelector('summary').getBoundingClientRect().height;
@@ -225,6 +241,7 @@ async function checkActivity() {
   assert.deepEqual(await val(`Array.from(document.querySelectorAll(${q(activity + ' .agent-operation')}), row => row.dataset.operationName)`),
     ['skill_use', 'independent_models', 'independent_model', 'independent_model_adapter', 'independent_skill_search', 'independent_skill_open', 'independent_network_transport', 'candidate_scores', 'independent_synthesis']);
   assert.equal(await val(`document.activeElement.matches(${q(activity + ' > summary')})`), true);
+  assert.ok(await exists(fileGroup + '[open]'));
   await click(`${command} > summary`);
   assert.equal(await val(`document.querySelector(${q(command + '[open] .agent-exit-code')}).textContent`), '未记录');
   await click(`${command} > summary`);
@@ -242,7 +259,7 @@ async function checkActivity() {
   await key('Enter', 13);
   await until(async () => !await exists(`${activity}[open]`), 'activity closes with Enter');
   assert.ok(await exists(`${warning} > summary`));
-  record('Concise read notes and prose stay in order around collapsible operations', rows);
+  record('Real commands and native files stay in order across independent groups', rows);
 }
 
 async function checkPlanAndFailure() {
@@ -286,14 +303,14 @@ async function checkCommandGroup() {
     const group = document.querySelector(${q(commandGroup)});
     return { before: group.previousElementSibling.innerText, after: group.nextElementSibling.innerText,
       caption: group.querySelector('summary').innerText, open: group.open,
-      issues: group.querySelector('.agent-activity-issues')?.textContent,
+      state: group.dataset.state,
       accessibleName: group.querySelector('summary').getAttribute('aria-label') };
   })()`);
   assert.equal(row.before, '已经核对参考页面。');
   assert.equal(row.after, '查看摘要不会重置会话。');
-  assert.match(row.caption, /4 条命令.*2 次网页搜索.*1 项其他操作/s);
-  assert.equal(row.issues, '2 项失败、1 项已停止、1 项已中断');
-  assert.match(row.accessibleName, /4 条命令 · 2 次网页搜索 · 1 项其他操作，2 项失败、1 项已停止、1 项已中断/);
+  assert.equal(row.caption, '运行了命令 搜索了网页');
+  assert.equal(row.state, 'attention');
+  assert.match(row.accessibleName, /运行了命令 搜索了网页，失败、已停止、已中断/);
   assert.equal(row.open, false);
   assert.equal(await exists(child), false);
   await val(`document.querySelector(${q(toggle)}).focus()`);
@@ -317,11 +334,11 @@ async function checkCommandGroup() {
   for (const [index, value] of ['搜索网页 · 失败', '命令执行失败', '已停止', '已中断'].entries()) assert.ok(geometry.labels[index].includes(value));
   assert.notEqual(geometry.failureIconColor, geometry.commandIconColor);
   assert.ok(geometry.tops.every((value, i, values) => !i || value > values[i - 1]));
-  assert.match(geometry.preview || '', /^Write-Output very-long-fixture-value/);
-  assert.ok(geometry.preview.length <= 160);
+  assert.match(geometry.preview || '', /^已运行 Write-Output very-long-fixture-value/);
+  assert.ok(geometry.preview.length <= 244);
   assert.doesNotMatch(geometry.preview, /运行了命令|退出码/);
-  assert.match(geometry.accessibleCommand, /^运行了命令 Write-Output/);
-  assert.ok(geometry.heights.every(height => height <= 26), q(geometry.heights));
+  assert.match(geometry.accessibleCommand, /^已运行 Write-Output/);
+  assert.ok(geometry.heights.every(height => height === 33), q(geometry.heights));
   assert.match(geometry.search, /synthetic search/);
   assert.equal(geometry.overflow, false);
   assert.equal(geometry.visibleDetails, 0);
@@ -330,9 +347,15 @@ async function checkCommandGroup() {
   await until(() => exists(open + ' .agent-operation[open] .agent-operation-output'), 'single command output expands');
   assert.equal(await val(`document.querySelectorAll(${q(open + ' .agent-operation[open]')}).length`), 1);
   assert.equal(await val(`document.querySelector(${q(open + ' .agent-operation[open] .agent-shell-heading')}).textContent`), 'Shell');
-  assert.equal(await val(`document.querySelector(${q(open + ' .agent-operation[open] .agent-operation-output')}).textContent`), '首条真实输出');
+  assert.equal(await val(`document.querySelector(${q(open + ' .agent-operation[open] .agent-operation-output')}).textContent`), sampleOutput);
   assert.equal(await val(`document.querySelector(${q(open + ' .agent-operation[open] .agent-exit-code')}).textContent`), '0');
-  assert.match(await val(`document.querySelector(${q(open + ' .agent-operation[open] .agent-tool-details')}).innerText`), /工作目录.*fixture\/tool-tests/s);
+  const shell = open + ' .agent-operation[open]';
+  assert.match(await val(`document.querySelector(${q(shell + ' .activity-shell-status')}).getAttribute('aria-label')`), /成功.*工作目录.*fixture\/tool-tests.*退出码 0/);
+  await click(shell + ' [aria-label="复制命令"]');
+  assert.equal(await val('window.__parityCopied'), 'Write-Output ' + 'very-long-fixture-value-'.repeat(35));
+  await click(shell + ' [aria-label="复制输出"]');
+  assert.equal(await val('window.__parityCopied'), sampleOutput);
+  await val(`document.querySelector(${q(child)}).focus()`);
   await key('Enter', 13);
   await closed(open + ' .agent-operation[open] .agent-shell');
   const search = open + ' [data-operation-name=browser_search]';
@@ -354,6 +377,47 @@ async function checkCommandGroup() {
   await key('Enter', 13);
   await closed(open);
   record('Command and search rows disclose saved inputs, outputs, exit codes and failures', { row, geometry });
+}
+
+async function checkNarrowShell() {
+  const narrowRow = commandGroup + ' [data-operation-name=run_command]';
+  await click(narrowRow + ' > summary');
+  const narrowCommand = await val(`(() => {
+    const shell = document.querySelector(${q(narrowRow + '[open] .agent-shell')});
+    const content = shell.querySelector('.agent-shell-content');
+    content.scrollLeft = content.scrollWidth; content.scrollTop = content.scrollHeight;
+    return { scrollTop: content.scrollTop, width: content.clientWidth, scrollLeft: content.scrollLeft, right: shell.getBoundingClientRect().right,
+      viewport: innerWidth, command: content.querySelector('code').textContent, pageOverflow: document.documentElement.scrollWidth > innerWidth };
+  })()`);
+  assert.ok(narrowCommand.width > 0 && narrowCommand.scrollLeft > 0 && narrowCommand.scrollTop > 0 && narrowCommand.right <= narrowCommand.viewport && !narrowCommand.pageOverflow, q(narrowCommand));
+  assert.equal(narrowCommand.command, 'Write-Output ' + 'very-long-fixture-value-'.repeat(35));
+  await val(`(() => {
+    const row = document.querySelector(${q(narrowRow + ' > summary')});
+    const pane = row.closest('.conversation-scroll');
+    pane.scrollTop += row.getBoundingClientRect().top - pane.getBoundingClientRect().top - pane.clientHeight / 3;
+  })()`);
+  await nextPaint();
+  await click(narrowRow + ' > summary');
+  assert.equal(await val(`[...document.querySelectorAll(${q(commandGroup + ' .activity-row > summary')})].every(row => row.getBoundingClientRect().height === 33)`), true);
+  record('Command is intact and both Shell axes scroll at 390 px', narrowCommand);
+}
+
+async function activityChecks() {
+  await page.command('Emulation.setDeviceMetricsOverride', { width: 941, height: 903, deviceScaleFactor: 1, mobile: false });
+  await val('Object.defineProperty(navigator.clipboard, "writeText", { configurable: true, value: async text => { window.__parityCopied = text; } })');
+  if (await exists('.workflow-guide-skip')) await click('.workflow-guide-skip');
+  await checkActivity();
+  await checkCommandGroup();
+  await checkPlanAndFailure();
+  await openCommandGroup();
+  await val(`document.querySelector(${q(commandGroup)}).scrollIntoView({ block: 'center' })`);
+  await nextPaint();
+  const capture = await page.command('Page.captureScreenshot', { format: 'png', fromSurface: true });
+  await fs.writeFile(path.join(output, 'chat-reference.png'), Buffer.from(capture.data, 'base64'), { flag: 'wx' });
+  await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 660, deviceScaleFactor: 1, mobile: false });
+  await nextPaint();
+  await checkNarrowShell();
+  await reopenAndCheck();
 }
 
 async function checks() {
@@ -561,30 +625,16 @@ async function checks() {
   })()`);
   assert.equal(warningWraps, true);
   await openCommandGroup();
-  const narrowRow = commandGroup + ' [data-operation-name=run_command]';
-  await click(narrowRow + ' > summary');
-  const narrowCommand = await val(`(() => {
-    const shell = document.querySelector(${q(narrowRow + '[open] .agent-shell')});
-    const content = shell.querySelector('.agent-shell-content');
-    content.scrollLeft = content.scrollWidth;
-    return { width: content.clientWidth, scrollLeft: content.scrollLeft, right: shell.getBoundingClientRect().right,
-      viewport: innerWidth, command: content.querySelector('code').textContent, pageOverflow: document.documentElement.scrollWidth > innerWidth };
-  })()`);
-  assert.ok(narrowCommand.width > 0 && narrowCommand.scrollLeft > 0 && narrowCommand.right <= narrowCommand.viewport && !narrowCommand.pageOverflow, q(narrowCommand));
-  assert.equal(narrowCommand.command, 'Write-Output ' + 'very-long-fixture-value-'.repeat(35));
-  await val(`(() => {
-    const row = document.querySelector(${q(narrowRow + ' > summary')});
-    const pane = row.closest('.conversation-scroll');
-    pane.scrollTop += row.getBoundingClientRect().top - pane.getBoundingClientRect().top - pane.clientHeight / 3;
-  })()`);
-  await nextPaint();
-  await click(narrowRow + ' > summary');
-  assert.equal(await val(`[...document.querySelectorAll(${q(commandGroup + ' .agent-tool-operation > summary')})].every(row => row.getBoundingClientRect().height <= 26)`), true);
+  await checkNarrowShell();
   record('390 px: execution options and chat menu contained without page overflow', { ...narrow, narrowControls });
   const openings = await val('window.__parityMenuFocus');
   assert.ok(openings.length >= 4 && openings.every(b => b.left >= 0 && b.right <= b.width && b.top >= 0 && b.bottom <= b.height), q(openings));
   record('Menus receive keyboard focus only after entering the viewport', openings);
 
+  await reopenAndCheck();
+}
+
+async function reopenAndCheck() {
   await val('window.scodex.quitApp()').catch(() => {});
   await wait(() => app.exitCode !== null || app.signalCode !== null, 'fixture closed before reopening', 15000);
   assert.equal(app.exitCode, 0);
@@ -598,15 +648,9 @@ async function checks() {
   assert.ok(await exists(`${activity} > summary`));
   assert.ok(await exists(`${warning} > summary`));
   assert.ok(!await exists(`${warning}[open]`));
-  assert.ok(await exists(sampleAnswer + ' .message-file-read'));
-  assert.deepEqual(await val(`Array.from(document.querySelectorAll(${q(sampleAnswer + ' .message-file-read-line')}), row => row.innerText)`), [
-    '已读取 checkpoint.md。', '已读取 HANDOFF.md。', '已读取 合同.docx。', '已读取 报价单.xlsx。',
-    '已读取 核对结果.txt。', '已查看目录 docs。', '已检查路径 summary.json。',
-  ]);
-  assert.deepEqual(await val(`Array.from(document.querySelectorAll(${q(sampleAnswer + ' .message-file-read-line .message-path-link')}), link => link.innerText)`),
-    ['checkpoint.md', 'HANDOFF.md', '合同.docx', '报价单.xlsx', '核对结果.txt']);
-  assert.doesNotMatch(await val(`document.querySelector(${q(sampleAnswer + ' .message-file-read')}).innerText`), /docs\\|docs\//);
-  assert.equal(await exists(sampleAnswer + ' :is([data-operation-name="list_directory"],[data-operation-name="inspect_path"])'), false);
+  assert.equal(await exists(fileGroup + '[open]'), false);
+  await click(fileGroup + ' > summary');
+  await checkNativeRows();
   await click(warning + ' > summary');
   assert.equal(await val(`document.querySelector(${q(warning)}).innerText.split('已保留原聊天和已有摘要。').length`), 2);
   assert.equal(await exists(commandGroup + '[open]'), false);
@@ -623,7 +667,8 @@ async function checks() {
   await fs.mkdir(output);
   try {
     await setup();
-    await checks();
+    if (process.env.SCODEX_PARITY_SCOPE === 'activity') await activityChecks();
+    else await checks();
     report.status = 'passed';
   }
   catch (error) {

@@ -1,4 +1,4 @@
-const { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, protocol, safeStorage, shell, Tray, Menu, nativeImage, screen, nativeTheme, net, globalShortcut, contentTracing } = require('electron');
+const { app, BrowserWindow, clipboard, dialog, ipcMain, Notification, protocol, safeStorage, shell, Tray, Menu, nativeImage, screen, nativeTheme, net, session, globalShortcut, contentTracing } = require('electron');
 if (app.commandLine.hasSwitch('scodex-task-intent-shadow')) {
   void require('./task-intent-shadow.cjs').launchTaskIntentShadow(app, safeStorage);
   return;
@@ -7,7 +7,22 @@ const blinkFeatures = new Set(app.commandLine.getSwitchValue('enable-blink-featu
 blinkFeatures.add('WebMCP');
 app.commandLine.appendSwitch('enable-blink-features', [...blinkFeatures].join(','));
 const { createModelFetch } = require('./model-fetch.cjs');
-const modelFetch = createModelFetch(net);
+let modelNetwork = 'auto';
+const proxySessions = new Map();
+const proxyFetch = async (url, options, proxyUrl) => {
+  let pending = proxySessions.get(proxyUrl);
+  if (!pending) {
+    pending = (async () => {
+      const partition = 'scodex-model-proxy-' + crypto.createHash('sha256').update(proxyUrl).digest('hex').slice(0, 40);
+      const proxySession = session.fromPartition(partition, { cache: false });
+      await proxySession.setProxy({ mode: 'fixed_servers', proxyRules: proxyUrl, proxyBypassRules: '<-loopback>' });
+      return proxySession;
+    })();
+    proxySessions.set(proxyUrl, pending);
+  }
+  return (await pending).fetch(url, options);
+};
+const modelFetch = createModelFetch(net, { strategy: () => modelNetwork, proxyFetch });
 const { createCapabilityGateway } = require('./capability-gateway.cjs');
 const { createScodexAppServer } = require('./scodex-app-server.cjs');
 const { LOCAL_TRANSLATION_MODEL, createLocalTranslationRuntime, englishToChineseSource } = require('./local-translation-runtime.cjs');
@@ -85,7 +100,7 @@ const { officeCommand, runOfficeCommand } = require('./task-office-run.cjs');
 const { createTaskIntentStore, prepareTaskIntent } = require('./task-intent-state.cjs');
 const { createTerminalSessions } = require('./terminal-session.cjs');
 const { createNativeCheckpoint, createResponsesCheckpoint, restoreCheckpoint, historyHash } = require('./context-compaction.cjs');
-const { readModelContext, resolveStandaloneModelContext } = require('./app-server-model-context.cjs');
+const { readModelContext, resolveStandaloneModelContext, modelOutputReservation } = require('./app-server-model-context.cjs');
 const { groupsForTools, selectTaskTools } = require('./context-tool-router.cjs');
 const { createAgentTools, sensitive: sensitiveTaskPath } = require('./agent-tools.cjs');
 const { createTaskFileChanges } = require('./task-file-changes.cjs');
@@ -153,6 +168,7 @@ const { createGitHubPulls, githubRepository } = require('./github-pulls.cjs');
 const { readConversationLibrary, writeConversationLibrary, migrateConversationDirectory, cleanupConversationAlternate } = require('./conversation-storage.cjs');
 const { archiveInactiveConversations } = require('./conversation-retention.cjs');
 const { createModelConnection, normalizeAddress } = require('./model-connection.cjs');
+const { normalizeProxyAddress } = require('./model-directory.cjs');
 const { ARCHITECTURE_NAMES, TASK_NAMES, ROUTE_REASON_NAMES, architectureTask, onlineArchitectureTask, isInlineTextRequest, selectArchitectureRoute, configuredArchitectureRoute, isArchitectureRoute, routeBinding, sameRoute } = require('./architecture-routing.cjs');
 const { normalizeFileContextMeta, hasQualifiedTextSource } = require('./file-context.cjs');
 const { createModelCapabilityStore } = require('./model-capability-store.cjs');
@@ -325,6 +341,17 @@ function browserUrlAllowed(input, owner = '') {
 
 function hostnameFromUrl(value) {
   try { return new URL(String(value || '')).hostname; } catch { return ''; }
+}
+
+function modelProxyFor(config, mode) {
+  const serviceId = config?.directory?.bindings?.[mode];
+  return config?.directory?.services?.find(service => service.id === serviceId)?.proxyUrl || '';
+}
+
+async function checkModelConnectionPermission(connection, operation, options = {}) {
+  await checkPermission(operation, { hostname: hostnameFromUrl(connection.endpoint) }, options);
+  if (connection.proxyUrl) await checkPermission('network', { hostname: hostnameFromUrl(connection.proxyUrl) },
+    { ...options, source: (options.source || '模型请求') + '独立代理' });
 }
 
 async function checkPermission(operation, input = {}, options = {}) {
@@ -927,7 +954,7 @@ async function executeChatTurn(turn, payload) {
         if (officeModelVersion !== modelConnection.flush()) throw new Error('办公计划的模型设置已变化，请重新执行并批准。');
       };
       const checkModelRoute = async () => {
-        await checkPermission(officeModelRoute === 'online' ? 'network' : 'model-network', { hostname: hostnameFromUrl(connection.endpoint) }, {
+        await checkModelConnectionPermission(connection, officeModelRoute === 'online' ? 'network' : 'model-network', {
           source: '确认的办公计划', permissionSettings: requestPermissionSettings, workspaceRoot: requestWorkspace, interactive: false,
         });
       };
@@ -1157,7 +1184,7 @@ async function executeChatTurn(turn, payload) {
     }
     const writerIsCandidate = candidateModes.some(mode => mode.id === requestModelMode);
     const scheduledBackgroundRequest = payload.requestKind === 'scheduled' && payload.background === true;
-    await checkPermission(writerIsCandidate || scheduledBackgroundRequest || intentModelRoute === 'online' ? 'network' : 'model-network', { hostname: hostnameFromUrl(connection.endpoint) }, {
+    await checkModelConnectionPermission(connection, writerIsCandidate || scheduledBackgroundRequest || intentModelRoute === 'online' ? 'network' : 'model-network', {
       source: writerIsCandidate ? executionLabel + '独立工作' : '模型请求', permissionSettings: requestAgentSettings, workspaceRoot: requestWorkspace, interactive: payload.background !== true,
     });
     if (intentPreview) {
@@ -1198,7 +1225,7 @@ async function executeChatTurn(turn, payload) {
           if (current.agentSettingsError || JSON.stringify(currentPermissionSettings(current.agentSettings)) !== JSON.stringify(requestPermissionSettings)) {
             throw new Error('联网预检的权限设置已变化，请重新发送。');
           }
-          await checkPermission('network', { hostname: hostnameFromUrl(connection.endpoint) }, {
+          await checkModelConnectionPermission(connection, 'network', {
             source: '联网需求预检', permissionSettings: current.agentSettings, workspaceRoot: requestWorkspace, interactive: false,
           });
           assertCurrent();
@@ -1722,7 +1749,7 @@ async function executeChatTurn(turn, payload) {
           throw Error('此阶段请选择本轮工具列出的协作角色。');
         }
         const { connection: childConnection, binding } = await delegatedConnection(args);
-        try { await checkPermission('model-network', { hostname: hostnameFromUrl(childConnection.endpoint) }, { source: '子模型请求', permissionSettings: requestAgentSettings, workspaceRoot: requestWorkspace, interactive: payload.background !== true }); }
+        try { await checkModelConnectionPermission(childConnection, 'model-network', { source: '子模型请求', permissionSettings: requestAgentSettings, workspaceRoot: requestWorkspace, interactive: payload.background !== true }); }
         finally { childConnection.apiKey = null; }
         if (args.mode !== 'edit') return binding;
         if (!Array.isArray(args.paths) || !args.paths.length) throw new Error('写入型子任务至少指定一个路径。');
@@ -1861,7 +1888,7 @@ async function executeChatTurn(turn, payload) {
           ? type === 'encoder-decoder' ? localTranslationRuntime.connection(translationSource) : await localModelRuntime.request()
           : await modelConnection.request(undefined, effort, model, mode);
         try {
-          await checkPermission('model-network', { hostname: hostnameFromUrl(selected.endpoint) }, { source: update.automatic ? '模型自动接力' : '运行中切换执行模型', permissionSettings: requestAgentSettings, workspaceRoot: requestWorkspace, interactive: !update.automatic && payload.background !== true });
+          await checkModelConnectionPermission(selected, 'model-network', { source: update.automatic ? '模型自动接力' : '运行中切换执行模型', permissionSettings: requestAgentSettings, workspaceRoot: requestWorkspace, interactive: !update.automatic && payload.background !== true });
           switchedConnections.push(selected);
           const metadata = automatic
             ? routeSelectionMetadata(automatic, { task, automatic: true })
@@ -2050,7 +2077,7 @@ async function executeChatTurn(turn, payload) {
         let selected;
         try {
           selected = role === executionRole ? connection : await modelConnection.request(undefined, undefined, undefined, mode);
-          if (selected !== connection) await checkPermission('network', { hostname: hostnameFromUrl(selected.endpoint) }, { source: DEBATE_ROLE_LABELS[role] + '独立工作', permissionSettings: requestAgentSettings, workspaceRoot: requestWorkspace, interactive: payload.background !== true });
+          if (selected !== connection) await checkModelConnectionPermission(selected, 'network', { source: DEBATE_ROLE_LABELS[role] + '独立工作', permissionSettings: requestAgentSettings, workspaceRoot: requestWorkspace, interactive: payload.background !== true });
           return { role, connection: selected };
         } catch (error) { if (selected && selected !== connection) selected.apiKey = null; return { role, error: error?.message || '连接不可用。' }; }
       }));
@@ -2145,7 +2172,7 @@ async function executeChatTurn(turn, payload) {
             if (controller.signal.aborted) { selected.apiKey = null; throw controller.signal.reason; }
             switchedConnections.push(selected);
             if (selected.apiKey) secrets.push(selected.apiKey);
-            await checkPermission('network', { hostname: hostnameFromUrl(selected.endpoint) }, { source: DEBATE_ROLE_LABELS[role] + '候选评判',
+            await checkModelConnectionPermission(selected, 'network', { source: DEBATE_ROLE_LABELS[role] + '候选评判',
               permissionSettings: requestAgentSettings, workspaceRoot: requestWorkspace, interactive: payload.background !== true });
             return selected;
           })());
@@ -2652,7 +2679,7 @@ function installHandlers() {
   });
   const promptOptimizer = createPromptOptimizer({
     connection: (mode, model) => modelConnection.request(undefined, '', model, mode),
-    authorize: endpoint => checkPermission('model-network', { hostname: hostnameFromUrl(endpoint) }, { source: '输入优化' }),
+    authorize: target => checkModelConnectionPermission(target, 'model-network', { source: '输入优化' }),
     fetchImpl: modelFetch,
   });
   ipcMain.handle('composer:optimize', async (event, input) => {
@@ -2668,7 +2695,7 @@ function installHandlers() {
     preferences: () => preferences,
     connection: (mode, model) => modelConnection.request(undefined, '', model || undefined, mode),
     runTask: runTaskRequest,
-    authorize: (endpoint, auto) => checkPermission('network', { hostname: hostnameFromUrl(endpoint) }, { source: '编辑器建议', approve: !auto }),
+    authorize: (target, auto) => checkModelConnectionPermission(target, 'network', { source: '编辑器建议', approve: !auto }),
     validateFile: async file => {
       const target = await resolveWorkspacePath(file);
       if (sensitiveTaskPath(target)) throw new Error('敏感文件不发送编辑器建议请求。');
@@ -2851,48 +2878,77 @@ function installHandlers() {
     const spec = read.editable && draft ? draft : read.spec || { title: read.title, sections: [{ heading: '提取正文', paragraphs: read.text.match(/[\s\S]{1,16000}/g) || [''] }] };
     return tool.execute('artifact_write', { path: destination, expected_hash: 'new', spec });
   });
-  localHandle('models:usage', () => modelUsage.get());
+  localHandle('models:usage', () => modelUsage.get({ all: true }));
   localHandle('models:get', () => modelConnection.get());
   localHandle('models:benchmark', async input => {
     const address = normalizeAddress(input?.address);
-    await checkPermission('network', { hostname: hostnameFromUrl(address) }, { source: '模型聊天测速' });
+    const channel = MODEL_MODES.some(mode => mode.id === input?.modelChannel) ? input.modelChannel : 'main';
+    const config = await modelConnection.get();
+    await checkModelConnectionPermission({ endpoint: address, proxyUrl: modelProxyFor(config, channel) }, 'network', { source: '模型聊天测速' });
     return modelConnection.benchmark({ ...input, address });
   });
   localHandle('models:benchmark-channels', async input => {
     const address = normalizeAddress(input?.address);
-    await checkPermission('network', { hostname: hostnameFromUrl(address) }, { source: '模型 API 通道测速并自动选择' });
+    const channel = MODEL_MODES.some(mode => mode.id === input?.modelChannel) ? input.modelChannel : 'main';
+    const config = await modelConnection.get();
+    await checkModelConnectionPermission({ endpoint: address, proxyUrl: modelProxyFor(config, channel) }, 'network', { source: '模型 API 协议测速' });
     return modelConnection.benchmarkChannels({ ...input, address });
   });
-  localHandle('models:benchmark-architecture', () => modelConnection.benchmarkArchitecture({
+  localHandle('models:budget', async input => {
+    const positive = value => Number.isSafeInteger(value) && value > 0 ? value : 0;
+    const target = { model: String(input?.model || '').slice(0, 200), contextWindowTokens: positive(input?.contextWindowTokens),
+      maxOutputTokens: positive(input?.maxOutputTokens), compactThreshold: positive(input?.compactThreshold) };
+    const reference = await readModelContext(preferences.codexReferenceDirectory || integrationRoot, target);
+    const policy = resolveStandaloneModelContext(target, reference);
+    const reserved = modelOutputReservation(target, policy.capacity);
+    const capacity = policy.capacity;
+    return { capacity, reserved, inputLimit: policy.maxInputTokens, threshold: policy.threshold,
+      budget: capacity ? Math.min(policy.usable ?? capacity, Math.max(0, capacity - reserved)) : null,
+      source: target.contextWindowTokens ? '手动窗口' : reference.catalog || reference.config?.model_context_window ? '本地模型配置' : capacity ? '模型预设' : '服务默认' };
+  });
+  localHandle('models:apply-comparison', id => modelConnection.applyComparison(id));
+  localHandle('models:benchmark-architecture', input => modelConnection.benchmarkArchitecture({
+    previewOnly: input?.previewOnly === true, modes: input?.modes,
     authorize: endpoint => checkPermission('network', { hostname: hostnameFromUrl(endpoint) }, { source: '模型架构任务对比' }),
   }));
   localHandle('models:probe-network', async input => {
-    const address = normalizeAddress(input);
-    await checkPermission('network', { hostname: hostnameFromUrl(address) }, { source: '模型网络探测' });
-    return modelConnection.networkProbe(address);
+    const target = typeof input === 'string' ? { address: input } : input;
+    const address = normalizeAddress(target?.address);
+    const proxyUrl = normalizeProxyAddress(target?.proxyUrl);
+    await checkModelConnectionPermission({ endpoint: address, proxyUrl }, 'network', { source: '模型网络探测' });
+    return modelConnection.networkProbe({ address, proxyUrl, proxyId: target?.proxyId });
   });
   localHandle('models:test', async input => {
     const channel = MODEL_MODES.some(mode => mode.id === input?.modelChannel) ? input.modelChannel : 'main';
     const current = input?.baseUrl ? input : await modelConnection.get();
     const field = modeField(channel, 'baseUrl');
     const hostname = hostnameFromUrl(current[field] || current.baseUrl);
-    if (hostname) await checkPermission('network', { hostname }, { source: '模型连接测试' });
+    if (hostname) await checkModelConnectionPermission({ endpoint: current[field] || current.baseUrl, proxyUrl: modelProxyFor(current, channel) }, 'network', { source: '模型连接测试' });
     return modelConnection.test(current, channel);
   });
   localHandle('models:save', async (input) => {
     editorSuggestions.cancel();
+    const previous = await modelConnection.get();
+    const previousProxies = new Map((previous.directory?.services || []).map(service => [service.id, service.proxyUrl || '']));
+    for (const service of input?.directory?.services || []) {
+      const proxyUrl = normalizeProxyAddress(service.proxyUrl);
+      if (proxyUrl && previousProxies.get(service.id) !== proxyUrl) {
+        await checkPermission('network', { hostname: hostnameFromUrl(proxyUrl) }, { source: '配置模型独立代理' });
+      }
+    }
     const saved = await modelConnection.save(input);
+    modelNetwork = saved.directory?.network || 'auto';
     editorSuggestions.cancel();
     modelWorkPool.setLimit(saved.subagentMaxConcurrent);
     return saved;
   });
   localHandle('models:list', async (input) => {
-    const current = input?.baseUrl ? null : await modelConnection.get();
+    const current = input?.baseUrl ? input : await modelConnection.get();
     const channel = MODEL_MODES.some(mode => mode.id === input?.modelChannel) ? input.modelChannel : 'main';
     const field = modeField(channel, 'baseUrl');
-    const hostname = hostnameFromUrl(input?.[field] || current?.[field] || input?.baseUrl || current?.baseUrl);
-    if (hostname) await checkPermission('network', { hostname }, { source: '模型列表与测速' });
-    return modelConnection.models(input, channel);
+    const hostname = hostnameFromUrl(current[field] || current.baseUrl);
+    if (hostname) await checkModelConnectionPermission({ endpoint: current[field] || current.baseUrl, proxyUrl: modelProxyFor(current, channel) }, 'network', { source: '模型列表与测速' });
+    return modelConnection.models(current, channel);
   });
   localHandle('tools:calculator', async () => {
     const executable = path.join(process.env.SystemRoot || 'C:\\Windows', 'System32', 'calc.exe');
@@ -4402,7 +4458,10 @@ app.whenReady().then(async () => {
   securityContext = await readWindowsSecurityContext();
   workspaceTools = createWorkspaceTools(codexRoot, (progress) => {
     if (mainWindow && !mainWindow.isDestroyed()) mainWindow.webContents.send('codex:tools-progress', progress);
-  }, { bundleDirectory: app.isPackaged ? path.join(process.resourcesPath, 'workspace-tools') : path.join(__dirname, '..', 'resources', 'workspace-tools-bundle') });
+  }, {
+    bundleDirectory: app.isPackaged ? path.join(process.resourcesPath, 'workspace-tools') : path.join(__dirname, '..', 'resources', 'workspace-tools-bundle'),
+    bundledGit: require('../package.json').scodexExternalMinGit !== true,
+  });
   await workspaceTools.ensureBundled().catch(() => {});
   devServices = createDevServices({
     environment: () => agentSettings.workspaceDependencies && workspaceTools ? workspaceTools.environment() : Promise.resolve(process.env),
@@ -4426,7 +4485,9 @@ app.whenReady().then(async () => {
   localTranslationRuntime = createLocalTranslationRuntime(encoderDirectory, () => workspaceTools.environment(), localRuntimeDirectory);
   modelConnection = createModelConnection(path.join(app.getPath('userData'), 'model-connection.json'), { encryption: safeStorage, legacyKey, blankOnMissing: deviceProfile.isolatedHome, fetchImpl: modelFetch, capabilities: modelCapabilities,
     runConnectionTask: runTaskRequest });
-  modelWorkPool.setLimit((await modelConnection.get()).subagentMaxConcurrent);
+  const savedModels = await modelConnection.get();
+  modelNetwork = savedModels.directory?.network || 'auto';
+  modelWorkPool.setLimit(savedModels.subagentMaxConcurrent);
   modelUsage = createUsageLedger(path.join(app.getPath('userData'), 'model-usage.json'));
   supabaseSync = createSupabaseSync(path.join(app.getPath('userData'), 'supabase-sync.json'), { encryption: safeStorage });
   await supabaseSync.get();

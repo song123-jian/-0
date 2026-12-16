@@ -296,7 +296,8 @@ async function teamTaskExecutionChecks() {
   });
 
   try {
-    await click('.activity-rail [aria-label="团队任务"]');
+    await click('.activity-rail [aria-label="更多"]');
+    await click('#activity-more-menu [data-view="team"]');
     await wait(() => cdp.evaluate('Boolean(document.querySelector(".team-login input[name=token]"))'), 'Team sign-in form');
     await insert('.team-login input[name="token"]', analystToken);
     await click('.team-login button[type="submit"]', '登录');

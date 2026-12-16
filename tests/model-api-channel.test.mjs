@@ -29,7 +29,32 @@ test('selecting a nonexistent own key never silently follows a different shared 
 test('malformed new response never yields executable calls or partial successful output',async()=>{const {readCompletion}=require('../electron/agent-runtime.cjs');for(const raw of [{status:'queued',output:[]},{status:'incomplete',incomplete_details:{reason:'content_filter'},output:[]},{status:'completed',output:[{type:'function_call',call_id:'bad call',name:'probe',arguments:'{}'}]}]){await assert.rejects(async()=>readCompletion(await sendModelRequest({...connection,apiProtocol:'responses'},body,{fetchImpl:async()=>json(raw)}),{signal:AbortSignal.timeout(2000)}));}});
 
 test('all six modes carry selected API protocol and source key into connection verification without migration to a vendor slot',async t=>{for(const mode of MODEL_MODES){let captured;const service=await fixture(t,{runConnectionTask:async options=>{captured={...options.connection};const tool=options.tools[0];const result=await options.executeTool(tool.function.name,{});assert.equal(result.content,'你好');return{text:'你好'};}});const source=mode.id==='main'?'mode5':'main';const config={...DEFAULT_CONNECTION,apiKey:mode.id==='main'?'':'shared-fixture',models:['fixture-model'],model:'fixture-model',advisorEnabled:false};for(const slot of MODEL_MODES)config[modeField(slot.id,'routeEnabled')]=slot.id==='main'||slot.id===mode.id;if(mode.id==='subagent'){config.subagentModels=['fixture-model'];config.subagentModel='fixture-model';}else if(mode.id==='advisor'){config.advisorModels=['fixture-model'];config.advisorModel='fixture-model';}else if(mode.id!=='main'){config[modeField(mode.id,'models')]=['fixture-model'];config[modeField(mode.id,'model')]='fixture-model';}config[modeField(mode.id,'apiProtocol')]='anthropic';config[modeField(mode.id,'credentialMode')]=source;if(source==='main')config.apiKey='shared-fixture';else config[source+'ApiKey']='shared-fixture';if(mode.id==='main')config.apiKey='';await service.save(config);const saved=await service.get();const request=await service.request(mode.id,'',undefined,mode.id);assert.equal(request.apiProtocol,'anthropic',mode.label);assert.equal(request.apiKey,'shared-fixture',mode.label);const result=await service.test({...saved,verifyTools:true},mode.id);assert.equal(result.toolVerified,true,mode.label);assert.equal(result.reply,'你好',mode.label);assert.equal(captured.apiProtocol,'anthropic',mode.label);assert.equal(captured.apiKey,'shared-fixture',mode.label);}});
-test('UI exposes generic API channel and credential selector for each of the six modes',async()=>{const fs=await import('node:fs/promises');for(const file of ['src/components/model-connection-panel.jsx','src/components/model-channel-settings.jsx','src/components/model-team-settings.jsx']){const text=await fs.readFile(new URL('../'+file,import.meta.url),'utf8');assert.match(text,/ModelApiChannelFields/);}const helper=await fs.readFile(new URL('../src/components/model-api-channel-fields.jsx',import.meta.url),'utf8');assert.match(helper,/Chat Completions/);assert.match(helper,/Responses API/);assert.match(helper,/Messages API/);assert.match(helper,/credential-mode/);});
+test('service bindings preserve each model protocol and account across all six modes', async t => {
+  const service = await fixture(t);
+  const baseUrl = 'https://gateway.example/v1';
+  const protocols = ['chat', 'responses', 'anthropic'];
+  const services = ['svc-first', 'svc-second'].map(id => ({ id, name: id, baseUrl, models: ['fixture-model'] }));
+  const directory = { services, bindings: {} };
+  const keys = { 'svc-first': 'first-fixture', 'svc-second': 'second-fixture' };
+  const { revision } = await service.get();
+  const input = { ...DEFAULT_CONNECTION, revision, directory, serviceKeys: keys };
+
+  for (const [index, { id }] of MODEL_MODES.entries()) {
+    directory.bindings[id] = services[index % services.length].id;
+    input[modeField(id, 'baseUrl')] = baseUrl;
+    input[modeField(id, 'models')] = ['fixture-model'];
+    input[modeField(id, 'model')] = 'fixture-model';
+    input[modeField(id, 'routeEnabled')] = true;
+    input[modeField(id, 'apiProtocol')] = protocols[index % protocols.length];
+  }
+  const saved = await service.save(input);
+  for (const { id } of MODEL_MODES) {
+    const request = await service.request(undefined, undefined, undefined, id);
+    assert.equal(request.apiProtocol, input[modeField(id, 'apiProtocol')], id);
+    assert.equal(request.apiKey, keys[directory.bindings[id]], id);
+  }
+  assert.deepEqual(saved.directory.bindings, directory.bindings);
+});
 
 test('model listing uses the selected API authentication scheme without changing its catalog contract',async t=>{let observed;const service=await fixture(t,{fetchImpl:async(url,init)=>{observed={url,headers:init.headers};return json({data:[{id:'fixture-model'}]});}});const input={...DEFAULT_CONNECTION,baseUrl:'https://gateway.example/v1',apiKey:'listing-fixture',models:['fixture-model'],model:'fixture-model',apiProtocol:'anthropic'};await service.save(input);const result=await service.models({...input,apiKey:''});assert.deepEqual(result.models,['fixture-model']);assert.equal(observed.url,'https://gateway.example/v1/models');assert.equal(observed.headers['x-api-key'],'listing-fixture');assert.equal(observed.headers['anthropic-version'],'2023-06-01');});
 test('plain greeting connection test routes through selected Responses API adapter',async t=>{let observed;const service=await fixture(t,{fetchImpl:async(url,init)=>{observed={url,body:JSON.parse(init.body)};return json({status:'completed',output:[{type:'message',content:[{type:'output_text',text:'你好'}]}]});}});const input={...DEFAULT_CONNECTION,apiKey:'sample-fixture',apiProtocol:'responses'};await service.save(input);const result=await service.test({...input,apiKey:'',verifyTools:false,probeReasoning:false},'main');assert.equal(observed.url,'https://catbee.online/v1/responses');assert.equal(observed.body.stream,false);assert.equal(observed.body.max_output_tokens,256);assert.equal(result.reply,'你好');});

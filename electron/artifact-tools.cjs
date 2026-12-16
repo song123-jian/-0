@@ -49,10 +49,11 @@ function createArtifactTools({ projectFiles, readOnly = false, guard = async () 
       await check(context.signal, true);
       let bytes;
       if (image) {
-        const endpoint = connection.endpoint.replace(/\/chat\/completions$/, '/images/generations');
+        const endpoint = connection.imageEndpoint || connection.endpoint.replace(/\/chat\/completions$/, '/images/generations');
         await authorize('network', { hostname: new URL(endpoint).hostname }, context);
+        if (connection.imageProxyUrl) await authorize('network', { hostname: new URL(connection.imageProxyUrl).hostname }, context);
         const signal = context.signal ? AbortSignal.any([context.signal, AbortSignal.timeout(120000)]) : AbortSignal.timeout(120000);
-        const response = await fetchImpl(endpoint, { method: 'POST', redirect: 'error', signal, headers: { authorization: 'Bearer ' + connection.apiKey, 'content-type': 'application/json' }, body: JSON.stringify({ model: connection.imageModel, prompt: args.prompt, n: 1, size: args.size || '1024x1024', response_format: 'b64_json' }) });
+        const response = await fetchImpl(endpoint, { ...(connection.imageProxyUrl ? { proxyUrl: connection.imageProxyUrl, proxyId: connection.imageServiceId } : {}), method: 'POST', redirect: 'error', signal, headers: { authorization: 'Bearer ' + (connection.imageCredential ? await connection.imageCredential() : connection.apiKey), 'content-type': 'application/json' }, body: JSON.stringify({ model: connection.imageModel, prompt: args.prompt, n: 1, size: args.size || '1024x1024', response_format: 'b64_json' }) });
         if (!response.ok) { await response.body?.cancel(); throw new Error('图像服务请求失败（HTTP ' + response.status + '），没有保存文件。'); }
         const reader = response.body?.getReader(); if (!reader) throw new Error('图像服务返回空响应。');
         const chunks = []; let length = 0; try { for (;;) { const { done, value } = await reader.read(); if (done) break; length += value.byteLength; if (length > MAX) throw new Error('图像响应超过16MB。'); chunks.push(Buffer.from(value)); } } finally { await reader.cancel().catch(() => {}); }

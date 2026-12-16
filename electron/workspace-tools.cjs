@@ -130,7 +130,7 @@ async function extractZip(archive, destination) {
   }
 }
 
-function createWorkspaceTools(root, onProgress = () => {}, { bundleDirectory } = {}) {
+function createWorkspaceTools(root, onProgress = () => {}, { bundleDirectory, bundledGit = true } = {}) {
   const managed = root && path.join(root, 'workspace-tools');
   const activeFile = managed && path.join(managed, 'active.json');
   let busy = false;
@@ -227,6 +227,7 @@ function createWorkspaceTools(root, onProgress = () => {}, { bundleDirectory } =
     if (!managed) throw new Error('找不到 Scodex 工具安装目录。');
     if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('当前工具包仅支持 Windows x64。');
     if (busy) throw new Error('工作空间工具正在安装。');
+    const includeGit = sourceKind !== 'application-bundle' || bundledGit;
     busy = true; let managedValidated = false; const log = []; const directory = 'runtime-' + crypto.randomUUID();
     const runtime = path.join(managed, directory);
     const progress = (message, extra = {}) => { log.push(message); onProgress({ message, ...extra }); };
@@ -236,6 +237,7 @@ function createWorkspaceTools(root, onProgress = () => {}, { bundleDirectory } =
       managedValidated = true;
       await fs.mkdir(runtime, { recursive: true });
       for (const [name, item] of Object.entries(CATALOG)) {
+        if (name === 'git' && !includeGit) continue;
         const archive = path.join(runtime, item.filename);
         let bytes;
         if (sourceKind === 'application-bundle') {
@@ -255,14 +257,15 @@ function createWorkspaceTools(root, onProgress = () => {}, { bundleDirectory } =
       const pythonDirectory = path.join(runtime, 'python');
       await fs.writeFile(path.join(pythonDirectory, 'python313._pth'), 'python313.zip\n.\nLib\nLib/site-packages\nimport site\n');
       await fs.writeFile(path.join(pythonDirectory, 'pip.cmd'), '@echo off\r\n"%~dp0python.exe" -m pip %*\r\n');
-      progress('正在检查 Node.js、npm、Python、pip 和 Git');
-      const gitDirectory = path.join(runtime, CATALOG.git.directory, 'cmd');
+      progress(includeGit ? '正在检查 Node.js、npm、Python、pip 和 Git' : '正在检查 Node.js、npm、Python 和 pip');
+      const gitDirectory = includeGit ? path.join(runtime, CATALOG.git.directory, 'cmd') : null;
       const inspection = await inspect({ runtime, nodeDirectory: path.join(runtime, CATALOG.node.directory), pythonDirectory, gitDirectory });
       log.push(inspection.output);
       if (!inspection.ok) throw new Error('新工具启动检查失败，已保留原有工具。');
       let previousDirectory;
       try { const previous = JSON.parse(await fs.readFile(activeFile, 'utf8')); if (RUNTIME_DIRECTORY.test(previous.directory)) previousDirectory = previous.directory; } catch {}
-      const manifest = { version: 1, directory, installedAt: new Date().toISOString(), source: sourceKind, gitVersion: CATALOG.git.version,
+      const manifest = { version: 1, directory, installedAt: new Date().toISOString(), source: sourceKind,
+        ...(includeGit ? { gitVersion: CATALOG.git.version } : {}),
         ...(previousDirectory ? { previousDirectory } : {}) };
       const temporary = path.join(managed, `active-${crypto.randomUUID()}.tmp`);
       await fs.writeFile(temporary, JSON.stringify(manifest, null, 2), { flag: 'wx' });
@@ -281,7 +284,8 @@ function createWorkspaceTools(root, onProgress = () => {}, { bundleDirectory } =
   }
   async function ensureBundled() {
     const current = await status();
-    if (current.installed && current.gitVersion === CATALOG.git.version) {
+    const compatibleGit = current.gitVersion === CATALOG.git.version || (!bundledGit && !current.gitVersion);
+    if (current.installed && compatibleGit) {
       const inspection = await inspect();
       if (inspection.ok) return { ok: true, unchanged: true, output: inspection.output, tools: current };
     }

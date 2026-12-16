@@ -16,7 +16,7 @@ function resolveTaskExecutionRoute(requested) {
 }
 
 async function runStandaloneTask({ executionRoute, compactOnly, onNativeCompaction, contextHistory, contextCycle, resolveContextPolicy, emit = () => {}, ...options }) {
-  const report = event => emit(event.type === 'request-metrics'
+  const report = event => emit(event.type === 'request-metrics' || event.type === 'context-budget'
     ? { ...event, executionRoute: resolveTaskExecutionRoute(executionRoute), configuredRoute: executionRoute || 'current' }
     : event);
   const binding = responsesBinding(options.connection);
@@ -46,7 +46,7 @@ async function runStandaloneTask({ executionRoute, compactOnly, onNativeCompacti
       summarize, signal: options.signal, emit: report, cycle });
     return runModelTask({ ...options, messages: prepared?.messages || options.messages, emit: report,
       activeCompaction: { summarize, policy, policyMs, resolveContextPolicy, historyStart: contextHistory?.historyStart,
-        initialFailure: prepared?.failed, cycle, bindHistory: contextHistory?.messages.length === options.messages.length, restoredReplacement: contextCycle?.replacement,
+        initialFailure: prepared?.failed, summaryUnavailable: prepared?.httpStatus === 404, cycle, bindHistory: contextHistory?.messages.length === options.messages.length, restoredReplacement: contextCycle?.replacement,
         onResponsesCompaction: onNativeCompaction,
         responsesCycle: (target, messages, window, signal) => requestResponsesCompaction(target, messages, { fetchImpl: options.fetchImpl, window, signal }),
         responsesCheckpoint: restored ? { window: restored.window, start: contextHistory.historyStart, through: contextHistory.historyStart + restored.covered }

@@ -172,7 +172,7 @@ async function verifyRail() {
       box: [box.width, box.height], centered: Math.abs(box.x + box.width / 2 - icon.x - icon.width / 2) < 0.1 && Math.abs(box.y + box.height / 2 - icon.y - icon.height / 2) < 0.1,
       hit: document.elementFromPoint(box.x + 4, box.y + box.height / 2)?.closest('button') === button };
   })`);
-  assert.deepEqual(result.map(row => row.label), ['主页', '最近', '定时任务', '更多', '设置']);
+  assert.deepEqual(result.map(row => row.label), ['主页', '最近', '定时任务', '电脑工作台', '更多', '设置']);
   for (const row of result) {
     assert.deepEqual(row.box, [36, 36]);
     assert.equal(row.icon, Math.round(row.base * 111) / 100);
@@ -184,6 +184,7 @@ async function verifyRail() {
   };
   await verifyView('最近');
   await verifyView('定时任务');
+  await verifyView('电脑工作台');
   await key('Tab', 9);
   assert.equal(await page.evaluate('document.activeElement.matches("[aria-label=更多]:focus-visible")'), true);
   await key('Enter', 13);

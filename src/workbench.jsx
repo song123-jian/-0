@@ -1,7 +1,8 @@
 import modelCapabilities from '../electron/model-capabilities.cjs';
 import appIcon from '../build/icon.png';
 const { connectionCapability, compatibleEffort } = modelCapabilities;
-import { MODEL_MODES, chatModelMode, connectionModels, chatModel, modelModeError, modeRoutingError, singleModeDirectMode, availableModelMode } from './lib/model-list.js';
+import { Chooser } from './components/model-center/Chooser.jsx';
+import { preferredModelMode, chatModelMode, connectionModels, chatModel, modelModeError, modeRoutingError, availableModelMode } from './lib/model-list.js';
 import architectureRouting from '../electron/architecture-routing.cjs';
 import conversationGoals from '../electron/conversation-goals.cjs';
 import React, { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
@@ -379,14 +380,13 @@ function App() {
   const prompt = currentChat?.draft || '';
   const replyTarget = resolveReplyReference(messages, currentChat?.replyTo);
   const sendMode = currentChat?.mode || preferences.defaultMode;
-  const directModelMode = singleModeDirectMode(appState?.connection);
   const modelSelection = currentChat?.modelSelection;
   const automaticModel = modelSelection === 'auto' || (!modelSelection && appState?.connection?.architectureRoutingEnabled);
   const modelArchitecture = currentChat?.modelArchitecture || '';
-  const modelMode = availableModelMode(appState, chatModelMode(currentChat?.modelMode), automaticModel);
+  const modelMode = availableModelMode(appState, preferredModelMode(appState, currentChat), automaticModel);
   const automaticFallbackMode = availableModelMode(appState, modelMode, true);
-  const availableModels = connectionModels(appState, modelMode);
   const selectedModel = chatModel(appState, currentChat, modelMode);
+  const modelAlias = appState?.connection?.directory?.preferences[modelMode]?.alias;
   const editorModelRoute = useMemo(() => ({ mode: modelMode, model: selectedModel }), [appState?.connection, modelMode, selectedModel]);
   const selectedCapability = connectionCapability(appState?.connection, modelMode, selectedModel);
   const composerSettings = scopedDraftSettings?.agentSettings || agentSettings;
@@ -758,7 +758,7 @@ function App() {
       updateRequestMessages(items => items.map(item => item.id === event.requestId ? applyCompactionEvent(item, event) : item));
     } else if (event.type === 'context-cycle-state') {
       updateRequestMessages(items => items.map(item => item.id === event.requestId ? { ...item, contextCycle: event.state } : item));
-    } else if (event.type === 'request-metrics' && event.requestKind !== 'compact' && event.contextCompression) {
+    } else if (['context-budget', 'request-metrics'].includes(event.type) && event.requestKind !== 'compact' && event.contextCompression) {
       updateRequestMessages(items => items.map(item => item.id === event.requestId ? { ...item, contextUsage: {
         sentTokens: event.contextCompression.sentTokens, capacityTokens: Number.isFinite(event.contextCompression.capacityTokens) ? event.contextCompression.capacityTokens : null,
         messageTokens: Number.isFinite(event.contextCompression.messageTokens) ? event.contextCompression.messageTokens : null,
@@ -767,6 +767,7 @@ function App() {
         reservedOutputTokens: Number.isFinite(event.contextCompression.reservedOutputTokens)
           ? event.contextCompression.reservedOutputTokens : Number.isFinite(event.contextCompression.reserveOutputTokens) ? event.contextCompression.reserveOutputTokens : null,
         compressedUnits: Number.isFinite(event.contextCompression.compressedUnits) ? event.contextCompression.compressedUnits : 0,
+        ...(event.contextCompression.overBudget && { overBudget: true }),
         windowTokens: Number.isFinite(event.contextCompression.windowTokens) ? event.contextCompression.windowTokens : null,
         model: event.model || '', configuredRoute: event.configuredRoute || '', executionRoute: event.executionRoute || '', architecture: event.architecture || '',
         enabledToolGroups: Array.isArray(event.enabledToolGroups) ? event.enabledToolGroups : [], toolCount: Number.isFinite(event.toolCount) ? event.toolCount : null,
@@ -2562,7 +2563,7 @@ function App() {
     const requestSelection = selection.modelSelection;
     const requestArchitecture = selection.modelArchitecture;
     const autoRoute = requestSelection === 'auto' || (!requestSelection && appState?.connection?.architectureRoutingEnabled);
-    const requestModelMode = availableModelMode(appState, chatModelMode(selection.modelMode), autoRoute);
+    const requestModelMode = availableModelMode(appState, preferredModelMode(appState, selection, resuming || selection !== targetChat), autoRoute);
     const requestModels = connectionModels(appState, requestModelMode);
     const selected = selection.modelMode === requestModelMode && requestModels.includes(selection.model) ? selection.model : '';
     const requestModel = selected || chatModel(appState, targetChat, requestModelMode);
@@ -3661,55 +3662,13 @@ function App() {
                         }}>
                         <summary aria-label="模型与执行选项" aria-description={[selectedModel, REASONING_EFFORT_LABELS[reasoningEffort]].filter(Boolean).join("，") || undefined}
                           title={currentRequest?.pendingModelMode ? '模型切换已排队；暂停时在恢复后接续' : '模型与执行选项'}>
-                          <span className="composer-model-preview">{selectedModel || '选择模型'}</span>
+                          <span className="composer-model-preview">{modelAlias || selectedModel || '选择模型'}</span>
                           {reasoningEffort && <span className="composer-effort-preview">{REASONING_EFFORT_LABELS[reasoningEffort] || reasoningEffort}</span>}
                           <ChevronDown size={14} aria-hidden="true" />
                         </summary>
-                        <div className="composer-execution-popover" role="group" aria-label="模型与执行设置">
-                          <div className="composer-execution-heading">
-                            <strong>模型与执行</strong>
-                            <button type="button" className="secondary-button compact" aria-label="模型与连接" title="模型与连接" disabled={storageBusy} onClick={() => setModelDialogOpen(true)}><Settings size={14} />模型与连接</button>
-                          </div>
-                          <label className="composer-execution-option">
-                            <span>执行模型</span>
-                            <select className="composer-model-mode" aria-label="选择执行模型" aria-busy={Boolean(currentRequest?.pendingModelMode)} data-pending-mode={currentRequest?.pendingModelMode || undefined} title={currentRequest?.pendingModelMode ? '模型切换已排队；暂停时在恢复后接续' : modelModeError(appState, modelMode) || (directModelMode ? '单模型直达' : '选择汇总与实施模型')} value={modelMode} disabled={!currentChat || currentRequest?.switchSubmitting || storageBusy || Boolean(directModelMode)} onChange={(event) => selectChatExecution(event.target.value)}>
-                              {MODEL_MODES.map((mode) => {
-                                const routeError = modeRoutingError(appState?.connection, mode.id);
-                                const label = routeError ? '（已关闭）' : modelModeError(appState, mode.id) ? '（未配置）' : '';
-                                return <option key={mode.id} value={mode.id} disabled={Boolean(routeError)}>{mode.label}{label}</option>;
-                              })}
-                            </select>
-                          </label>
-                          <label className="composer-execution-option">
-                            <span>{automaticModel ? '默认模型' : '模型'}</span>
-                            <select className="composer-model-button" aria-label="选择模型" title="选择模型" value={selectedModel || ''} disabled={!availableModels.length || currentRequest?.switchSubmitting || storageBusy} onChange={(event) => selectChatExecution(modelMode, event.target.value)}>
-                              {!availableModels.length && <option value="">请先配置模型</option>}
-                              {availableModels.map((model) => <option key={model} value={model}>{model}</option>)}
-                            </select>
-                          </label>
-                          <label className="composer-execution-option">
-                            <span>执行路线</span>
-                            <select className="composer-model-mode composer-architecture" aria-label="执行路线" title="自动选路可能换模型；手动标记不会更换模型或 API 协议"
-                              value={automaticModel ? 'auto' : modelArchitecture || 'configured'}
-                              disabled={!currentChat || storageBusy || currentRequest?.switchSubmitting}
-                              onChange={(event) => {
-                                const route = event.target.value;
-                                const mode = route === 'auto' ? automaticFallbackMode : modelMode;
-                                selectChatExecution(mode, chatModel(appState, currentChat, mode), reasoningEffort, route === 'auto' ? 'auto' : 'manual',
-                                  architectureRouting.isArchitectureRoute(route) ? route : '');
-                              }}>
-                              <option value="auto">自动选路</option>
-                              <option value="configured">按模型配置</option>
-                              {architectureRouting.ARCHITECTURE_OPTIONS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
-                            </select>
-                          </label>
-                          {availableReasoningEfforts.length > 1 && <label className="composer-execution-option">
-                            <span>回答深度</span>
-                            <select aria-label="回答深度" title="回答深度" value={reasoningEffort || ''} disabled={currentRequest?.switchSubmitting || storageBusy} onChange={(event) => selectChatExecution(modelMode, selectedModel, event.target.value, automaticModel ? 'auto' : 'manual')}>
-                              {availableReasoningEfforts.map((effort) => <option key={effort} value={effort}>{REASONING_EFFORT_LABELS[effort] || effort}</option>)}
-                            </select>
-                          </label>}
-                        </div>
+                        <Chooser {...{ appState, currentChat, currentRequest, modelMode, selectedModel, reasoningEffort, automaticModel,
+                          modelArchitecture, selectChatExecution, automaticFallbackMode, availableReasoningEfforts, storageBusy }}
+                          labels={REASONING_EFFORT_LABELS} openSettings={() => setModelDialogOpen(true)} />
                       </details>
                     </div>
                     <div className="composer-run-actions">

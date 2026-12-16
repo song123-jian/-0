@@ -249,6 +249,76 @@ test('Sol retries once with the reported input limit and preserves disk-checkpoi
   assert.deepEqual(snapshots.at(-1), input);
 });
 
+test('all four purpose routes recover from a summary 404 with a bounded, temporary history excerpt', async () => {
+  const sol = { ...connection, model: 'gpt-6.2-sol', contextWindowTokens: 12_000, toolProtocol: 'native' };
+  const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,YQ==' } };
+  const messages = [
+    { role: 'system', content: '保留系统约束。' },
+    { role: 'user', content: [{ type: 'text', text: '保留原始要求。' }, image] },
+    { role: 'assistant', content: '史'.repeat(15_000) + '\n错误 E423 D:/qa/proof.txt' },
+    { role: 'assistant', tool_calls: [{ id: 'r1', type: 'function', function: { name: 'read_fixture', arguments: '{}' } }] },
+    { role: 'tool', tool_call_id: 'r1', content: '已执行一次。' }, latest,
+  ];
+  const original = structuredClone(messages);
+  for (const executionRoute of ['current', 'app-server', 'decoder-only', 'encoder-decoder']) {
+    const calls = [], events = [];
+    const result = await standalone.runStandaloneTask({ connection: sol, messages, executionRoute, preserveTailMessages: 1,
+      contextHistory: { messages, historyStart: 1, historyIds: ['u1', 'a1', 'call', 'result'] }, contextCycle: { pending: '0' },
+      resolveContextPolicy, emit: event => events.push(event), fetchImpl: async (url, init) => {
+        const body = JSON.parse(init.body);
+        assert.equal(url, sol.endpoint);
+        assert.equal(body.model, sol.model);
+        const compact = body.messages[0].content === compaction.SUMMARY_PROMPT;
+        calls.push(compact ? 'compact' : 'task');
+        if (compact) return Response.json({ error: { message: 'private detail' } }, { status: 404 });
+        assert.deepEqual(body.messages.slice(0, 2), original.slice(0, 2));
+        assert.deepEqual(body.messages.slice(-3), original.slice(-3));
+        assert.match(body.messages[2].content, /E423/);
+        assert.ok(compression.estimateContextInput(body.messages) + body.max_tokens <= 12_000);
+        return modelReply('完成。');
+      } });
+    assert.equal(result.text, '完成。');
+    assert.deepEqual(calls, ['compact', 'task']);
+    assert.equal(events.find(event => event.type === 'context-compaction-failed').httpStatus, 404);
+    assert.ok(!events.some(event => event.checkpoint));
+    const budget = events.find(event => event.type === 'context-budget');
+    assert.equal(budget.configuredRoute, executionRoute);
+    assert.ok(budget.contextCompression.compressedUnits > 0);
+    assert.equal(budget.contextCompression.overBudget, false);
+    assert.deepEqual(messages, original);
+  }
+});
+
+test('a task 404 stays on the selected service and gives connection guidance without replaying', async () => {
+  let requests = 0;
+  await assert.rejects(standalone.runStandaloneTask({ connection: { ...connection, model: 'gpt-6.2-sol', retryLimit: 4 },
+    resolveContextPolicy, messages: [latest], fetchImpl: async (url, init) => {
+      requests++;
+      assert.equal(url, connection.endpoint);
+      assert.equal(JSON.parse(init.body).model, 'gpt-6.2-sol');
+      return Response.json({ error: { message: 'private detail' } }, { status: 404 });
+    } }), error => error.httpStatus === 404 && /模型与连接/.test(error.message) && !/private detail/.test(error.message));
+  assert.equal(requests, 1);
+});
+
+test('a protected overrun emits a current budget without reporting a model request', async () => {
+  const events = [];
+  const sol = { ...connection, model: 'gpt-6.2-sol', contextWindowTokens: 12_000 };
+  await assert.rejects(standalone.runStandaloneTask({ connection: sol, resolveContextPolicy,
+    messages: [{ role: 'system', content: '规则' }, { role: 'user', content: '保'.repeat(13_000) }],
+    emit: event => events.push(event), fetchImpl: () => assert.fail('must not send') }), /请求未发送/);
+  const budget = events.find(event => event.type === 'context-budget')?.contextCompression;
+  assert.ok(budget?.overBudget);
+  assert.equal(budget.windowTokens, 12_000);
+  assert.equal(budget.capacityTokens, 9_952);
+  assert.equal(budget.reservedOutputTokens, 2_048);
+  assert.equal(events.some(event => event.type === 'request-metrics'), false);
+  const stored = conversations.normalizeLibrary({ conversations: [{ id: 'over', messages: [
+    { id: 'failed', role: 'assistant', content: '', error: '请求未发送', contextUsage: budget },
+  ] }] });
+  assert.equal(stored.conversations[0].messages[0].contextUsage.overBudget, true);
+});
+
 test('Sol fails closed on summary failure or an oversized protected request with a lower user limit', async () => {
   const sol = { ...connection, model: 'gpt-6.2-sol', contextWindowTokens: 12_000, maxOutputTokens: 160_000 };
   const old = { role: 'assistant', content: '史'.repeat(13_000) };

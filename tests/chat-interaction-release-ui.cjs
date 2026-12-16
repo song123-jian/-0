@@ -30,7 +30,7 @@ const note = 'changed requirement verified\n';
 const obsolete = '过期草稿，不应保留';
 const planStep = '运行本机命令记录一次副作用';
 const opening = '收到第一条补充。先记录运行步骤，再执行可验证的本机操作。';
-const verifyCommand = 'node verify.cjs';
+const verifyCommand = process.platform === 'win32' ? './verify.ps1' : 'node verify.cjs';
 const closeout = '**已完成**\n- 按补充要求写入 result.txt，未写入越界文件。\n\n**验证结果**\n- 已回读 result.txt；本机命令退出码 0，仅执行一次。\n\n**未完成或未测试**\n- 未验证公网模型。';
 const planPartial = '已核对文件，接下来只整理规划。';
 const planFinal = '规划已经整理，未修改项目文件。';
@@ -271,7 +271,17 @@ async function run() {
   await uniqueWrite(path.join(workspace, 'verify-switch.cjs'), `require('node:assert/strict').equal(require('./${switchFile}')(4), 5);\nrequire('node:fs').writeFileSync('switch-verified.log', '4+1=5\\n', { flag: 'wx' });\n`);
   await writeJson(path.join(profile, 'settings.json'), { workspaceRoot: workspace, projects: [{ id: projectId, name: '聊天交互验收', path: workspace }], activeProjectId: projectId, preferences: { contextAccess: 'full', railCollapsed: false, trayEnabled: false, closeConfirmation: 'never', notifyOnComplete: false } });
   await writeJson(path.join(home, 'codex-settings.json'), { sandboxMode: 'danger-full-access', approvalPolicy: 'never', networkAccess: true, workspaceDependencies: false });
-  await uniqueWrite(path.join(workspace, 'verify.cjs'), "const fs=require('node:fs');fs.appendFileSync('command.log','entered\\n');console.log('VERIFY_STARTED');const timer=setInterval(()=>{if(fs.existsSync('release.flag')){clearInterval(timer);fs.appendFileSync('command.log','finished\\n');console.log('VERIFIED_ONCE');}},40);");
+  if (process.platform === 'win32') {
+    await uniqueWrite(path.join(workspace, 'verify.ps1'), [
+      "Add-Content -LiteralPath command.log -Value ('entered' + [char]10) -NoNewline -Encoding ASCII",
+      "[Console]::WriteLine('VERIFY_STARTED')",
+      "while (!(Test-Path -LiteralPath release.flag)) { Start-Sleep -Milliseconds 40 }",
+      "Add-Content -LiteralPath command.log -Value ('finished' + [char]10) -NoNewline -Encoding ASCII",
+      "[Console]::WriteLine('VERIFIED_ONCE')",
+    ].join('\n'));
+  } else {
+    await uniqueWrite(path.join(workspace, 'verify.cjs'), "const fs=require('node:fs');fs.appendFileSync('command.log','entered\\n');console.log('VERIFY_STARTED');const timer=setInterval(()=>{if(fs.existsSync('release.flag')){clearInterval(timer);fs.appendFileSync('command.log','finished\\n');console.log('VERIFIED_ONCE');}},40);");
+  }
   server = http.createServer((req, res) => respond(req, res).catch(error => { errors.push(error.message); if (!res.headersSent) res.writeHead(500); res.end('{}'); }));
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
   await start();
@@ -310,7 +320,7 @@ async function run() {
     assert.ok(receiptLagMs >= 0 && receiptLagMs < 8000);
     return { receiptLagMs, initialClosed, id };
   });
-  await check('运行中命令默认折叠，键盘和鼠标可以查看命令与输出', async () => {
+  await check('运行中的组自动展示，键盘和鼠标可以展开命令与输出', async () => {
     await page.command('Emulation.setDeviceMetricsOverride', { width: 1064, height: 680, deviceScaleFactor: 1, mobile: false });
     nextAction();
     await wait(() => fs.access(path.join(workspace, 'command.log')).then(() => true), 'Real command has started in the selected test project');
@@ -332,7 +342,9 @@ async function run() {
       const command = group?.querySelector(${json(command)});
       return command ? { group: group.open, command: command.open } : null;
     })()`);
-    assert.deepEqual(await wait(openState, 'Live command and group are rendered'), { group: false, command: false });
+    assert.deepEqual(await wait(openState, 'Live command and group are rendered'), { group: true, command: false });
+    await pressEnter(summary);
+    assert.deepEqual(await openState(), { group: false, command: false });
     await evaluate(`([...document.querySelectorAll(${json(paragraph)})].find(e=>e.textContent.includes(${json(opening)}))).scrollIntoView({block:'start',behavior:'instant'})`);
     assert.deepEqual(await evaluate('({width:innerWidth,height:innerHeight})'), { width: 1064, height: 680 });
     assert.ok(await visibleText(paragraph, opening), 'Opening prose is visible in the capture viewport');
@@ -358,7 +370,7 @@ async function run() {
     await assert.rejects(fs.access(path.join(workspace, 'release.flag')), { code: 'ENOENT' });
     assert.equal(await evaluate('Boolean(document.querySelector(".message-finished-at"))'), false);
     assert.equal(report.requests.length, requestsBeforeDisclosure);
-    return { viewport: '1064x680', opening, collapsed, expanded, defaultCollapsed: true, keyboardToggle: true, liveOutput: true, newModelRequests: 0 };
+    return { viewport: '1064x680', opening, collapsed, expanded, autoExpanded: true, manualCollapse: true, keyboardToggle: true, liveOutput: true, newModelRequests: 0 };
   });
   await check('执行中更正不打断命令，旧批次后续写入未执行', async () => {
     await sendInput('AMEND_104_BETA 保留当前命令；不要写 obsolete.txt，改写 result.txt 并回读。', steering);
@@ -437,6 +449,7 @@ async function run() {
     assert.equal(report.requests.length, count);
     return { unchangedTime: result.time, newModelRequests: 0 };
   });
+  if (process.env.SCODEX_INTERACTION_SCOPE === 'activity') return;
   await check('失败和主动停止显示结束时间，不标成完成', async () => {
     await newChat();
     await sendInput('INTERACTION_104_ERROR 请解释这个问题。', '[aria-label="发送消息"]');

@@ -303,7 +303,7 @@ async function prepareContext({ messages, historyStart, historyIds, historyUserI
       message: FAILURE_MESSAGE, ...compactionFailureDetails(error) });
     if (compactOnly) throw error;
     cycle?.failed();
-    return { messages: prepared, checkpoint: restored.checkpoint, compacted: false, failed: true };
+    return { messages: prepared, checkpoint: restored.checkpoint, compacted: false, failed: true, ...compactionFailureDetails(error) };
   }
 }
 
@@ -316,7 +316,7 @@ function boundedCycleSource(source, capacity) {
 
 // A replacement view over the raw tool history, not a mutation of the transcript.
 // The execution ledger, tool protocol bookkeeping and persisted messages stay intact.
-function createTurnCompactor({ summarize, signal, emit, autoCompactionTimeoutMs, historyStart = 1, initialFailure = false, restoredReplacement = null }) {
+function createTurnCompactor({ summarize, signal, emit, autoCompactionTimeoutMs, historyStart = 1, initialFailure = false, summaryUnavailable = false, restoredReplacement = null }) {
   let replacement = restoredReplacement, attemptedThrough = 0, attemptedCapacity = Infinity, failed = initialFailure, running = false;
   const view = (messages, immutable) => {
     const kept = messages.filter((message, index) => !replacement || index >= replacement.through || immutable.has(index));
@@ -340,7 +340,8 @@ function createTurnCompactor({ summarize, signal, emit, autoCompactionTimeoutMs,
   return {
     snapshot: () => replacement,
     current(messages, protectedIndices) { return view(messages, immutableSet(messages, protectedIndices)); },
-    resetAttempt() { attemptedThrough = 0; attemptedCapacity = Infinity; failed = false; },
+    get summaryUnavailable() { return summaryUnavailable; },
+    resetAttempt() { attemptedThrough = 0; attemptedCapacity = Infinity; failed = false; summaryUnavailable = false; },
     async compact({ messages, protectedIndices, capacityTokens, summaryCapacityTokens = capacityTokens, reserveOutputTokens,
       tools, tokenAdjustment = 0, policy, prefixTokens,
       force = false, budgetPressure = false, stage = 'mid-turn', prefixEnd = messages.length, cycle }) {
@@ -349,7 +350,7 @@ function createTurnCompactor({ summarize, signal, emit, autoCompactionTimeoutMs,
       // A concrete provider rejection can reveal a smaller budget than a
       // previous attempt used. Each retry must make that budget smaller.
       const providerRetry = stage === 'provider-limit' && capacity < attemptedCapacity;
-      if (running || (failed && !providerRetry && (!cycle || budgetPressure))) return false;
+      if (running || summaryUnavailable || (failed && !providerRetry && (!cycle || budgetPressure))) return false;
       const immutable = immutableSet(messages, protectedIndices);
       const cycleReady = cycle?.ready(policy?.threshold);
       if (cycle && !force && !budgetPressure && !cycleReady) return false;
@@ -399,6 +400,7 @@ function createTurnCompactor({ summarize, signal, emit, autoCompactionTimeoutMs,
       } catch (error) {
         if (signal?.aborted) throw stopReason(signal);
         failed = true;
+        summaryUnavailable = error?.httpStatus === 404;
         if (cycle && !force) cycle.failed();
         emit({ type: 'context-compaction-failed', mode, stage, compactionId, message: FAILURE_MESSAGE,
           ...compactionFailureDetails(error) });

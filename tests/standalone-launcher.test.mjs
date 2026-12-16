@@ -5,16 +5,20 @@ import path from 'node:path';
 import test from 'node:test';
 import { spawn } from 'node:child_process';
 import { createInterface } from 'node:readline';
-import { readFileSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import { fileURLToPath } from 'node:url';
-const root = fileURLToPath(new URL('../../', import.meta.url));
+const legacyRoot = process.env.SCODEX_LEGACY_ROOT?.trim();
+const root = legacyRoot ? path.resolve(legacyRoot) : fileURLToPath(new URL('../../', import.meta.url));
 const cli = path.join(root, 'bin', 'codex.exe');
+const launcherSource = path.join(root, 'start-scodex.ps1');
+const missingLauncher = !existsSync(launcherSource) && 'Legacy launcher is unavailable. Set SCODEX_LEGACY_ROOT to its directory.';
+const missingCli = !existsSync(cli) && 'Legacy Codex CLI binary is unavailable in the specified launcher directory.';
 
-test('the real PowerShell launcher uses only a disposable CLI runtime and keeps AGENTS/config sources intact', { timeout: 30_000 }, async t => {
+test('the real PowerShell launcher uses only a disposable CLI runtime and keeps AGENTS/config sources intact', { timeout: 30_000, skip: missingLauncher || missingCli }, async t => {
   const fixture = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-launcher-agents-'));
   const launcher = path.join(fixture, 'start-scodex.ps1');
   // Use the actual signed CLI without copying a 334 MB binary into each fixture.
-  const original = await fs.readFile(path.join(root, 'start-scodex.ps1'), 'utf8');
+  const original = await fs.readFile(launcherSource, 'utf8');
   const marker = "$codexPath = Join-Path $root 'bin\\codex.exe'";
   assert.ok(original.includes(marker));
   await fs.writeFile(launcher, original.replace(marker, "$codexPath = '"+cli.replaceAll("'", "''")+"'"));
@@ -60,8 +64,8 @@ test('the real PowerShell launcher uses only a disposable CLI runtime and keeps 
 });
 
 
-test('launcher cleanup refuses a reparse runtime root before enumerating or removing anything', { timeout: 10_000 }, async t => {
-  const original = await fs.readFile(path.join(root, 'start-scodex.ps1'), 'utf8');
+test('launcher cleanup refuses a reparse runtime root before enumerating or removing anything', { timeout: 10_000, skip: missingLauncher }, async t => {
+  const original = await fs.readFile(launcherSource, 'utf8');
   const cleanup = original.slice(original.lastIndexOf('    if ($runtimeRoot) {'), original.lastIndexOf('\n}'));
   assert.ok(cleanup.includes('Remove-Item'));
   const folder = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-launcher-root-guard-'));

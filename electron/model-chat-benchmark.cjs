@@ -24,7 +24,7 @@ function summarize({ address, model, apiProtocol, effort, samples }) {
   };
 }
 
-async function benchmarkChat({ address, apiKey, apiProtocol = 'chat', model, effort, fetchImpl, runSample, timeoutMs = TIMEOUT_MS, trials = TRIALS }) {
+async function benchmarkChat({ address, apiKey, apiProtocol = 'chat', model, effort, fetchImpl, runSample, proxyUrl = '', proxyId = '', timeoutMs = TIMEOUT_MS, trials = TRIALS }) {
   const body = { model, stream: true, max_tokens: MAX_OUTPUT_TOKENS, messages: [{ role: 'user', content: PROMPT }], ...(effort ? { reasoning_effort: effort } : {}) };
   const samples = [];
   for (let trial = 0; trial < trials; trial++) {
@@ -36,14 +36,14 @@ async function benchmarkChat({ address, apiKey, apiProtocol = 'chat', model, eff
     try {
       if (runSample) {
         const { text, metrics } = await runSample({ endpoint: address + '/chat/completions', apiKey, apiProtocol, model, effort,
-          prompt: PROMPT, maxOutputTokens: MAX_OUTPUT_TOKENS, fetchImpl, signal: controller.signal });
+          prompt: PROMPT, maxOutputTokens: MAX_OUTPUT_TOKENS, fetchImpl, signal: controller.signal, proxyUrl, proxyId });
         samples.push(typeof text === 'string' && text.trim() && metrics?.status === 'succeeded'
           && Number.isFinite(metrics.firstVisibleTextMs) && Number.isFinite(metrics.durationMs)
           ? { status: 'succeeded', firstTextMs: metrics.firstVisibleTextMs, durationMs: metrics.durationMs }
           : { status: 'incomplete' });
         continue;
       }
-      const response = await sendModelRequest({ endpoint: address + '/chat/completions', apiKey, apiProtocol, model }, body, { fetchImpl, signal: controller.signal });
+      const response = await sendModelRequest({ endpoint: address + '/chat/completions', apiKey, apiProtocol, model, proxyUrl, serviceId: proxyId }, body, { fetchImpl, signal: controller.signal });
       if (!response.ok) {
         await response.body?.cancel().catch(() => {});
         samples.push({ status: 'http-error', httpStatus: response.status });

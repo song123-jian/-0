@@ -6,7 +6,7 @@ import { fileURLToPath } from 'node:url';
 const projectRoot = path.dirname(fileURLToPath(import.meta.url));
 const rendererCjsModules = [
   'architecture-routing', 'chat-continuation', 'conversation-goals', 'conversation-turns',
-  'model-capabilities', 'model-execution-policy', 'model-modes',
+  'model-capabilities', 'model-execution-policy', 'model-modes', 'model-directory',
 ];
 const rendererCjsAliases = rendererCjsModules.flatMap(name => [
   {

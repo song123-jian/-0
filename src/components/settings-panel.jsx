@@ -26,7 +26,7 @@ const CATEGORIES = [
   { id: 'learning', label: '学习与成长', icon: Brain, group: '个人', search: '学习成长 云端记忆 本地记忆 技能 导入 偏好 纠正 经验 GitHub 同步 自动保存 删除 清空' },
   { id: 'storage', label: '存储空间', icon: FolderOpen, group: '个人', search: '数据目录 会话 草稿 文件 保存 本地 归档 聊天 子智能体 工作树 清理' },
   { id: 'shortcuts', label: '键盘快捷键', icon: Keyboard, group: '个人', search: 'Ctrl Alt Enter 快捷键 数字快捷键 组合键 搜索' },
-  { id: 'model', label: '模型与连接', icon: Globe, group: '集成', search: 'Grok 中转站 服务地址 密钥 凭据 API 网络' },
+  { id: 'model', label: '模型与连接', icon: Globe, group: '集成', search: 'Grok 中转站 服务地址 密钥 凭据 API 网络 智能路由 诊断 用量 高级设置' },
   { id: 'sync', label: '应用同步', icon: RefreshCw, group: '集成', search: 'Supabase 云同步 应用同步 冲突 离线 副本 Key' },
   { id: 'agent', label: '配置', icon: Bot, group: '集成', search: '智能体 默认 审批 策略 沙盒 权限 网页搜索 输出详细程度 推理摘要 可用推理强度 工作空间依赖 诊断 重新安装 config.toml' },
   { id: 'skills', label: 'SKILL 技能', icon: BookOpen, group: '集成', search: '技能 SKILL 指引 目录 搜索 启用 停用 刷新 自动调用' },
@@ -838,7 +838,9 @@ export function SettingsPanel({ onAppSync, appSyncStatus, onPreviewConfetti, onI
   }), []);
   useEffect(() => { setTools(appState?.workspaceTools || { installed: false }); }, [appState?.workspaceTools]);
   const categories = useMemo(() => CATEGORIES.filter((category) => (category.label + ' ' + category.search).toLowerCase().includes(search.trim().toLowerCase())), [search]);
-  const category = categories.find((item) => item.id === selected) || categories[0];
+  const modelDirty = useRef(false);
+  const category = selected === 'model' && modelDirty.current ? CATEGORIES.find(item => item.id === 'model')
+    : categories.find((item) => item.id === selected) || categories[0];
   const active = category?.id;
   useEffect(() => {
     if (active !== 'agent') return undefined;
@@ -891,12 +893,16 @@ export function SettingsPanel({ onAppSync, appSyncStatus, onPreviewConfetti, onI
       <label className="settings-search"><Search size={18} /><input aria-label="搜索设置" placeholder="搜索设置" value={search} onChange={(event) => setSearch(event.target.value)} />{search && <button className="icon-button small" aria-label="清除设置搜索" onClick={() => setSearch('')}><X size={15} /></button>}</label>
       <nav className="settings-category-list" aria-label="设置分类">{['个人', '集成', '编码', '工作台'].map((group) => {
         const items = categories.filter((item) => item.group === group);
-        return items.length ? <div className="settings-category-group" key={group}><p>{group}</p>{items.map(({ id, label, icon: Icon }) => <button className={'settings-category ' + (active === id ? 'active' : '')} aria-current={active === id ? 'page' : undefined} key={id} onClick={() => setSelected(id)}><Icon size={18} /><span>{label}</span></button>)}</div> : null;
+        return items.length ? <div className="settings-category-group" key={group}><p>{group}</p>{items.map(({ id, label, icon: Icon }) => <button className={'settings-category ' + (active === id ? 'active' : '')} aria-current={active === id ? 'page' : undefined} key={id} onClick={() => {
+          if (active === 'model' && id !== active && modelDirty.current && !window.confirm('放弃未保存的模型配置？')) return;
+          modelDirty.current = false;
+          setSelected(id);
+        }}><Icon size={18} /><span>{label}</span></button>)}</div> : null;
       })}</nav>
       <div className="settings-sidebar-footer"><Monitor size={17} /><span>本地桌面工作台</span></div>
     </aside>
     <div className="settings-detail" key={active}>
-      {category ? <div className="settings-detail-inner"><header className="settings-detail-heading"><h1>{category.label}</h1>{active !== 'storage' && <p>{active === 'personalization' ? '自定义本机任务使用的规范与指令。' : active === 'model' ? '配置模型服务，点击“保存配置”后生效。' : active === 'general' ? '管理本地权限、默认行为和通知。' : active === 'appearance' ? '选择舒适清晰的配色和字体。' : active === 'agent' ? '配置新聊天的权限、网页访问和智能体回复。' : '设置会自动保存到当前电脑。'}</p>}</header>
+      {category ? <div className="settings-detail-inner"><header className="settings-detail-heading"><h1>{category.label}</h1>{active !== 'storage' && <p>{active === 'personalization' ? '自定义本机任务使用的规范与指令。' : active === 'model' ? '管理模型、服务和自动选路，保存后生效。' : active === 'general' ? '管理本地权限、默认行为和通知。' : active === 'appearance' ? '选择舒适清晰的配色和字体。' : active === 'agent' ? '配置新聊天的权限、网页访问和智能体回复。' : '设置会自动保存到当前电脑。'}</p>}</header>
         {active === 'personalization' && <><LearningMemoryUse preferences={preferences} onPreference={onPreference} /><PersonalizationMemoryDelete chatBusy={chatBusy} /><AgentsSettings busy={chatBusy} onModalChange={onModalChange} /></>}
         {active === 'mini' && <SettingsGroup title="迷你界面"><SettingRow label="当前聊天" description="在紧凑的独立窗口继续当前聊天，发送、停止和审批与主工作台实时同步。"><button className="secondary-button" disabled={!library?.activeId} onClick={() => { setMiniError(''); onOpenMini().catch((error) => setMiniError(String(error.message || error))); }}><AppWindow size={16} />打开迷你界面</button></SettingRow><MiniShortcutSetting />{miniError && <p className="integration-error" role="alert">{miniError}</p>}</SettingsGroup>}
         {['browser', 'computer', 'skills', 'agent'].includes(active) && <ReferenceSettings category={active} preferences={preferences} onPreference={onPreference} onAgentSetting={onAgentSetting} onRefreshSkills={onRefreshSkills} busy={chatBusy} />}
@@ -1007,7 +1013,7 @@ export function SettingsPanel({ onAppSync, appSyncStatus, onPreviewConfetti, onI
           historyError={appState?.historyError} onManageChats={onManageChats} onChooseWorkspace={onChooseWorkspace}
           onRevealWorkspace={onReveal} onCopyWorkspace={onCopyPath} />}
         {active === 'shortcuts' && <KeyboardShortcutSettings preferences={preferences} onPreference={onPreference} />}
-        {active === 'model' && <ModelConnectionPanel connection={appState?.cloudConnection || appState?.connection} onSaved={onModelConnectionSaved} />}
+        {active === 'model' && <ModelConnectionPanel connection={appState?.cloudConnection || appState?.connection} onSaved={onModelConnectionSaved} onDirty={value => { modelDirty.current = value; }} />}
         {active === 'sync' && <SupabaseSyncSettings onSync={onAppSync} syncStatus={appSyncStatus} appState={appState} chatBusy={chatBusy} onSaved={onSupabaseSyncSaved} onOpen={onOpenSupabaseSync} />}
         {active === 'agent' && <>
           {appState?.agentSettingsError && <p className="settings-agent-error" role="alert">{appState.agentSettingsError}</p>}

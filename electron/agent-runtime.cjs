@@ -90,6 +90,7 @@ function isAuthenticationFailure(detail) {
 
 function httpError(response, usingTools, detail = '') {
   if ([401, 403].includes(response.status)) return new Error(`模型服务拒绝了当前密钥（HTTP ${response.status}）。请检查“模型与连接”。`);
+  if (response.status === 404) return new Error('模型服务返回 HTTP 404。请在“模型与连接”中核对服务地址、API 协议和所选模型是否可用。');
   if (response.status === 503) return new Error('中转站暂时不可用（HTTP 503）。消息和已执行的操作已保留。');
   if (response.status === 524) return new Error('模型服务上游响应超时（HTTP 524）。连接测试只确认短请求可达。可缩短本次输入、降低推理强度，或请服务方核查网关响应时限。聊天和已完成操作已保留。');
   if (response.status === 502 && isAuthenticationFailure(detail)) {
@@ -648,14 +649,25 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
     let messageTokens = estimateContextInput(wireMessages);
     const estimatedTokens = messageTokens + catalogOutsideMessages + reserve;
     let compressedUnits = 0;
-    if (!strictBudget() && estimatedTokens > capacity) {
-      // Compress the original message structure so tool calls and results stay paired.
+    const useExcerpt = turnCompactor?.summaryUnavailable === true;
+    if (estimatedTokens > capacity && (!strictBudget() || useExcerpt)) {
       const wireOverhead = messageTokens - estimateContextInput(sampling.messages);
+      const preserve = new Set(sampling.protectedIndices);
+      if (useExcerpt) {
+        // A failed summary cannot replace the checkpoint. Only shorten older
+        // assistant text in this wire request, keeping the entire live turn.
+        const liveStart = sampling.messages.indexOf(firstTurnInput);
+        sampling.messages.forEach((item, index) => {
+          if (index >= liveStart || item.role !== 'assistant' || item.tool_calls?.length) preserve.add(index);
+        });
+      }
       const fitted = compressContext(sampling.messages, { contextWindowTokens: Math.max(1, capacity - wireOverhead),
-        reserveOutputTokens: reserve, tools: wireTools, preserveMessageIndices: sampling.protectedIndices });
-      wireMessages = wireWithPresentation(fitted.messages, presentation);
-      messageTokens = estimateContextInput(wireMessages);
-      compressedUnits = fitted.compressedUnits;
+        reserveOutputTokens: reserve, tools: wireTools, preserveMessageIndices: [...preserve] });
+      if (!useExcerpt || (!fitted.preservationOverflow && !fitted.overBudget)) {
+        wireMessages = wireWithPresentation(fitted.messages, presentation);
+        messageTokens = estimateContextInput(wireMessages);
+        compressedUnits = fitted.compressedUnits;
+      }
     }
     const sentTokens = messageTokens + catalogOutsideMessages;
     const finalTokens = sentTokens + reserve;
@@ -793,11 +805,34 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
         && await compactBetweenRequests(true, { stage: 'capacity-recovery', protectedIndices: protectedIndices() })) {
         requestContext = fitSamplingContext(dynamicContextWindowTokens, protectedIndices());
       }
+      const requestOutputTokens = outputTokens;
+      const budget = {
+        toolCount: requestContext.requestTools.length,
+        enabledToolGroups: [...groupsForTools(requestContext.requestTools)],
+        contextCompression: {
+          estimatedTokens: requestContext.estimatedTokens,
+          sentTokens: requestContext.sentTokens,
+          messageTokens: requestContext.messageTokens,
+          toolTokens: requestContext.toolTokens,
+          toolTokensIncludedInMessages: requestContext.toolTokensIncludedInMessages,
+          reservedOutputTokens: requestOutputTokens,
+          reserveOutputTokens: requestOutputTokens,
+          budgetMs: Math.round(policyMs + requestContext.budgetMs),
+          capacityTokens: Math.min(contextPolicy?.usable ?? Infinity, Math.max(0, requestContext.capacityTokens - requestOutputTokens)),
+          windowTokens: contextPolicy?.capacity ?? requestContext.capacityTokens,
+          ...(Number.isFinite(contextPolicy?.threshold) && { autoCompactTokens: contextPolicy.threshold }),
+          compressedUnits: requestContext.compressedUnits,
+          overBudget: requestContext.overBudget,
+        },
+      };
+      // Publish the estimate even when the request is blocked locally. Only
+      // the actual network exchange below contributes to the usage ledger.
+      if (!preserveInput) emit({ type: 'context-budget', model: connection.model, ...budget });
       if (requestContext.overBudget) {
-        throw Object.assign(new Error(`上下文容量不足：保留系统指令、当前需求和完整工具调用配对后仍超过已配置窗口；请求未发送（估算 ${requestContext.finalTokens} / ${requestContext.capacityTokens} tokens）。请改用容量更大的模型，或拆分当前任务。`),
+        const reason = turnCompactor?.summaryUnavailable ? '摘要服务返回 HTTP 404，安全节选后仍无法容纳受保护内容。' : '';
+        throw Object.assign(new Error(`上下文容量不足：${reason}保留系统指令、当前需求和完整工具调用配对后仍超过已配置窗口；请求未发送（估算 ${requestContext.finalTokens} / ${requestContext.capacityTokens} tokens）。请改用容量更大的模型，或拆分当前任务。`),
           { resumable: true });
       }
-      const requestOutputTokens = outputTokens;
       const started = performance.now(); let usage = null; let firstTokenMs = null, firstToolCallMs = null, firstTextMs = null, firstByteMs = null, responseHeadersMs = null; let httpStatus = null; let status = 'failed'; let retry = false, adapting = false, networkErrorCode = null, transportFallback = null;
       let preferDirectOnNextRequest;
       const elapsed = () => Math.max(0, Math.round(performance.now() - started));
@@ -1119,20 +1154,8 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
         if (summaryId) emit({ type: 'reasoning-summary', id: summaryId, text: status === 'succeeded' ? summaryText : '',
           status: status === 'succeeded' ? 'completed' : 'discarded' });
         if (usage) { for (const key of ['inputTokens', 'outputTokens', 'totalTokens']) totalUsage[key] += usage[key]; totalUsage.reportedRequests++; } else totalUsage.unknownRequests++;
-        emit({ type: 'request-metrics', model: connection.model, requestKind: 'model', delivery, toolProtocol: requestProtocol, reasoningEffort: requestedEffort, status, httpStatus, networkErrorCode, transportFallback, firstTokenMs, firstToolCallMs, firstTextMs, firstVisibleTextMs, firstByteMs, responseHeadersMs, durationMs: elapsed(), usage,
-          toolCount: requestContext.requestTools.length, enabledToolGroups: [...groupsForTools(requestContext.requestTools)],
-          contextCompression: { estimatedTokens: requestContext.estimatedTokens,
-            sentTokens: requestContext.sentTokens ?? requestContext.finalTokens - requestOutputTokens,
-            messageTokens: requestContext.messageTokens,
-            toolTokens: requestContext.toolTokens,
-            toolTokensIncludedInMessages: requestContext.toolTokensIncludedInMessages === true,
-            reservedOutputTokens: requestOutputTokens,
-            reserveOutputTokens: requestOutputTokens,
-            budgetMs: Math.round(policyMs + requestContext.budgetMs),
-            capacityTokens: Math.min(contextPolicy?.usable ?? Infinity, Math.max(0, requestContext.capacityTokens - requestOutputTokens)),
-            windowTokens: requestContext.capacityTokens,
-            ...(contextPolicy && Number.isFinite(contextPolicy.threshold) && { autoCompactTokens: contextPolicy.threshold }),
-            compressedUnits: requestContext.compressedUnits, overBudget: requestContext.overBudget } });
+        emit({ type: 'request-metrics', model: connection.model, ...(connection.serviceId && { serviceId: connection.serviceId }), requestKind: 'model', delivery, toolProtocol: requestProtocol, reasoningEffort: requestedEffort, status, httpStatus, networkErrorCode, transportFallback, firstTokenMs, firstToolCallMs, firstTextMs, firstVisibleTextMs, firstByteMs, responseHeadersMs, durationMs: elapsed(), usage,
+          ...budget });
       }
       if (steered) break;
       if (!retry) break;

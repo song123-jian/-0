@@ -430,3 +430,4 @@ export function DesktopWorkbenchPanel({
     </section>
   </section>;
 }
+

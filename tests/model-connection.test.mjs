@@ -122,6 +122,34 @@ test('model output token settings are not rejected by a fixed application ceilin
   assert.equal(normalizeConnection({ ...DEFAULT_CONNECTION, maxOutputTokens: 200000 }).maxOutputTokens, 200000);
 });
 
+test('legacy six-slot Sol windows follow the model default without overriding explicit saves', async t => {
+  const { file, service } = await fixture(t);
+  const sol = 'gpt-6.2-sol';
+  const limits = Object.fromEntries(MODEL_MODES.map(({ id }) => [modeField(id, 'contextWindowTokens'), 272_000]));
+  const config = { ...DEFAULT_CONNECTION, ...limits, model: sol, models: [sol], subagentModel: sol, subagentModels: [sol],
+    advisorModel: 'other', advisorModels: ['other'], apiKey: 'legacy-fixture' };
+  await service.save(config);
+  const saved = JSON.parse(await fs.readFile(file, 'utf8'));
+  const open = () => createModelConnection(file, { encryption });
+  assert.equal((await open().get()).contextWindowTokens, 272_000, 'new explicit limit');
+  delete saved.config.contextWindowVersion;
+  await fs.writeFile(file, JSON.stringify(saved));
+  const upgraded = open();
+  const current = await upgraded.get();
+  assert.equal(current.contextWindowTokens, 0);
+  assert.equal(current.subagentContextWindowTokens, 0);
+  assert.equal(current.advisorContextWindowTokens, 272_000);
+  assert.equal((await upgraded.request('revision', 'max', sol, 'main')).contextWindowTokens, 0);
+  assert.deepEqual(JSON.parse(await fs.readFile(file, 'utf8')), saved, 'reading never rewrites the profile');
+  await upgraded.save({ ...current, ...limits });
+  assert.equal((await open().get()).contextWindowTokens, 272_000, 'deliberate reset after migration');
+  saved.config.subagentContextWindowTokens = 64_000;
+  await fs.writeFile(file, JSON.stringify(saved));
+  const custom = await open().get();
+  assert.equal(custom.contextWindowTokens, 272_000);
+  assert.equal(custom.subagentContextWindowTokens, 64_000);
+});
+
 test('one-million-token context windows persist across all configured model roles', async t => {
   const { file, service } = await fixture(t);
   const fields = MODEL_MODES.map(({ id }) => modeField(id, 'contextWindowTokens'));

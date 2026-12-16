@@ -29,6 +29,14 @@ function createUsageLedger(file) {
         const record = { at: new Date().toISOString(), model: String(input.model || '').slice(0, 200), status: ['succeeded', 'failed', 'cancelled', 'steered'].includes(input.status) ? input.status : 'failed', durationMs: count(Math.round(input.durationMs)) ?? 0, firstTokenMs: count(input.firstTokenMs), httpStatus: count(input.httpStatus), usage: normalizeUsage(input.usage) };
         record.role = USAGE_ROLES.has(input.role) ? input.role : 'main';
         if (['model', 'compact'].includes(input.requestKind)) record.requestKind = input.requestKind;
+        if (typeof input.serviceId === 'string' && /^(legacy-|svc-)[a-z0-9-]{1,64}$/.test(input.serviceId)) record.serviceId = input.serviceId;
+        if (['stream', 'buffered'].includes(input.delivery)) record.delivery = input.delivery;
+        if (input.contextCompression) {
+          record.budget = {};
+          for (const field of ['windowTokens', 'sentTokens', 'capacityTokens', 'reservedOutputTokens', 'compressedUnits']) {
+            record.budget[field] = count(input.contextCompression[field]);
+          }
+        }
         const networkCode = input.networkErrorCode;
         if (typeof networkCode === 'string' && (Object.hasOwn(MODEL_TIMEOUT_LABELS, networkCode)
           || networkCode.length <= 512 && networkCode.split(', ').every(isTransientNetworkCode))) record.networkErrorCode = networkCode;
@@ -40,9 +48,9 @@ function createUsageLedger(file) {
         finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
       }); queue = operation.catch(() => {}); return operation;
     },
-    async get() {
+    async get({ all = false } = {}) {
       await queue; await ensure();
-      const summary = { requests: records.length, succeeded: 0, unknownUsage: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, records: records.slice(-30).reverse() };
+      const summary = { requests: records.length, succeeded: 0, unknownUsage: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, records: records.slice(all ? 0 : -30).reverse() };
       for (const record of records) { if (record.status === 'succeeded') summary.succeeded++; const usage = normalizeUsage(record.usage); if (usage) for (const key of ['inputTokens', 'outputTokens', 'totalTokens']) summary[key] += usage[key]; else summary.unknownUsage++; }
       return summary;
     },

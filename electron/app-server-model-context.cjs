@@ -90,7 +90,8 @@ function modelOutputReservation(connection, capacity = Infinity) {
 }
 
 function resolveStandaloneModelContext(connection, reference = {}) {
-  const config = reference.config || {};
+  const config = { ...reference.config };
+  if (positive(connection.compactThreshold)) config.model_auto_compact_token_limit = connection.compactThreshold;
   const model = reference.catalog?.models[0] || (!positive(connection.contextWindowTokens) && comparisonModels.get(connection.model)) || {};
   const configuredCapacity = [connection.contextWindowTokens, config.model_context_window, model.context_window, model.max_context_window].find(positive);
   if (connection.model === solModel) {
@@ -122,4 +123,4 @@ function reachedAutoCompaction(policy, tokens, prefixTokens) {
   return counted >= policy.threshold;
 }
 
-module.exports = { readModelContext, resolveStandaloneModelContext, reachedAutoCompaction, modelOutputReservation };
+module.exports = { solModel, readModelContext, resolveStandaloneModelContext, reachedAutoCompaction, modelOutputReservation };

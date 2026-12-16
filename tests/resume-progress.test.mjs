@@ -40,16 +40,16 @@ test('a resumed runtime appends to existing prose and never rewinds its prefix',
   assert.equal(result.finalContentOffset >= '已经完成第一步。'.length, true);
 });
 
-test('file reading has live status and settles as plain text', () => {
+test('file reading remains anchored through live, failed and historical states', () => {
   let turn = { content: '', pending: true, operations: [], runtimeNarrative: true };
   turn = view.applyTranscriptOperation(turn, { id: 'read', name: 'read_file', status: 'running', progressTarget: 'main.cjs' });
-  assert.deepEqual(view.messageDisplayEntries(turn), []);
+  assert.equal(view.messageDisplayEntries(turn)[0].operation.status, 'running');
   assert.match(view.messageProgressLabel(turn), /读取.*main.cjs/);
   turn = view.applyTranscriptOperation(turn, { id: 'read', status: 'failed' });
-  assert.deepEqual(view.messageDisplayEntries(turn).map(entry => entry.text), ['有文件读取未完成。']);
+  assert.equal(view.messageDisplayEntries(turn)[0].operation.status, 'failed');
   const content = '先检查入口。';
   const withProse = { ...turn, content, operations: [{ ...turn.operations[0], status: 'succeeded', contentOffset: content.length }] };
-  assert.deepEqual(view.messageDisplayEntries(withProse).map(entry => entry.text), [content, '已读取 main.cjs。']);
+  assert.deepEqual(view.messageDisplayEntries(withProse).map(entry => entry.text ?? entry.operation.progressTarget), [content, 'main.cjs']);
 });
 
 test('delivered charts stay visible but charts between paragraphs remain in the disclosure', () => {

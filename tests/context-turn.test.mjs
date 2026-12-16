@@ -44,6 +44,16 @@ test('restored interrupted model records share one activity row without absorbin
   assert.deepEqual(rows[2].entries.map(entry => entry.operation.status), ['interrupted', 'cancelled', 'succeeded', 'failed']);
 });
 
+test('a failed compaction shows a numeric HTTP status while retaining the last good checkpoint', () => {
+  const checkpoint = { summary: '保留旧摘要' };
+  const next = applyCompactionEvent({ id: 'turn', content: '', contextCheckpoint: checkpoint }, {
+    type: 'context-compaction-failed', mode: 'auto', httpStatus: 404, message: '保留原聊天', providerDetail: 'private detail',
+  });
+  assert.match(next.operations[0].detail, /HTTP 404/);
+  assert.doesNotMatch(next.operations[0].detail, /private detail/);
+  assert.equal(next.contextCheckpoint, checkpoint);
+});
+
 test('each compaction attempt is anchored at its own transcript position', () => {
   const initial = { id: 'turn', content: '正文一', pending: true };
   const success = applyCompactionEvent(initial, { type: 'context-compacted', compactionId: 'one', mode: 'auto', checkpoint: { createdAt: '2026-11-22T21:00:00Z' } });

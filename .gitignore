@@ -14,3 +14,9 @@ resources/workspace-tools/
 *.local
 *.key
 *.pem
+/resources/encoder-decoder/python/
+/resources/encoder-decoder/weights/
+/resources/local-model-runtime/*.dll
+/resources/local-model-runtime/*.exe
+/resources/workspace-tools-bundle/git.zip
+*.bak

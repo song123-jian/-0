@@ -119,6 +119,7 @@ function normalizeContextUsage(usage) {
   for (const field of ['messageTokens', 'toolTokens', 'reservedOutputTokens', 'compressedUnits', 'windowTokens', 'toolCount']) {
     if (Object.hasOwn(usage, field)) contextUsage[field] = tokens(usage[field]);
   }
+  if (usage.overBudget === true) contextUsage.overBudget = true;
   if (typeof usage.toolTokensIncludedInMessages === 'boolean') contextUsage.toolTokensIncludedInMessages = usage.toolTokensIncludedInMessages;
   const model = validModel(usage.model);
   if (model) contextUsage.model = model;

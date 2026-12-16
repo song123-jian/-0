@@ -123,3 +123,45 @@ test('an HTTP/2 body error retries over the alternate transport and withdraws th
   assert.ok(events.some(event => event.type === 'request-metrics' && event.httpStatus === 200
     && event.networkErrorCode === 'ERR_HTTP2_PROTOCOL_ERROR' && event.status === 'failed'));
 });
+
+test('a delayed response callback cannot overwrite a newer transport preference', async () => {
+  const url = 'https://service.example/v1/chat/completions';
+  const calls = [];
+  const request = createModelFetch({ async fetch(_url, { body }) {
+    calls.push('system:' + body);
+    return body === 'prefer-direct' ? new Response('', { status: 502 }) : new Response('system');
+  } }, { directFetch: async (_url, { body }) => {
+    calls.push('direct:' + body);
+    if (body === 'prefer-system') throw Error('net::ERR_CONNECTION_RESET');
+    return new Response('direct');
+  } });
+  let delayedPreference;
+  await request(url, { method: 'POST', body: 'capture', onSystemResponse: callback => { delayedPreference = callback; } });
+  await request(url, { method: 'POST', body: 'prefer-direct' });
+  await request(url, { method: 'POST', body: 'prefer-system' });
+  delayedPreference();
+  await request(url, { method: 'POST', body: 'inspect' });
+  assert.deepEqual(calls, ['system:capture', 'system:prefer-direct', 'direct:prefer-direct',
+    'direct:prefer-system', 'system:prefer-system', 'system:inspect']);
+});
+
+test('an explicitly configured per-service proxy is isolated and never falls back to direct transport', async () => {
+  const calls = [], attempts = [];
+  const response = new Response('proxy response');
+  const request = createModelFetch({ async fetch() { calls.push('system'); throw Error('unexpected'); } }, {
+    directFetch: async () => { calls.push('direct'); throw Error('must not bypass proxy'); },
+    proxyFetch: async (url, options, proxyUrl, proxyId) => {
+      calls.push('proxy');
+      assert.equal(url, 'https://service.example/v1/models');
+      assert.equal(options.credentials, 'omit');
+      assert.equal(options.redirect, 'error');
+      assert.equal(proxyUrl, 'socks5://127.0.0.1:1080');
+      assert.equal(proxyId, 'svc-account-a');
+      return response;
+    },
+  });
+  assert.equal(await request('https://service.example/v1/models', { proxyUrl: 'socks5://127.0.0.1:1080',
+    proxyId: 'svc-account-a', onTransportAttempt: event => attempts.push(event.transport) }), response);
+  assert.deepEqual(calls, ['proxy']);
+  assert.deepEqual(attempts, ['proxy']);
+});

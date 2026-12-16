@@ -1,3 +1,5 @@
+import { groupHeading, readActivity } from '../src/lib/activity-format.js';
+import { activityGroupState } from '../src/lib/activity-model.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as presentation from '../src/lib/message-presentation.js';
@@ -7,7 +9,7 @@ const operation = (name, id, contentOffset = 0, status = 'succeeded', detail = '
 test('command summaries preview the command while exit codes and sensitive arguments stay in details', () => {
   const command = operation('run_command', 'cmd', 0, 'running', 'node verify.cjs');
   assert.deepEqual(presentation.operationSummary(command), { caption: '正在运行命令', preview: 'node verify.cjs' });
-  assert.deepEqual(presentation.operationSummary({ ...command, status: 'succeeded', exitCode: 0 }), { caption: '运行了命令', preview: 'node verify.cjs' });
+  assert.deepEqual(presentation.operationSummary({ ...command, status: 'succeeded', exitCode: 0 }), { caption: '已运行', preview: 'node verify.cjs' });
   const raw = 'Write-Output sample\nsecond line';
   const failed = { ...command, detail: raw, status: 'failed', exitCode: 2 };
   assert.match(presentation.operationSummary(failed).caption, /失败/);
@@ -21,47 +23,34 @@ test('command summaries preview the command while exit codes and sensitive argum
   assert.equal(presentation.operationDetail(failed), raw);
 });
 
-test('read-only shell commands show concise settled notes and live progress while keeping their original records', () => {
-  const detail = "$ErrorActionPreference = 'Stop'\nGet-Content -LiteralPath 'docs/notes.md' -Raw | Select-Object -First 4";
+test('each Shell request stays one command with its actual input, result and position', () => {
   const content = '检查完毕。';
-  const command = { ...operation('run_command', 'read', content.length, 'succeeded', detail), path: 'E:/work', exitCode: 0, output: 'fixture body' };
-  const summaries = {
-    succeeded: '已读取 notes.md。', failed: '未能读取 notes.md。',
-    cancelled: '已停止读取 notes.md。', interrupted: '读取中断 notes.md。',
-  };
+  const detail = "Get-Content -LiteralPath 'docs/notes.md' -Raw\nGet-ChildItem -Name docs";
   for (const status of ['running', 'succeeded', 'failed', 'cancelled', 'interrupted']) {
-    const record = { ...command, status };
-    const message = { content, pending: status === 'running', phase: 'tool', operations: [record] };
-    const entries = presentation.messageDisplayEntries(message);
-    assert.equal(presentation.messageTranscript(message).find(row => row.operation).operation, record);
-    if (status === 'running') {
-      assert.deepEqual(entries.map(row => row.text), [content]);
-      assert.equal(presentation.messageProgressLabel(message), '正在读取文件：notes.md');
-    } else {
-      const note = entries.find(row => row.type === 'file-read-note');
-      assert.equal(note.type, 'file-read-note');
-      assert.equal(note.text, summaries[status]);
-      assert.doesNotMatch(JSON.stringify(note), /E:\/work|docs\/notes\.md|fixture body|Get-Content/);
-    }
+    const command = { ...operation('run_command', 'read', content.length, status, detail), path: 'E:/work', exitCode: 0, output: 'fixture body' };
+    const rows = presentation.messageDisplayEntries({ content, pending: status === 'running', operations: [command] });
+    assert.deepEqual(rows.map(row => row.type), ['text', 'operation']);
+    assert.equal(rows[1].operation, command);
+    assert.equal(presentation.operationDetail(rows[1].operation), detail);
+    assert.doesNotMatch(presentation.operationSummary(command).preview, /fixture body/);
   }
-  assert.equal(command.detail, detail);
-  assert.equal(command.output, 'fixture body');
 });
 
-test('directory and path inspections show safe names while searches retain only their query', () => {
-  const listing = { ...operation('list_directory', 'list'), path: 'C:/private/workspace/docs', detail: 'private listing output' };
-  const pathCheck = { ...operation('inspect_path', 'path-check', 0, 'failed'),
-    path: 'E:/private/workspace/missing.txt', detail: 'E:/private/workspace/missing.txt was not found', output: 'private diagnostic' };
-  const search = operation('run_command', 'search', 0, 'succeeded', "rg -n --fixed-strings 'example phrase' src");
-  const rows = presentation.messageDisplayEntries({ operations: [listing, pathCheck, search] });
-  const note = rows.find(row => row.type === 'file-read-note');
-  assert.equal(note.text, '已查看目录 docs。 未能检查路径 missing.txt。');
-  assert.doesNotMatch(JSON.stringify(note), /C:\/private|E:\/private|listing output|private diagnostic/);
-  const searchEntry = rows.find(row => row.operation?.id === 'search');
-  assert.deepEqual(presentation.operationSummary(searchEntry.operation).preview, 'example phrase');
-  assert.doesNotMatch(JSON.stringify(searchEntry), /--fixed-strings|src/);
-  const [sensitive] = presentation.messageDisplayEntries({ operations: [operation('run_command', 'redacted', 0, 'succeeded', 'rg sk-fixture-demo-value .')] });
-  assert.equal(presentation.operationSummary(sensitive.operation).preview, '敏感搜索词');
+test('file, listing and real command stay together in execution order between two paragraphs', () => {
+  const content = '先核对。再继续。';
+  const operations = [
+    { ...operation('list_directory', 'list', 4), path: 'C:/private/workspace/docs' },
+    { ...operation('run_command', 'cmd', 4, 'succeeded', "Get-Content -LiteralPath 'HANDOFF.md' -Encoding UTF8"), exitCode: 0 },
+    { ...operation('read_file', 'file', 4), path: 'docs/HANDOFF.md' },
+    { ...operation('run_command', 'search', 4, 'failed', "rg -n --fixed-strings 'example phrase' src"), exitCode: 1 },
+  ];
+  const rows = presentation.messageDisplayEntries({ content, operations });
+  assert.deepEqual(rows.map(row => row.text ?? row.type), ['先核对。', 'steps', '再继续。']);
+  assert.deepEqual(rows[1].entries.map(entry => entry.operation), operations);
+  assert.equal(presentation.operationSummary(operations[1]).preview, operations[1].detail);
+  assert.equal(presentation.operationSummary(operations[3]).preview, operations[3].detail);
+  const sensitive = { ...operations[3], detail: 'rg sk-fixture-demo-value .' };
+  assert.doesNotMatch(presentation.operationSummary(sensitive).preview, /sk-fixture/);
 });
 
 test('scripts with effects or ambiguous syntax retain their command and diagnostic output', () => {
@@ -117,8 +106,8 @@ test('delivered tool images remain outside operation disclosures before, between
       { ...operation('image_edit', 'last', content.length), screenshot },
     ];
     const rows = presentation.messageDisplayEntries({ content, operations, runtimeNarrative });
-    assert.deepEqual(rows.filter(row => row.operation?.screenshot).map(row => row.operation.id), ['first', 'last']);
-    assert.deepEqual(rows.find(row => row.type === 'file-read-note').images, [screenshot]);
+    assert.deepEqual(rows.filter(row => row.operation?.screenshot).map(row => row.operation.id), ['first', 'middle', 'last']);
+    assert.deepEqual(rows.find(row => row.operation?.id === 'middle').operation.screenshot, screenshot);
     const nested = entry => entry.entries?.some(child => child.operation?.screenshot || nested(child));
     assert.equal(rows.some(nested), false);
     assert.deepEqual(rows.filter(row => row.type === 'text').map(row => row.text), ['开始核对', '图片已回读']);
@@ -148,7 +137,7 @@ test('an initial warning is never moved behind prose to promote preparation', ()
   assert.deepEqual(rows.map(row => row.text ?? row.operation?.id ?? row.type), ['prep', 'compact', '已保留记录']);
 });
 
-test('file inspections become concise ordered notes without splitting unrelated activity groups', () => {
+test('native files keep recorded paths and statuses inside a mixed group', () => {
   const operations = [
     { ...operation('read_file', 'a'), path: 'docs\\checkpoint.md' },
     { ...operation('read_files', 'b'), readPaths: ['docs/checkpoint.md', 'docs/HANDOFF.md'] },
@@ -157,22 +146,20 @@ test('file inspections become concise ordered notes without splitting unrelated 
     { ...operation('list_directory', 'active', 0, 'running'), path: 'private/active' },
     operation('read_file', 'unknown'), operation('read_file', 'legacy', 0, 'succeeded', 'tests/legacy.md · 从第 2 行'),
   ];
-  const rows = presentation.messageDisplayEntries({ content: '', operations });
-  const readNotes = rows.filter(row => row.type === 'file-read-note');
-  const notes = readNotes.map(row => row.text);
-  assert.deepEqual(notes, [
-    '已读取 checkpoint.md。 已读取 HANDOFF.md。',
-    '未能读取 missing.txt。 已读取文件片段，原记录未保存文件名。 已读取 legacy.md。',
-  ]);
-  assert.deepEqual(readNotes[0].lines.map(line => line.map(part => typeof part === 'string' ? part : part.text).join('')),
-    ['已读取 checkpoint.md。', '已读取 HANDOFF.md。']);
-  assert.deepEqual(readNotes[0].lines.map(line => line.find(part => typeof part === 'object')),
-    [{ text: 'checkpoint.md', path: operations[0].path }, { text: 'HANDOFF.md', path: operations[1].readPaths[1] }]);
-  assert.deepEqual(rows.find(row => row.type === 'steps').entries.map(entry => entry.operation.id), ['search', 'write']);
-  assert.doesNotMatch(JSON.stringify(notes), /docs\\|private\/|tests\//);
+  const [group] = presentation.messageDisplayEntries({ content: '', operations });
+  assert.deepEqual(group.entries.map(entry => entry.operation), operations);
+  const [first, batch, , , failed, active, unknown, legacy] = operations.map(readActivity);
+  assert.deepEqual(first.targets, [{ text: 'checkpoint.md', path: operations[0].path }]);
+  assert.deepEqual(batch.targets, [{ text: 'checkpoint.md', path: 'docs/checkpoint.md' }, { text: 'HANDOFF.md', path: 'docs/HANDOFF.md' }]);
+  assert.deepEqual(failed.targets, [{ text: 'missing.txt' }]);
+  assert.equal(failed.caption, '未能读取');
+  assert.equal(active.caption, '正在查看目录');
+  assert.deepEqual(unknown.targets, []);
+  assert.deepEqual(legacy.targets, [{ text: 'legacy.md' }]);
+  assert.doesNotMatch(JSON.stringify([failed, active, legacy]), /private\/|tests\//);
 });
 
-test('document and spreadsheet notes stay concise beside browser, skill, and command activity', () => {
+test('document and spreadsheet rows stay concise beside browser, skill, and command activity', () => {
   const operations = [
     { ...operation('artifact_read', 'doc'), path: '合同.docx' },
     { ...operation('read_file', 'text'), path: '阅读记录.txt' },
@@ -184,16 +171,17 @@ test('document and spreadsheet notes stay concise beside browser, skill, and com
     { ...operation('artifact_read', 'verify'), path: '合同.docx' },
     { ...operation('read_file', 'failed', 0, 'failed'), path: '缺失.txt' },
   ];
-  const rows = presentation.messageDisplayEntries({ content: '', operations });
-  assert.deepEqual(rows.filter(row => row.type === 'file-read-note').map(row => row.text), [
-    '已读取 合同.docx。 已读取 阅读记录.txt。 已读取 报价单.xlsx。 已读取网页 example.com/help、example.com/next。 已读取技能资料 流程.md。',
-    '已读取 合同.docx。 未能读取 缺失.txt。',
+  const [group] = presentation.messageDisplayEntries({ content: '', operations });
+  assert.deepEqual(group.entries.map(entry => entry.operation), operations);
+  const reads = operations.map(readActivity).filter(Boolean);
+  assert.deepEqual(reads.flatMap(read => read.targets.map(target => target.text)), [
+    '合同.docx', '阅读记录.txt', '报价单.xlsx', 'example.com/help', 'example.com/next', '流程.md', '合同.docx', '缺失.txt',
   ]);
-  assert.deepEqual(rows.find(row => row.type === 'steps').entries.map(item => item.operation.id), ['cmd', 'search', 'edit']);
-  assert.doesNotMatch(JSON.stringify(rows), /example\.com\/help\?token|reference\/流程/);
+  assert.doesNotMatch(JSON.stringify(reads), /token=hidden|reference\/流程/);
+  assert.equal(reads.at(-1).targets[0].path, undefined);
 });
 
-test('independent candidate reads and listings show concise notes and search retains its route', () => {
+test('independent candidate reads and listings show concise rows and search retains its route', () => {
   const read = { ...operation('independent_read_file', 'independent:primary:read'), path: 'src/a.js', title: '模型1 · 读取文件' };
   const search = { ...operation('independent_search_text', 'independent:advisor:search'), title: '模型2 · 搜索文本' };
   const listing = { ...operation('independent_list_directory', 'list', 4), path: 'private/src' };
@@ -201,19 +189,63 @@ test('independent candidate reads and listings show concise notes and search ret
   const failed = operation('independent_search_text', 'failed', 4, 'failed');
   const write = operation('independent_write_file', 'write', 4);
   const rows = presentation.messageDisplayEntries({ content: '已核对。', operations: [read, search, listing, active, failed, write] });
-  assert.deepEqual(rows.map(row => row.type === 'file-read-note' ? row.text : row.text ?? row.operation?.id ?? [row.type, ...row.entries.map(entry => entry.operation.id)]),
-    ['已读取 a.js。', 'independent:advisor:search', '已核对。', '已查看目录 src。', ['steps', 'failed', 'write']]);
-  assert.equal(rows[1].operation, search);
+  assert.deepEqual(rows.map(row => row.text ?? row.entries.map(item => item.operation.id)),
+    [['independent:primary:read', 'independent:advisor:search'], '已核对。', ['list', 'active', 'failed', 'write']]);
+  assert.equal(rows[0].entries[1].operation, search);
+  assert.equal(readActivity(read).targets[0].text, 'a.js');
+  assert.equal(readActivity(listing).targets[0].text, 'src');
 });
 
-test('candidate diagnostics keep their original order around concise read notes', () => {
+test('candidate diagnostics keep their original order around native reads', () => {
   const operations = [operation('independent_model_adapter', 'adapter'),
     operation('independent_skill_open', 'open'), { ...operation('independent_read_file', 'read'), path: 'src/index.js' },
     operation('independent_skill_search', 'search'), operation('independent_skill_open', 'failed', 0, 'failed'),
     operation('run_command', 'cmd')];
   const rows = presentation.messageDisplayEntries({ content: '', operations });
   assert.deepEqual(rows.map(row => row.text ?? row.operation?.id ?? [row.type, ...row.entries.map(entry => entry.operation.id)]),
-    [['steps', 'adapter', 'open'], '已读取 index.js。', ['steps', 'search', 'failed', 'cmd']]);
+    [['steps', 'adapter', 'open', 'read', 'search', 'failed', 'cmd']]);
+});
+
+test('groups use natural language and remember manual choices through progress and regrouping', () => {
+  const read = { operation: operation('read_file', 'file') };
+  const command = { operation: operation('run_command', 'cmd', 0, 'running') };
+  const entries = [command, read];
+  const choices = new Map();
+  assert.equal(groupHeading(entries).caption, '已读取文件 运行了命令');
+  assert.equal(groupHeading([command, command]).caption, '运行了命令');
+  const state = activityGroupState(entries, true, choices);
+  assert.equal(state.open, true);
+  assert.equal(activityGroupState(entries, false, choices).open, false);
+  choices.set(state.key, false);
+  assert.equal(activityGroupState(entries, true, choices).open, false);
+  command.operation.status = 'failed';
+  assert.equal(groupHeading(entries).issues, '失败');
+  choices.set(state.key, true);
+  assert.equal(activityGroupState(entries, false, choices).open, true);
+  assert.equal(activityGroupState([read, command], false, choices).open, false);
+  assert.equal(activityGroupState(entries, false, new Map([['row:cmd', true]])).open, true);
+});
+
+test('directory and browser groups name their actual subject and failed reads never claim success', () => {
+  const rows = (...names) => names.map((name, i) => ({ operation: operation(name, String(i)) }));
+  assert.equal(groupHeading(rows('list_directory', 'independent_list_directory')).caption, '已查看目录');
+  assert.equal(groupHeading(rows('browser_read', 'browser_snapshot')).caption, '已读取网页');
+  assert.equal(groupHeading(rows('inspect_path', 'run_command')).caption, '已检查路径 运行了命令');
+  assert.equal(groupHeading(rows('list_directory', 'run_command', 'read_file')).caption, '已读取文件 运行了命令');
+  const failures = rows('read_file', 'read_files');
+  for (const row of failures) row.operation.status = 'failed';
+  assert.equal(groupHeading(failures).caption, '未能读取文件');
+});
+
+test('recorded aliases preserve command details and known incomplete file targets without inventing links', () => {
+  for (const name of ['takeover_run_command', 'independent_run_command', 'subagent.run_command']) {
+    const cmd = { ...operation(name, 'real', 0, 'succeeded', 'Get-Content sample.md'), exitCode: 0 };
+    assert.equal(presentation.transcriptToolKind(name), 'command');
+    assert.deepEqual(presentation.operationSummary(cmd), { caption: '已运行', preview: cmd.detail });
+  }
+  const partial = { ...operation('read_files', 'partial'), readPaths: ['one.txt', 'invalid\nname'], incompleteRead: true };
+  assert.deepEqual(readActivity(partial).targets, [{ text: 'one.txt', path: 'one.txt' }]);
+  assert.equal(groupHeading([{ operation: partial }]).issues, '部分读取未完成');
 });
 
 test('a compacted event records the mode and real metrics once at its original position', () => {
