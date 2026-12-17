@@ -638,7 +638,9 @@ export function operationCaption(operation, narrative = false) {
     const suffix = { failed: '失败', cancelled: '已停止', interrupted: '已中断' }[operation.status] || '';
     return title + (suffix ? ' · ' + suffix : '');
   }
-  const verb = actionLabels[operation.name] || (['skill_use', 'skill_open'].includes(operation.name) ? operation.title || '使用 Skill' : '');
+  if (operation.name === 'skill_open' && operation.status === 'succeeded') return '已读取技能说明';
+  if (operation.name === 'skill_use' || operation.name === 'skill_read_instruction') return '已读取技能说明';
+  const verb = actionLabels[operation.name] || '';
   const title = verb || operation.title || operation.name || '操作';
   if (operation.status === 'running') return title.startsWith('正在') ? title : '正在' + title;
   if (operation.status === 'succeeded') {
@@ -691,6 +693,6 @@ export function operationSummary(operation) {
 }
 
 export function usedSkillNames(operations = []) {
-  return [...new Set(operations.filter(item => ['skill_use', 'skill_open'].includes(item.name) && item.status === 'succeeded')
+  return [...new Set(operations.filter(item => item.name === 'skill_applied' && item.status === 'succeeded')
     .map(item => item.detail?.trim()).filter(Boolean))];
 }

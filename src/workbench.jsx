@@ -1,3 +1,4 @@
+import { skillDisplayName } from '../electron/skill-presentation.mjs';
 import modelCapabilities from '../electron/model-capabilities.cjs';
 import appIcon from '../build/icon.png';
 const { connectionCapability, compatibleEffort } = modelCapabilities;
@@ -15,7 +16,7 @@ import { oneDark } from '@codemirror/theme-one-dark';
 import ExcelJS from 'exceljs';
 import {
   Bell, Copy, SquarePen, PencilLine, Settings, ArrowDownToLine, ArrowLeft, ArrowRight, ArrowRightLeft, ArrowUp, BookOpen, Braces, Check, ChevronDown,
-  ChevronLeft, ChevronRight, CircleAlert, Columns3, Crop, FileCode2,
+  ChevronLeft, ChevronRight, CircleAlert, Info, Columns3, Crop, FileCode2,
   FileImage, FilePlus2, FileSpreadsheet, Files, FolderOpen, Image as ImageIcon, Library,
   GitBranch, Pin, Archive, CalendarClock, ListPlus, LoaderCircle, MessageSquare, MessageSquarePlus, Paperclip, Paintbrush, Reply,
   PanelBottom, PanelRight, FolderClosed, Pause, Play, Plus, RotateCcw, RotateCw, Save, Search, Send, Sheet,
@@ -25,6 +26,8 @@ import { parseCsv, stringifyCsv } from './lib/csv.js';
 import { WORK_MODES, workMode } from './lib/modes.js';
 import { MAX_CHAT_IMAGES, prepareChatImage } from './lib/chat-images.js';
 import { clipboardFiles } from './lib/clipboard-files.js';
+import { classifyDroppedItems } from './lib/chat-drop.js';
+import attachmentErrors from '../electron/chat-attachment-errors.cjs';
 import { sameLocation, recordLocation, findLocation } from './lib/navigation.js';
 import { Dashboard, ModeIcon, RecentPanel } from './components/workbench-panels.jsx';
 import { DesktopWorkbenchPanel } from './components/desktop-workbench-panel.jsx';
@@ -112,6 +115,8 @@ function readableError(error) {
   return String(error?.message || error || '操作失败。').replace(/^Error invoking remote method '[^']+': /, '');
 }
 
+const { formatChatAttachmentError } = attachmentErrors;
+
 function executorRouteStatus(request) {
   if (!request) return '';
   const pending = Boolean(request.pendingModel);
@@ -185,23 +190,6 @@ const codePathKey = filePath => filePath?.replaceAll('\\', '/').toLowerCase();
 function firstMessageTitle(messages) {
   const first = messages.find(item => item.role === 'user');
   return (first?.content?.trim() || first?.attachments?.[0]?.name || first?.images?.[0]?.name || first?.contextName || '新对话').replace(/[\r\n]+/g, ' ').slice(0, 40);
-}
-
-function findAutomaticSkill(content, skills) {
-  const value = String(content || '').toLocaleLowerCase();
-  if (!value || !Array.isArray(skills)) return null;
-  const aliases = [
-    ['pdf', /(pdf|文档阅读|页面渲染)/i],
-    ['documents', /(word|docx|文档|合同|报告)/i],
-    ['spreadsheets', /(表格|excel|xlsx|csv|数据)/i],
-    ['presentations', /(ppt|pptx|演示文稿|幻灯片)/i],
-    ['browser', /(浏览器|网页|网站|页面|链接|网址)/i],
-    ['computer-use', /(电脑操控|鼠标|键盘|桌面应用)/i],
-    ['visualize', /(图表|可视化|绘图|趋势图)/i],
-  ];
-  const alias = aliases.find(([, pattern]) => pattern.test(value))?.[0];
-  if (!alias) return null;
-  return skills.find((skill) => `${skill.id} ${skill.name} ${skill.description}`.toLocaleLowerCase().includes(alias)) || null;
 }
 
 function App() {
@@ -278,7 +266,7 @@ function App() {
   const [scheduledBackgroundBusy, setScheduledBackgroundBusy] = useState(false);
   const [selectedSkill, setSelectedSkill] = useState(null);
   const [activeSkill, setActiveSkill] = useState(null);
-  const [notice, setNotice] = useState('');
+  const [notice, setNotice] = useState(null);
   const [apiState, setApiState] = useState('configured');
   const railCollapsed = preferences.railCollapsed;
   const navigationPanelVisible = preferences.showNavigationPanel !== false;
@@ -450,6 +438,7 @@ function App() {
   });
   const setSendMode = (value) => updateChat(() => ({ mode: value }));
   const [fileContext, setFileContext] = useState(null);
+  const [folderAttachments, setFolderAttachments] = useState([]);
   const [imageAttachments, setImageAttachments] = useState([]);
   const [attachments, setAttachments] = useState([]);
   const [pendingAttachments, setPendingAttachments] = useState([]);
@@ -566,11 +555,12 @@ function App() {
         imageAttachments: canShareContext ? saved?.imageAttachments || [] : [],
         attachments: canShareContext ? saved?.attachments || [] : [],
         fileContext: canShareContext ? saved?.fileContext || null : null,
+        folderAttachments: canShareContext ? saved?.folderAttachments || [] : [],
         activeSkill: canShareContext && canUseSkill(preferences, saved?.activeSkill) ? saved.activeSkill : null,
       };
       composerSnapshotRef.current = { id, scope, contextAccess: preferences.contextAccess, value };
       setImageAttachments(value.imageAttachments); setAttachments(value.attachments);
-      setFileContext(value.fileContext); setActiveSkill(value.activeSkill);
+      setFileContext(value.fileContext); setFolderAttachments(value.folderAttachments); setActiveSkill(value.activeSkill);
       attachmentGeneration.current++;
       if (attachmentJobs.current.size) {
         for (const job of attachmentJobs.current.values()) {
@@ -582,7 +572,7 @@ function App() {
       }
       setFileDragActive(false); dragDepth.current = 0;
     } else {
-      previous.value = { imageAttachments, attachments, fileContext, activeSkill };
+      previous.value = { imageAttachments, attachments, fileContext, folderAttachments, activeSkill };
     }
     for (const key of composerBuffersRef.current.keys()) {
       const chatId = key.slice(key.lastIndexOf('\0') + 1);
@@ -659,9 +649,16 @@ function App() {
     }).catch(() => {});
   }), []);
 
-  const showNotice = useCallback((message) => {
-    setNotice(message);
-    window.setTimeout(() => setNotice((current) => current === message ? '' : current), 3400);
+  const showNotice = useCallback((value) => {
+    const raw = String(value || '').trim();
+    if (!raw) return;
+    const failed = /失败|已拒绝|无法|不允许|不可用|超出|未完成|未能|失效|错误|不存在/u.test(raw) || !/\p{Script=Han}/u.test(raw);
+    const success = !failed && /^(?:已完成|已保存|已添加|已复制|已登记|已启用|已停用|已取消|已使用)/u.test(raw);
+    const hasTechnicalError = failed && (!/\p{Script=Han}/u.test(raw) || /\b(?:Error|ENOENT|EPERM|EACCES|ETIMEDOUT|TypeError)\b|[A-Za-z]:\\|https?:\/\//u.test(raw));
+    const next = { tone: failed ? 'error' : success ? 'success' : 'info',
+      text: hasTechnicalError ? '操作未完成，请检查设置、权限或所选文件。' : raw, detail: hasTechnicalError ? raw : '' };
+    setNotice(next);
+    window.setTimeout(() => setNotice(current => current === next ? null : current), failed ? 9000 : 3400);
   }, []);
 
   const draftOptimization = useDraftOptimization({
@@ -708,6 +705,19 @@ function App() {
     }).catch((error) => { if (mounted) showNotice(readableError(error)); });
     return () => { mounted = false; };
   }, [showNotice, setChatDraft]);
+
+  useEffect(() => {
+    if (!appState || !library) return;
+    const frame = requestAnimationFrame(() => {
+      const input = composerInputRef.current;
+      if (input?.getClientRects().length && !input.disabled) {
+        window.scodex.reportWorkbenchReady().then(ready => {
+          if (ready) document.documentElement.dataset.workbenchReady = 'true';
+        }).catch(() => {});
+      }
+    });
+    return () => cancelAnimationFrame(frame);
+  }, [Boolean(appState), Boolean(library), currentChat?.id]);
 
   useEffect(() => {
     if (!library || !appState || library.activeId || chatDraftRef.current) return;
@@ -982,6 +992,13 @@ function App() {
         setPreferences(saved);
         setActiveSkill((current) => saved.contextAccess !== 'chat-only' && canUseSkill(saved, current) ? current : null);
         if (update.contextAccess === 'chat-only') setFileContext(null);
+        if (Object.hasOwn(update, 'preferLocalModel')) {
+          const state = await window.scodex.getAppState();
+          setAppState(current => ({ ...current, connection: state.connection, cloudConnection: state.cloudConnection,
+            localModelActive: state.localModelActive, localModelAvailable: state.localModelAvailable, model: state.model,
+            endpoint: state.connection.baseUrl, profile: state.connection.name, hasCredential: state.hasCredential }));
+          setApiState(state.hasCredential ? 'configured' : 'missing');
+        }
         return saved;
       } catch (error) { showNotice(readableError(error)); return null; }
     });
@@ -1441,7 +1458,7 @@ function App() {
       return;
     }
     const buffer = composerSnapshotRef.current?.value;
-    if (pending && (pending.draft?.trim() || buffer?.attachments.length || buffer?.imageAttachments.length || buffer?.fileContext || buffer?.activeSkill)) {
+    if (pending && (pending.draft?.trim() || buffer?.attachments.length || buffer?.imageAttachments.length || buffer?.fileContext || buffer?.folderAttachments?.length || buffer?.activeSkill)) {
       showNotice('请先处理现有的新聊天草稿，再带入团队任务。');
       return;
     }
@@ -1553,6 +1570,7 @@ function App() {
     const result = applyConversationAction(libraryRef.current, { type, id, value }, {
       runningIds: [...activeRequestsRef.current.values()].map(r => r.conversationId), projects: appState?.projects || [], activeProjectId: appState?.activeProjectId || '',
     });
+    if (result.created) await window.scodex.inheritSkillPrivacy(id, result.created.id);
     setLibrary(result.library);
     await window.scodex.saveHistory(result.library);
     if (result.created) { if (result.library.activeId === result.created.id) setChatDraft(null); navigateView('assistant'); }
@@ -1590,6 +1608,7 @@ function App() {
     const { chat, project } = await prepareContextTarget(kind, id);
     if (action === 'attach:conversation') {
       if (!chat) throw Error('请选择一条聊天记录。');
+      await window.scodex.assertChatShareable(chat.id);
       const content = conversationText(chat, project);
       setFileContext({ path: `聊天记录/${chat.title || '未命名聊天'}.md`, kind: 'conversation', content,
         fileContextMeta: { kind: 'conversation', sourceResolved: Boolean(content.trim()), truncated: false } });
@@ -1611,6 +1630,10 @@ function App() {
       setFileContext({ path: 'Scodex 工作台', kind: 'workbench', content,
         fileContextMeta: { kind: 'workbench', sourceResolved: false, truncated: false } });
       showNotice('工作台状态已附加，发送时才提交给当前模型');
+    } else if (action === 'attach:choose-folder') {
+      const selectedFor = activeComposerId();
+      const folder = await window.scodex.chooseFolderAttachment();
+      if (folder && selectedFor === activeComposerId()) await receiveChatDrop({ files: [], folders: [folder] });
     } else if (action === 'attach:file') {
       await attachSelectedFile(CHAT_ATTACHMENT_FILTERS);
     } else if (action === 'attach:image') {
@@ -1706,10 +1729,11 @@ function App() {
       ...(kind === 'chat' ? [row('attach:conversation','聊天记录','chat',{disabled:attachDisabled,reason:attachReason})] : []),
       ...(contextProject?.path ? [row('attach:folder','项目目录清单','folder',{disabled:attachDisabled,reason:attachReason})] : []),
       row('attach:workbench','工作台状态快照','snapshot',{disabled:attachDisabled,reason:attachReason}),
+      row('attach:choose-folder','添加文件夹…','folder',{disabled:attachDisabled,reason:attachReason}),
       row('attach:file','选择文件…','file',{disabled:attachDisabled,reason:attachReason}),
       row('attach:image','选择图片…','image',{disabled:attachDisabled,reason:attachReason}),
     ];
-    const skillRows = enabledSkills.map(skill=>row('attach-skill:'+skill.id,skill.name,'skill',{disabled:attachDisabled,reason:attachReason}));
+    const skillRows = enabledSkills.map(skill=>row('attach-skill:'+skill.id,skillDisplayName(skill),'skill',{disabled:attachDisabled,reason:attachReason}));
     const projectChoices = (prefix,selected) => (appState?.projects||[]).filter(p=>!p.archivedAt).map(p=>row(prefix+p.id,p.name,'project',{checked:p.id===selected}));
     if (contextTarget.variant === 'header') {
       const blocked = unavailable || Boolean(structuralReason);
@@ -2151,7 +2175,7 @@ function App() {
     if (!enabledSkills.some((item) => item.id === skill?.id)) { showNotice('此技能已停用，请在插件设置中启用'); return false; }
     if (!canShareContext) { showNotice('当前为仅对话权限，请先通过输入框左下角更改权限'); return false; }
     setActiveSkill((current) => current?.id === skill.id ? null : skill);
-    showNotice(activeSkill?.id === skill.id ? '已取消本轮技能' : `本轮已选择：${skill.name}`);
+    showNotice(activeSkill?.id === skill.id ? '已取消本轮技能' : '本轮已选择：' + skillDisplayName(skill));
     return true;
   };
 
@@ -2392,7 +2416,7 @@ function App() {
           }
           added = true;
         } catch (error) {
-          if (active()) notify(readableError(error));
+          if (active()) notify(formatChatAttachmentError(error));
         } finally {
           if (queued()) {
             attachmentJobs.current.delete(job.id);
@@ -2408,13 +2432,61 @@ function App() {
     return (await Promise.all(results)).some(Boolean);
   };
 
+  const receiveChatDrop = async ({ files, folders }) => {
+    if (!canShareContext) { showNotice('当前为仅对话权限，请先更改权限'); return; }
+    const chatId = activeComposerId();
+    let canAttachFolders = Boolean(chatId);
+    if (!chatId && folders.length) showNotice('请先打开或新建聊天，再添加文件夹附件。');
+    if (canAttachFolders && [...activeRequestsRef.current.values()].some(request => request.conversationId === chatId)) {
+      showNotice('当前任务仍在运行，请结束后再添加文件夹附件。');
+      canAttachFolders = false;
+    }
+    const generation = attachmentGeneration.current;
+    const nextFolders = [];
+    for (const folder of (canAttachFolders ? folders : [])) {
+      let folderPath = folder.path;
+      try { if (folder.file) folderPath = window.scodex.getPathForFile(folder.file); } catch {}
+      if (!folderPath) {
+        showNotice('无法取得拖入文件夹的本机路径，请从文件管理器重新拖入。');
+        continue;
+      }
+      nextFolders.push({ id: window.crypto.randomUUID(), chatId, path: folderPath, name: folder.name });
+    }
+    if (canAttachFolders && (chatId !== activeComposerId() || generation !== attachmentGeneration.current)) return;
+    const currentFolders = canAttachFolders ? folderAttachments.filter(item => item.chatId === chatId) : [];
+    const seenPaths = new Set(currentFolders.map(item => String(item.path).toLocaleLowerCase()));
+    const deduped = nextFolders.filter(item => {
+      const key = String(item.path).toLocaleLowerCase();
+      if (seenPaths.has(key)) return false;
+      seenPaths.add(key);
+      return true;
+    });
+    if (currentFolders.length + deduped.length > 10) showNotice('每条消息最多添加 10 个文件夹。');
+    const accepted = deduped.slice(0, Math.max(0, 10 - currentFolders.length));
+    if (canAttachFolders && accepted.length) {
+      setFolderAttachments(current => [...current.filter(item => item.chatId !== chatId), ...currentFolders, ...accepted]);
+      showNotice(`已添加 ${accepted.length} 个文件夹；发送时读取当前层级并按需查找本轮技能，不保存目录内容。`);
+    }
+    if (files.length) await attachChatFiles(files);
+  };
+
   const fileDrag = (event, type) => {
     if (!Array.from(event.dataTransfer?.types || []).includes('Files')) return;
     event.preventDefault(); event.stopPropagation();
     if (type === 'enter') { dragDepth.current++; setFileDragActive(true); }
-    if (type === 'over') event.dataTransfer.dropEffect = canShareContext && !storageBusyRef.current ? 'copy' : 'none';
+    if (type === 'over') {
+      const running = [...activeRequestsRef.current.values()].some(request => request.conversationId === activeComposerId());
+      event.dataTransfer.dropEffect = canShareContext && !storageBusyRef.current && !running ? 'copy' : 'none';
+    }
     if (type === 'leave') { dragDepth.current = Math.max(0, dragDepth.current - 1); if (!dragDepth.current) setFileDragActive(false); }
-    if (type === 'drop') { dragDepth.current = 0; setFileDragActive(false); attachChatFiles(event.dataTransfer.files); }
+    if (type === 'drop') {
+      dragDepth.current = 0; setFileDragActive(false);
+      const showDropError = error => showNotice(formatChatAttachmentError(error, 'drop'));
+      try {
+        const dropped = classifyDroppedItems(event.dataTransfer.items, event.dataTransfer.files);
+        void receiveChatDrop(dropped).catch(showDropError);
+      } catch (error) { showDropError(error); }
+    }
   };
 
   const withdrawSteering = async (message) => {
@@ -2456,8 +2528,10 @@ function App() {
     const newDraft = !detached ? chatDraftRef.current : null;
     const targetChat = newDraft || libraryRef.current?.conversations.find(c=>c.id === (targetId || libraryRef.current.activeId));
     if (!targetChat || targetChat.archivedAt) throw Error('聊天不可用，请先恢复归档。');
+    const pendingFolderAttachments = !detached ? folderAttachments.filter(item => item.chatId === targetChat.id) : [];
     const activeRequest = [...activeRequestsRef.current.values()].find((request) => request.conversationId === targetChat.id);
     if (!detached && !retryContent && !replayAction && !handoff && !goalExecution && !workflow && !resuming && String(message || '').trim() === '/plan') {
+      if (pendingFolderAttachments.length) throw Error('请先发送或移除文件夹附件，再切换计划模式。');
       if (activeRequest) throw Error('请在当前回复结束后切换计划模式。');
       if (storageBusyRef.current) throw Error('请在聊天记录保存后切换计划模式。');
       updateChat(chat => ({ planMode: !chat.planMode, draft: '', draftOutputKind: undefined }), targetChat.id);
@@ -2465,7 +2539,7 @@ function App() {
     }
     if (!targetId && !retryContent && !replayAction && !handoff && !goalExecution && !workflow && !activeRequest && String(message || '').trim() === '/confetti') {
       if (preferences.confettiEffects !== true) { showNotice('请先在常规设置中启用彩纸礼炮。'); return; }
-      if (imageAttachments.length || attachments.length || fileContext) { showNotice('请移除附件后再使用彩纸礼炮。'); return; }
+      if (imageAttachments.length || attachments.length || fileContext || pendingFolderAttachments.length) { showNotice('请移除附件后再使用彩纸礼炮。'); return; }
       updateChat(() => ({ draft: '', draftOutputKind: undefined }), targetChat.id);
       previewConfetti();
       return;
@@ -2476,6 +2550,7 @@ function App() {
     if (workflow && activeRequest) throw Error('此聊天仍在运行，待发送内容已保留。');
     if (workflow?.queueItem && targetChat.queuedMessages?.[0]?.id !== workflow.queueItem.id) throw Error('待发送队列已变化。');
     if (activeRequest && !replayAction && !handoff && !goalExecution) {
+      if (pendingFolderAttachments.length) throw Error('当前任务仍在运行；请等它结束后再发送文件夹附件。');
       const steeringText = String(message || '').trim();
       const steeringImages = detached ? [] : imageAttachments;
       const steeringAttachments = detached ? [] : attachments;
@@ -2539,8 +2614,8 @@ function App() {
       if (handoff.executionEnabled && !canShareContext) throw Error('当前权限不允许目标使用项目工具。');
       const activeBufferKey = targetId === libraryRef.current.activeId ? composerSnapshotRef.current?.scope + '\0' + targetId : '';
       const buffers = [...composerBuffersRef.current.entries()].filter(([key]) => key.endsWith('\0' + targetId) && key !== activeBufferKey).map(([, value]) => value);
-      if (targetId === libraryRef.current.activeId) buffers.push({ imageAttachments, attachments, fileContext });
-      if (buffers.some(value => value.imageAttachments?.length || value.attachments?.length || value.fileContext)) throw Error('目标输入栏有待发送附件或文件上下文，请先处理。');
+      if (targetId === libraryRef.current.activeId) buffers.push({ imageAttachments, attachments, fileContext, folderAttachments: pendingFolderAttachments });
+      if (buffers.some(value => value.imageAttachments?.length || value.attachments?.length || value.fileContext || value.folderAttachments?.length)) throw Error('目标输入栏有待发送附件或文件上下文，请先处理。');
       if (handoff.settings.projectId !== targetChat.projectId) throw Error('目标项目已变化，请重新确认。');
       message = prepared.prompt;
     }
@@ -2548,7 +2623,7 @@ function App() {
     if (replay) retryContent = replay.user;
     const targetMessages = replay?.messages || targetChat.messages || [];
     const text = replay ? replay.user.content : String(message || '').trim();
-    const continuation = replay || (!resuming && !detached && (imageAttachments.length || attachments.length || fileContext)) ? null : continuationSource(text, targetMessages, resumeMessageId);
+    const continuation = replay || (!resuming && !detached && (imageAttachments.length || attachments.length || fileContext || pendingFolderAttachments.length)) ? null : continuationSource(text, targetMessages, resumeMessageId);
     if (resuming && !continuation) throw Error('此任务已变化，请从最新的已停止回答接续。');
     if (continuation && targetChat.planMode && continuation.mode !== 'plan') throw Error('请先退出计划模式，再接续原实施任务。');
     if (continuation && !continuation.permissionHandoff) { resuming = true; resumeMessageId = continuation.interrupted.id; }
@@ -2559,6 +2634,8 @@ function App() {
     compactOnly = text === '/compact' && !replay && !handoff && !goalExecution && !workflow;
     const outgoingImages = compactOnly || resuming ? [] : workflow?.queueItem?.images || retryContent?.images || (detached ? [] : imageAttachments);
     const outgoingAttachments = compactOnly || resuming ? [] : workflow?.queueItem?.attachments || retryContent?.attachments || (detached ? [] : attachments);
+    const outgoingFolderAttachments = compactOnly || resuming || detached || retryContent || replayAction || workflow
+      ? [] : pendingFolderAttachments;
     const selection = workflow?.queueItem || (replayAction?.type === 'retry-message' ? retryContent : null) || targetChat;
     const requestSelection = selection.modelSelection;
     const requestArchitecture = selection.modelArchitecture;
@@ -2578,14 +2655,14 @@ function App() {
     const outgoingContextSource = workflow?.queueItem?.fileContext ? workflow.queueItem : retryContent?.fileContext ? retryContent : context;
     const outgoingContext = !compactOnly && !resuming ? workflow?.queueItem?.fileContext || retryContent?.fileContext || formatAttachedContext(context) : '';
     const outgoingContextMeta = outgoingContext ? outgoingContextSource?.fileContextMeta : undefined;
-    if ((!resuming && !text && !outgoingImages.length && !outgoingAttachments.length && !outgoingContext) || attachmentReading.current || storageBusyRef.current || !targetChat) { if (detached) throw Error('工作台正在处理附件或聊天存储，请稍候。'); return; }
+    if ((!resuming && !text && !outgoingImages.length && !outgoingAttachments.length && !outgoingContext && !outgoingFolderAttachments.length) || attachmentReading.current || storageBusyRef.current || !targetChat) { if (detached) throw Error('工作台正在处理附件或聊天存储，请稍候。'); return; }
     if ([...activeRequestsRef.current.values()].some((request) => request.conversationId === targetChat.id)) { if (detached) throw Error('此聊天仍在运行。'); return; }
     if (goalExecution && goalStartError) throw Error(goalStartError);
-    if (!canShareContext && (outgoingImages.length || outgoingAttachments.length || outgoingContext)) { if (detached || replayAction) throw Error('当前为仅对话权限，请先更改权限再重试附件'); showNotice('当前为仅对话权限，请先更改权限再重试附件'); return; }
+    if (!canShareContext && (outgoingImages.length || outgoingAttachments.length || outgoingContext || outgoingFolderAttachments.length)) { if (detached || replayAction) throw Error('当前为仅对话权限，请先更改权限再重试附件'); showNotice('当前为仅对话权限，请先更改权限再重试附件'); return; }
     const outputDraft = !detached && !retryContent && !workflow && !handoff && !goalExecution && text === targetChat.draft.trim() ? getChatOutput(targetChat.draftOutputKind, text) : null;
     const inlineTextOnly = !appState?.localModelActive && !targetChat.planMode && !compactOnly && !resuming && !goalExecution && !handoff
       && (!workflow || workflow.queueItem) && !retryContent?.skillId && !activeSkill && !outgoingImages.length && !outgoingAttachments.length
-      && !outgoingContext && architectureRouting.isInlineTextRequest(text);
+      && !outgoingContext && !outgoingFolderAttachments.length && architectureRouting.isInlineTextRequest(text);
     const requestedMode = compactOnly ? targetChat.mode : inlineTextOnly ? 'answer' : workflow?.mode || continuation?.mode
       || (targetChat.planMode ? 'plan' : retryContent?.mode || outputDraft?.mode || inferWorkMode(text));
     const retryIndex = replay || !retryContent ? targetMessages.length : targetMessages.findIndex(item => item.id === retryContent.userId);
@@ -2594,7 +2671,8 @@ function App() {
     const requestMode = planTurn?.kind === 'confirmed' ? 'code' : planTurn?.kind === 'plan' ? 'plan' : requestedMode;
     if (!replyTo && planTurn?.proposal) replyTo = createReplyReference(planTurn.proposal);
     const availableSkills = newDraft && !composerInWorkspace ? [] : enabledSkills;
-    const automaticSkill = resuming || inlineTextOnly ? null : outputDraft ? availableSkills.find(skill => outputDraft.skills.test(`${skill.id} ${skill.name}`)) : findAutomaticSkill(text, availableSkills);
+    const outputSkills = outputDraft ? availableSkills.filter(skill => outputDraft.skills.test(`${skill.id} ${skill.name}`)) : [];
+    const automaticSkill = !resuming && !inlineTextOnly && outputSkills.length === 1 ? outputSkills[0] : null;
     const executionEnabled = !compactOnly && canShareContext && (continuation ? true : workflow ? workflow.executionEnabled === true : handoff ? handoff.executionEnabled === true : retryContent?.executionEnabled !== false);
     const requestId = resuming ? resumeMessageId : window.crypto.randomUUID();
     const retrySkill = retryContent?.skillId ? enabledSkills.find((item) => item.id === retryContent.skillId) : null;
@@ -2603,7 +2681,9 @@ function App() {
     const outgoingSkill = !compactOnly && canShareContext ? retrySkill || resumedSkill || (outputDraft ? automaticSkill || attachedSkill : (!detached ? attachedSkill : null) || automaticSkill) : null;
     if (!newDraft && !retryContent && targetChat.mode !== requestMode) updateChat(() => ({ mode: requestMode }), targetChat.id);
     const userEntry = { id: `${requestId}-user`, role: 'user', createdAt: workflow?.queueItem?.createdAt || new Date().toISOString(), content: text,
-      ...(workflow?.queueItem ? { queueItemId: workflow.queueItem.id } : {}), executionEnabled, modelMode: requestModelMode, model: requestModel, modelSelection: requestSelection, modelArchitecture: requestArchitecture, reasoningEffort: requestEffort, ...(replyTo ? { replyTo } : {}), ...(outgoingImages.length ? { images: outgoingImages } : {}), ...(outgoingAttachments.length ? { attachments: outgoingAttachments } : {}), skillName: outgoingSkill?.name || '', skillId: outgoingSkill?.id || '', mode: requestMode, contextName: context ? attachedContextName(context) : retryContent?.contextName || '', ...(outgoingContext ? { fileContext: outgoingContext, ...(outgoingContextMeta ? { fileContextMeta: outgoingContextMeta } : {}) } : {}) };
+      ...(workflow?.queueItem ? { queueItemId: workflow.queueItem.id } : {}), executionEnabled, modelMode: requestModelMode, model: requestModel, modelSelection: requestSelection, modelArchitecture: requestArchitecture, reasoningEffort: requestEffort, ...(replyTo ? { replyTo } : {}), ...(outgoingImages.length ? { images: outgoingImages } : {}), ...(outgoingAttachments.length ? { attachments: outgoingAttachments } : {}),
+      ...(outgoingFolderAttachments.length ? { folderAttachments: outgoingFolderAttachments.map(item => ({ name: item.name })) } : {}),
+      skillName: outgoingSkill?.name || '', skillId: outgoingSkill?.id || '', mode: requestMode, contextName: context ? attachedContextName(context) : retryContent?.contextName || '', ...(outgoingContext ? { fileContext: outgoingContext, ...(outgoingContextMeta ? { fileContextMeta: outgoingContextMeta } : {}) } : {}) };
     const assistantEntry = { ...(resuming ? resumeTranscriptMessage(continuation.interrupted) : { id: requestId, role: 'assistant', content: '', pending: true, startedAt: Date.now() }),
       mode: requestMode, executionEnabled, modelMode: requestModelMode, model: requestModel, modelArchitecture: requestArchitecture, runtimeNarrative: true };
     if (compactOnly) { userEntry.contextAction = true; assistantEntry.contextAction = true; }
@@ -2676,6 +2756,7 @@ function App() {
         executionEnabled, scopeProjectId: requestProjectId, workspaceRoot: requestWorkspace } });
     if (goalExecution && !newDraft) updateChat(() => goalPatch, targetChat.id);
     setLiveRequests([...activeRequestsRef.current.values()]);
+    const folderComposerScope = composerSnapshotRef.current?.scope;
     const dispatch = async () => { try {
       const history = priorMessages.filter((item) => includesModelHistory(item) && (item.role === 'user' || item.role === 'assistant') && (item.content || item.error || item.cancelled || item.resumable || item.images?.length || item.attachments?.length || item.fileContext || item.operations?.length))
         .map((item) => ({ id: item.id, role: item.role, content: item.content || '', mode: item.mode, executionEnabled: item.executionEnabled, ...(item.replyTo ? { replyTo: item.replyTo } : {}), ...(item.error ? { error: item.error } : {}), ...(item.cancelled ? { cancelled: true } : {}), ...(item.resumable ? { resumable: true } : {}), ...(item.steering ? { steering: item.steering } : {}), ...(canShareContext ? { images: item.images, attachments: item.attachments, operations: item.operations, fileContext: item.fileContext, fileContextMeta: item.fileContextMeta, fileChanges: item.fileChanges } : {}) }));
@@ -2695,7 +2776,7 @@ function App() {
         model: requestModel,
         modelSelection: requestSelection,
         modelArchitecture: requestArchitecture,
-        prompt: resuming ? '' : text || (outgoingImages.length ? '请描述这些图片。' : outgoingAttachments.length || outgoingContext ? '请查看附加资料。' : ''),
+        prompt: resuming ? '' : text || (outgoingImages.length ? '请描述这些图片。' : outgoingAttachments.length || outgoingContext || outgoingFolderAttachments.length ? '请查看附加资料。' : ''),
         ...(replyTo ? { replyTo } : {}),
         ...(resuming ? { resumeMessageId } : {}),
         ...(workflow?.queueItem ? { queuedMessage: true } : {}),
@@ -2704,13 +2785,22 @@ function App() {
         contextCheckpoint: priorMessages.findLast(item => item.contextCheckpoint)?.contextCheckpoint,
         contextCycle: priorMessages.findLast(item => item.contextCycle)?.contextCycle,
         ...(!compactOnly && !resuming ? { currentHistory: { id: userEntry.id, content: userEntry.content } } : {}),
-        skill: outgoingSkill?.content || '',
         skillId: outgoingSkill?.id || '',
         fileContext: outgoingContext,
         fileContextMeta: outgoingContextMeta,
         images: outgoingImages,
         attachments: outgoingAttachments,
+        droppedFolders: outgoingFolderAttachments.map(item => ({ path: item.path })),
       });
+      if (outgoingFolderAttachments.length && !detached) {
+        const consumed = new Set(outgoingFolderAttachments.map(item => item.id));
+        setFolderAttachments(items => items.filter(item => !consumed.has(item.id)));
+        const snapshot = composerSnapshotRef.current;
+        if (snapshot?.id === targetChat.id && snapshot.scope === folderComposerScope) snapshot.value.folderAttachments = (snapshot.value.folderAttachments || []).filter(item => !consumed.has(item.id));
+        const key = folderComposerScope + '\0' + targetChat.id;
+        const saved = composerBuffersRef.current.get(key);
+        if (saved) composerBuffersRef.current.set(key, { ...saved, folderAttachments: (saved.folderAttachments || []).filter(item => !consumed.has(item.id)) });
+      }
     } catch (error) {
       if (activeRequestsRef.current.has(requestId)) {
         queueContinuationRef.current.delete(targetChat.id);
@@ -2756,7 +2846,9 @@ function App() {
     if ((currentChat.queuedMessages?.length || 0) + Number(Boolean(currentRequest?.queueItem)) + (currentRequest?.steeringItems.size || 0) >= MAX_QUEUED_MESSAGES) {
       throw Error('待发送消息与补充需求共可保留 20 条。');
     }
-    if (!canShareContext && (imageAttachments.length || attachments.length || fileContext)) throw Error('当前为仅对话权限，请先更改权限再附加本机内容。');
+    const queuedFolderAttachments = folderAttachments.filter(item => item.chatId === currentChat.id);
+    if (queuedFolderAttachments.length) throw Error('文件夹附件不能加入运行中任务的队列，请等待当前任务结束后单独发送。');
+    if (!canShareContext && (imageAttachments.length || attachments.length || fileContext || queuedFolderAttachments.length)) throw Error('当前为仅对话权限，请先更改权限再附加本机内容。');
     const queuedContext = formatAttachedContext(fileContext);
     if (queuedContext.length > 1_048_576 || queuedContext.includes('\0')) throw Error('附加的文件上下文过长或无效。');
     const inlineTextOnly = !appState?.localModelActive && !imageAttachments.length && !attachments.length && !queuedContext
@@ -2773,6 +2865,7 @@ function App() {
     setFileContext(null);
   };
   const queueCurrentDraft = () => {
+    if (folderAttachments.some(item => item.chatId === currentChat?.id)) { showNotice('文件夹附件不能加入运行中任务的队列，请等待当前任务结束后单独发送。'); return; }
     if (!(prompt.trim() || imageAttachments.length || attachments.length || fileContext)) return;
     try { enqueueMessage(); } catch (error) { showNotice(readableError(error)); }
   };
@@ -2800,7 +2893,7 @@ function App() {
     if (workflowBusyRef.current || !canShareContext) throw Error('请先启用完全访问并等待当前工作流提交完成。');
     const chat = libraryRef.current?.conversations.find(item => item.id === currentChat?.id);
     if (!canImplementPlan(chat, messageId)) throw Error('计划已变化，请重新核对最新计划。');
-    if (chat.draft || imageAttachments.length || attachments.length || fileContext) throw Error('请先处理当前草稿或附件，再执行计划。');
+    if (chat.draft || imageAttachments.length || attachments.length || fileContext || folderAttachments.some(item => item.chatId === chat.id)) throw Error('请先处理当前草稿或附件，再执行计划。');
     if (storageBusyRef.current || settingsDialogOpen || modelDialogOpen || messageEditor || actionDialog) throw Error('请先处理当前对话框或存储操作。');
     workflowBusyRef.current = true; setWorkflowBusy(true);
     try {
@@ -2830,8 +2923,17 @@ function App() {
     const project = appState?.projects?.find(p => p.id === source?.projectId);
     if (!source || source.archivedAt || source.projectId && (!project || project.archivedAt)) throw Error('来源任务或项目不可用。');
     const runningIds = [...activeRequestsRef.current.values()].map(r => r.conversationId);
-    if (action === 'list') return listTasks(libraryRef.current, appState.projects, runningIds, input);
-    if (action === 'read') return readTask(libraryRef.current, appState.projects, runningIds, input);
+    await window.scodex.assertChatShareable(input.sourceId, input.conversationId);
+    if (action === 'list') {
+      const library = libraryRef.current;
+      const shareable = new Set(await window.scodex.shareableChatIds(library.conversations.map(chat => chat.id)));
+      return listTasks({ ...library, conversations: library.conversations.filter(chat => shareable.has(chat.id)) }, appState.projects, runningIds, input);
+    }
+    if (action === 'read') {
+      const value = readTask(libraryRef.current, appState.projects, runningIds, input);
+      await window.scodex.assertChatShareable(input.sourceId, input.conversationId);
+      return value;
+    }
     if (action !== 'send') throw Error('不支持此协作操作。');
     if (settingsDialogOpen || actionDialog || projectDialogOpen || messageEditor || attachmentReading.current) throw Error('请先完成设置、编辑或附件处理后再发送交接。');
     const settings = await window.scodex.getCollaborationSettings(input.conversationId);
@@ -3079,6 +3181,8 @@ function App() {
     const source = current.conversations.find(chat => chat.id === chatId);
     if (!source || source.archivedAt || appState?.projects?.some(project => project.id === source.projectId && project.archivedAt)) throw Error('请先恢复来源聊天。');
     const created = forkChatAtMessage(source, messageId);
+    await window.scodex.inheritSkillPrivacy(chatId, created.id);
+    if (libraryRef.current !== current) throw Error('聊天列表已变化，请重新分支。');
     const next = { ...current, activeId: detached ? current.activeId : created.id, conversations: [created, ...current.conversations] };
     setLibrary(next);
     if (!detached) setChatDraft(null);
@@ -3376,8 +3480,10 @@ function App() {
       navigateView('settings');
     }
   };
-  const useSelectedText = (target) => {
+  const useSelectedText = async (target) => {
     if (!selectionAction?.text) return;
+    try { if (currentChat?.id) await window.scodex.assertChatShareable(currentChat.id); }
+    catch (error) { showNotice(readableError(error)); return; }
     const quote = selectionAction.text.split(/\r?\n/).map(line => '> ' + line).join('\n');
     const currentDraft = target === 'main' ? (currentChat?.draft || '').trimEnd() : '';
     const next = [currentDraft, quote].filter(Boolean).join('\n\n');
@@ -3412,7 +3518,7 @@ function App() {
   const openCalculator = () => window.scodex.openCalculator().catch(error => showNotice(readableError(error)));
   const conversationGuide = messages.length || queuedMessages?.length ? 'conversation' : 'create';
   const guideSection = activeView === 'recent' ? 'manage' : activeView === 'assistant' && currentChat && conversationGuide;
-  const workflowGuide = appState && library && guideSection && !preferences.dismissedWorkflowGuides?.includes(guideSection)
+  const workflowGuide = appState && library && guideSection && guideSection !== 'create' && !preferences.dismissedWorkflowGuides?.includes(guideSection)
     ? <WorkflowGuidePrompt key={guideSection} section={guideSection}
         onOpen={() => setWorkbenchHelp({ action: 'help-docs', guideSection })}
         onDismiss={async origin => {
@@ -3486,7 +3592,7 @@ function App() {
 
         {activeView === 'assistant' && (
           <section className={`assistant-view task-chat-view ${messages.length === 0 ? 'assistant-view-empty' : ''}`} onDragEnter={(event) => fileDrag(event, 'enter')} onDragOver={(event) => fileDrag(event, 'over')} onDragLeave={(event) => fileDrag(event, 'leave')} onDrop={(event) => fileDrag(event, 'drop')}>
-            {fileDragActive && <div className="chat-file-drop-overlay" role="status"><div><Files size={36} /><strong>{!canShareContext ? '请先更改权限' : storageBusy ? '请等待聊天存储更新完成' : '松开即可添加'}</strong><span>文件将添加到当前消息</span></div></div>}
+            {fileDragActive && <div className="chat-file-drop-overlay" role="status"><div><Files size={36} /><strong>{!canShareContext ? '请先更改权限' : storageBusy ? '请等待聊天存储更新完成' : [...activeRequestsRef.current.values()].some(request => request.conversationId === currentChat?.id) ? '请等当前任务结束' : '松开即可添加'}</strong><span>文件和文件夹将作为本条消息的待发送附件</span></div></div>}
             <MessageTimeline ref={messageTimelineRef} conversationId={currentChat?.id} messages={displayMessages}>
               {messages.length === 0 && !queuedMessages?.length ? (
                 <Dashboard draft={Boolean(chatDraft)} onScene={openHomeScene} projectName={currentProject?.name} onProject={currentProject ? revealWorkspace : undefined} onCalculator={openCalculator} showSuggestions={preferences.homeSuggestions} onSuggestion={(suggestion) => { setPrompt((current) => [current.trimEnd(), suggestion].filter(Boolean).join('\n\n')); requestAnimationFrame(() => composerInputRef.current?.focus()); }} />
@@ -3560,11 +3666,13 @@ function App() {
               <div className="composer-box">
                 <input ref={attachmentInputRef} type="file" multiple className="visually-hidden" aria-label="选择聊天附件" disabled={!canShareContext || storageBusy || attachmentLoading} onChange={(event) => { attachChatFiles(event.target.files); event.target.value = ''; }} />
                 <input ref={imageInputRef} type="file" accept="image/jpeg,image/png,image/webp" multiple className="visually-hidden" aria-label="选择聊天图片" disabled={!canShareContext || storageBusy || attachmentLoading} onChange={(event) => { attachChatImages(event.target.files); event.target.value = ''; }} />
-                {(attachments.length > 0 || imageAttachments.length > 0 || fileContext) && <ComposerAttachmentDisclosure
+                {(attachments.length > 0 || imageAttachments.length > 0 || fileContext || folderAttachments.some(item => item.chatId === currentChat?.id)) && <ComposerAttachmentDisclosure
                   key={currentChat?.id || 'composer'}
                   attachments={attachments}
                   images={imageAttachments}
                   fileContext={fileContext}
+                  folderAttachments={folderAttachments.filter(item => item.chatId === currentChat?.id)}
+                  onRemoveFolder={(id) => setFolderAttachments(items => items.filter(item => item.id !== id))}
                   onRemoveAttachment={(index) => setAttachments((items) => items.filter((_, i) => i !== index))}
                   onRemoveImage={(index) => setImageAttachments((items) => items.filter((_, i) => i !== index))}
                   onRemoveContext={() => setFileContext(null)}
@@ -3577,7 +3685,7 @@ function App() {
                   </div>)}
                 </div>}
                 {loadingDraftKey === screenshotDraft && !pendingAttachments.length && <p className="composer-handoff-status" role="status">正在准备附件</p>}
-                {activeSkill && <div className="composer-reply composer-skill-target"><BookOpen size={15} aria-hidden="true" /><span><strong>{activeSkill.name}</strong></span><button type="button" className="icon-button small" aria-label={'移除本轮技能 ' + activeSkill.name} title="移除本轮技能" onClick={() => setActiveSkill(null)}><X size={14} /></button></div>}
+                {activeSkill && <div className="composer-reply composer-skill-target"><BookOpen size={15} aria-hidden="true" /><span><strong>{skillDisplayName(activeSkill)}</strong></span><button type="button" className="icon-button small" aria-label={'移除本轮技能 ' + skillDisplayName(activeSkill)} title="移除本轮技能" onClick={() => setActiveSkill(null)}><X size={14} /></button></div>}
                 {replyTarget && <div className="composer-reply" role="status"><Reply size={15} aria-hidden="true" /><span><strong>回复{replyTarget.role === 'user' ? '用户消息' : '助手消息'}</strong><small>{replyTarget.excerpt}</small></span><button type="button" className="icon-button small" aria-label="取消回复" title="取消回复" onClick={() => updateChat(() => ({ replyTo: undefined }))}><X size={14} /></button></div>}
                 {summaryOutput && <div className="composer-reply composer-output-target" role="status"><FilePlus2 size={15} aria-hidden="true" /><span><strong>创建{summaryOutput.label}</strong></span><button type="button" className="icon-button small" aria-label="取消创建意图" title="取消创建意图" onClick={() => updateChat(() => ({ draftOutputKind: undefined }))}><X size={14} /></button></div>}
                 <div className="composer-draft-field" data-draft-action={draftOptimization.shown ? 'true' : undefined}
@@ -3682,7 +3790,7 @@ function App() {
                           <button type="button" className="send-button steering-send-button" aria-label="提交运行中补充" title="补充到当前任务" disabled={storageBusy || workflowBusy || attachmentLoading} onClick={() => { composerInputRef.current?.focus(); sendMessage().catch(error => showNotice(readableError(error))); }}><ArrowUp size={17} /></button>
                         </>}
                         <button type="button" className="send-button stop-button" aria-label="停止生成" title="停止生成" disabled={workflowBusy} onClick={() => { composerInputRef.current?.focus(); cancelRequest(); }}><span className="stop-square" aria-hidden="true" /></button>
-                      </> : <button type="button" className="send-button" aria-label="发送消息" title={preferences.sendShortcut === 'enter' ? 'Enter 发送 · Shift Enter 换行' : 'Ctrl Enter 发送'} disabled={draftOptimization.working || storageBusy || workflowBusy || attachmentLoading || draftSubmitting || !(prompt.trim() || imageAttachments.length || attachments.length || fileContext)} onClick={() => { composerInputRef.current?.focus(); sendMessage().catch(error => showNotice(readableError(error))); }}><ArrowUp size={18} /></button>}
+                      </> : <button type="button" className="send-button" aria-label="发送消息" title={preferences.sendShortcut === 'enter' ? 'Enter 发送 · Shift Enter 换行' : 'Ctrl Enter 发送'} disabled={draftOptimization.working || storageBusy || workflowBusy || attachmentLoading || draftSubmitting || !(prompt.trim() || imageAttachments.length || attachments.length || fileContext || folderAttachments.some(item => item.chatId === currentChat?.id))} onClick={() => { composerInputRef.current?.focus(); sendMessage().catch(error => showNotice(readableError(error))); }}><ArrowUp size={18} /></button>}
                     </div>
                   </div>
                 </div>
@@ -3818,7 +3926,8 @@ function App() {
         onAction={runToolAction} onSelectChat={openPaletteChat} onClose={() => setCommandOpen(false)} />}
       {collaborationSource && library && <TaskCollaborationDialog library={library} projects={appState?.projects || []} runningIds={liveRequests.map(r => r.conversationId)} sourceId={collaborationSource} canExecute={canShareContext} onClose={() => setCollaborationSource('')}
         onSubmit={input => collaborationActionRef.current({ action: 'send', input: { ...input, sourceId: collaborationSource } })}
-        onReference={target => {
+        onReference={async target => {
+          await window.scodex.assertChatShareable(collaborationSource, target.id);
           const source = libraryRef.current.conversations.find(c => c.id === collaborationSource);
           if (!source || source.archivedAt || storageBusyRef.current) throw Error('来源任务已不可用。');
           const message = target.messages.findLast(m => m.role === 'assistant' && m.content) || target.messages.findLast(m => m.content);
@@ -3828,7 +3937,11 @@ function App() {
           updateChat(() => ({ draft }), source.id); showNotice('已追加到当前任务草稿');
         }}/ >}
       {projectDialogOpen && <ProjectCreateDialog showPathField={!projectDialogSource.current} onChooseFolder={window.scodex.chooseProjectFolder} onCreate={createProject} onClose={closeProjectDialog} />}
-      {notice && <div className="toast" role="status"><Check size={15} />{notice}<button className="icon-button small" aria-label="关闭提示" onClick={() => setNotice('')}><X size={14} /></button></div>}
+      {notice && <div className="toast" role={notice.tone === 'error' ? 'alert' : 'status'} data-tone={notice.tone}>
+        {notice.tone === 'error' ? <CircleAlert size={15} aria-hidden="true" /> : notice.tone === 'success' ? <Check size={15} aria-hidden="true" /> : <Info size={15} aria-hidden="true" />}
+        <div>{notice.text}{notice.detail && <details><summary>查看技术详情</summary><code>{notice.detail}</code></details>}</div>
+        <button className="icon-button small" aria-label="关闭提示" onClick={() => setNotice(null)}><X size={14} /></button>
+      </div>}
       {selectionAction && <div className="selected-text-actions" role="toolbar" aria-label="选中文字操作" style={{ left: selectionAction.x, top: selectionAction.y }} onMouseDown={event => event.preventDefault()}>
         <button type="button" onClick={() => useSelectedText('main')}><MessageSquarePlus size={16} />添加到对话</button>
         <button type="button" onClick={() => useSelectedText('side')}><MessageSquare size={16} />在侧边聊天中提问</button>
@@ -3895,21 +4008,24 @@ function ChatFileCard({ file, onRemove }) {
   return <div className="chat-file-card" title={description}><div className="chat-file-icon"><Files size={20} /></div><div><strong>{file.name}</strong><small>{formatSize(file.size)} · {status}</small></div>{onRemove && <button type="button" aria-label={`移除附件 ${file.name}`} title="移除附件" onClick={onRemove}><X size={14} /></button>}</div>;
 }
 
-function MessageAttachmentDisclosure({ attachments = [], images = [] }) {
-  if (!attachments.length && !images.length) return null;
-  const preview = attachments.map((item) => item.name).filter(Boolean);
-  const label = preview.length > 1 ? `${preview[0]} 等 ${attachments.length} 项` : preview[0] || `${attachments.length} 项附件`;
+function MessageAttachmentDisclosure({ attachments = [], images = [], folderAttachments = [] }) {
+  if (!attachments.length && !images.length && !folderAttachments.length) return null;
+  const names = [...attachments.map(item => item.name), ...folderAttachments.map(item => item.name)].filter(Boolean);
+  const label = names.length > 1 ? `${names[0]} 等 ${names.length} 项` : names[0] || `${names.length} 项附件`;
   return <>
     <MessageImageGallery images={images} inline />
-    {attachments.length > 0 && <details className="message-attachment-disclosure" aria-label="已发送附件">
-      <summary aria-label={`消息附件 ${attachments.length} 项：${label}`} title={label}>
+    {(attachments.length > 0 || folderAttachments.length > 0) && <details className="message-attachment-disclosure" aria-label="已发送附件">
+      <summary aria-label={`消息附件 ${names.length} 项：${label}`} title={label}>
         <Paperclip size={16} aria-hidden="true" />
         <span className="message-attachment-name">{label}</span>
-        <small>{attachments.length} 项</small>
+        <small>{names.length} 项</small>
         <ChevronRight size={15} className="message-attachment-chevron" aria-hidden="true" />
       </summary>
       <div className="message-attachment-details" aria-label="附件详情">
-        <div className="message-file-list" aria-label="已发送文件">{attachments.map((file, index) => <ChatFileCard key={`${file.name}-${index}`} file={file} />)}</div>
+        <div className="message-file-list" aria-label="已发送文件">
+          {attachments.map((file, index) => <ChatFileCard key={`${file.name}-${index}`} file={file} />)}
+          {folderAttachments.map((folder, index) => <div className="chat-file-card" key={`${folder.name}-${index}`}><div className="chat-file-icon"><FolderOpen size={20} /></div><div><strong>{folder.name}</strong><small>本轮目录清单</small></div></div>)}
+        </div>
       </div>
     </details>}
   </>;
@@ -3923,12 +4039,12 @@ function attachedContextLabel(context) {
   return { chat: '聊天片段', folder: '文件夹', table: '表格快照' }[context.kind] || '文件';
 }
 
-function ComposerAttachmentDisclosure({ attachments = [], images = [], fileContext, onRemoveAttachment, onRemoveImage, onRemoveContext }) {
+function ComposerAttachmentDisclosure({ attachments = [], images = [], fileContext, folderAttachments = [], onRemoveAttachment, onRemoveImage, onRemoveContext, onRemoveFolder }) {
   const contextFile = fileContext ? { name: attachedContextName(fileContext), parsed: true, size: new TextEncoder().encode(fileContext.content).length,
     status: ['chat', 'folder'].includes(fileContext.kind) ? `${fileContext.kind === 'folder' ? '目录清单' : '聊天片段'}${fileContext.truncated ? ' · 已截断' : ''}` : '',
     description: fileContext.kind === 'folder' ? '只发送当前层级的目录清单，不包含文件正文。' : '' } : null;
-  const count = attachments.length + (contextFile ? 1 : 0);
-  const names = [...attachments, ...(contextFile ? [contextFile] : [])].map((item) => item.name).filter(Boolean);
+  const count = attachments.length + (contextFile ? 1 : 0) + folderAttachments.length;
+  const names = [...attachments, ...(contextFile ? [contextFile] : []), ...folderAttachments].map(item => item.name).filter(Boolean);
   const preview = names.length > 1 ? `${names[0]} 等 ${count} 项` : names[0] || `${count} 项附件`;
   const label = `待发送附件 ${count} 项：${preview}`;
   return <>
@@ -3941,7 +4057,11 @@ function ComposerAttachmentDisclosure({ attachments = [], images = [], fileConte
         <ChevronRight size={15} className="message-attachment-chevron" aria-hidden="true" />
       </summary>
       <div className="message-attachment-details composer-attachment-list" aria-label="待发送附件详情">
-        <div className="message-file-list" aria-label="待发送文件">{attachments.map((item, index) => <ChatFileCard key={`${item.name}-${index}`} file={item} onRemove={() => onRemoveAttachment(index)} />)}{contextFile && <ChatFileCard file={contextFile} onRemove={onRemoveContext} />}</div>
+        <div className="message-file-list" aria-label="待发送文件">
+          {attachments.map((item, index) => <ChatFileCard key={`${item.name}-${index}`} file={item} onRemove={() => onRemoveAttachment(index)} />)}
+          {contextFile && <ChatFileCard file={contextFile} onRemove={onRemoveContext} />}
+          {folderAttachments.map(folder => <div className="chat-file-card" key={folder.id}><div className="chat-file-icon"><FolderOpen size={20} /></div><div><strong title={folder.name}>{folder.name}</strong><small>发送时查找本轮技能，聊天仅保留文件夹名称</small></div><button type="button" aria-label={`移除文件夹附件 ${folder.name}`} title="移除文件夹附件" onClick={() => onRemoveFolder(folder.id)}><X size={14} /></button></div>)}
+        </div>
         {fileContext?.kind === 'chat' && <p className="composer-context-excerpt">{fileContext.content}</p>}
       </div>
     </details>}
@@ -3977,7 +4097,7 @@ export function MessageBubble({ message, dayMarker, conversationId, copied, onCo
         <span role="status">{steeringLabel(message, steeringEntry)}</span>
         {message.steering.status === 'queued' && steeringEntry?.ready && !steeringEntry.dispatching && !steeringEntry.deferred && onWithdrawSteering && <button type="button" className="text-tool" aria-label="撤回补充" disabled={steeringEntry.withdrawing} onClick={onWithdrawSteering}>撤回</button>}
       </div>}
-      <MessageAttachmentDisclosure attachments={message.attachments} images={message.images} />
+      <MessageAttachmentDisclosure attachments={message.attachments} images={message.images} folderAttachments={message.folderAttachments} />
       {message.replyTo && <div className="message-reply-reference"><Reply size={13} aria-hidden="true" /><span>回复{message.replyTo.role === 'user' ? '用户消息' : '助手消息'} · {message.replyTo.excerpt}</span></div>}
       {editRequest ? <InlineMessageEditor request={editRequest} disabled={actionsDisabled} onSubmit={onEditSubmit} onClose={onEditCancel} /> : message.content && <div className="user-message-content"><MessagePaths text={message.content} onPath={onMessagePath} /></div>}
       {message.fileContext && !message.contextName && <div className="user-message-meta"><span className="message-context"><Paperclip size={12} />附加的文件上下文</span></div>}

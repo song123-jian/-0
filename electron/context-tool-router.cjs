@@ -45,6 +45,7 @@ function selectTaskTools(definitions = [], {
   taskPrompt = '',
   implementationRequested = false,
   selectedSkill = false,
+  skillAvailable = false,
   questionAvailable = false,
   planAvailable = false,
   childAvailable = false,
@@ -65,7 +66,7 @@ function selectTaskTools(definitions = [], {
   if (questionAvailable) enabled.add('question');
   if (planAvailable) enabled.add('plan');
 
-  if (selectedSkill || skillRequested || matches(prompt, /技能|skill_|SKILL\.md/iu)) enabled.add('skill');
+  if (selectedSkill || skillAvailable || skillRequested || matches(prompt, /技能|skill_|SKILL\.md/iu)) enabled.add('skill');
   if (connectorRequested || matches(prompt, /连接器|服务协作|第三方服务|\bMCP\b|mcp_/iu)) enabled.add('mcp');
   if (artifactRequested || matches(prompt, /文档|演示文稿|幻灯片|报告|成品|artifact_|\b(?:docx|pptx|pdf)\b/iu)) enabled.add('artifact');
   if (spreadsheetRequested || matches(prompt, /表格|单元格|spreadsheet_|\b(?:xlsx|csv|tsv)\b/iu)) enabled.add('spreadsheet');

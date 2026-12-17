@@ -1,3 +1,4 @@
+import { skillDisplayName, skillDisplayDescription } from '../../electron/skill-presentation.mjs';
 import React, { useMemo, useState } from 'react';
 import { ArrowRight, BarChart3, BookOpen, CalendarClock, Check, ChevronRight, CircleAlert, Clock3, ExternalLink, FileCode2, FileSpreadsheet, FolderOpen, GitBranch, Globe, Image, Keyboard, LoaderCircle, MessageSquare, Pause, Play, Puzzle, RefreshCw, Search, Settings, ShieldAlert, Square, Target, Terminal, Wrench } from 'lucide-react';
 import { TOOL_CATALOG, TOOL_GROUPS } from '../lib/tool-catalog.js';
@@ -235,9 +236,9 @@ export function DesktopWorkbenchPanel({
       ...toolRequirement(item, { workspaceRoot, contextAccess, hasCredential }),
     }));
     const skillItems = skills.map(skill => ({
-      id: `skill:${skill.id}`, label: skill.name, group: '自动化与扩展', icon: 'skill', typeLabel: '技能',
+      id: `skill:${skill.id}`, label: skillDisplayName(skill), group: '自动化与扩展', icon: 'skill', typeLabel: '技能',
       state: enabledSkillIds.includes(skill.id) ? 'enabled' : 'disabled', auth: TOOL_AUTH_LABELS.permission,
-      note: skill.description || '本地 SKILL.md 指引', openId: 'skills',
+      note: skillDisplayDescription(skill), openId: 'skills',
     }));
     const pluginItems = plugins.map(plugin => {
       const state = plugin.managed ? (plugin.enabled === false ? 'disabled' : 'enabled') : plugin.codexEnabled === false ? 'disabled' : plugin.codexEnabled === true ? 'enabled' : 'reference';

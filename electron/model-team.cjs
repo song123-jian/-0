@@ -484,7 +484,8 @@ async function validIndependentResultEvidence(workspaceRoot, result, { trackedCh
       const actualHash = crypto.createHash('sha256').update(await fs.readFile(target)).digest('hex');
       if (actualHash !== item.hash.toLowerCase()) {
         const name = value => process.platform === 'win32' ? value.toLowerCase().replaceAll('\\', '/') : value;
-        const tracked = trackedChanges?.files?.find(file => name(file.path) === name(item.path));
+        if (trackedChanges?.complete !== true || trackedChanges.warning || trackedChanges.reviewComplete === false || trackedChanges.reviewWarning) return false;
+        const tracked = trackedChanges.files?.find(file => name(file.path) === name(item.path));
         if (!tracked || tracked.beforeHash !== item.hash.toLowerCase() || tracked.afterHash !== actualHash) return false;
       }
     }

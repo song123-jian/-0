@@ -279,3 +279,13 @@ test('continuation metadata requires an explicit boolean on an assistant message
     ...[false, 'true', undefined].map(resumable => ({ role: 'assistant', content: 'done', resumable }))]);
   for (const message of saved.conversations[0].messages) assert.equal(message.resumable, undefined);
 });
+
+test('saved directory attachments retain only names, never a path or directory listing', () => {
+  const chat = { version: 2, activeId: 'files', conversations: [{ id: 'files', title: '目录测试', messages: [{ role: 'user', content: '查看资料', folderAttachments: [
+    { name: '资料目录', path: 'C:\\root\\资料目录', entries: ['原始清单.txt'] },
+    { name: 'C:\\root\\机密目录', entries: ['不保存.txt'] },
+  ] }] }] };
+  const normalized = normalizeLibrary(chat);
+  assert.deepEqual(normalized.conversations[0].messages[0].folderAttachments, [{ name: '资料目录' }]);
+  assert.doesNotMatch(JSON.stringify(normalized), /原始清单|不保存|机密目录/);
+});

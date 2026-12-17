@@ -139,6 +139,9 @@ function normalizeMessage(message) {
   const contextUsage = message.role === 'assistant' ? normalizeContextUsage(message.contextUsage) : null;
   let attachments = [];
   try { attachments = normalizeAttachmentRecords(message.attachments); } catch { /* Keep the message if an old attachment is invalid. */ }
+  const folderAttachments = message.role === 'user' && Array.isArray(message.folderAttachments)
+    ? message.folderAttachments.slice(0, 10).map(item => ({ name: typeof item?.name === 'string'
+      ? item.name.replace(/[\x00-\x1f\x7f]/gu, '').trim().slice(0, 160) : '' })).filter(item => item.name && !/[\\/:]/u.test(item.name)) : [];
   const rawFileContext = message.role === 'user' && typeof message.fileContext === 'string' && !message.fileContext.includes('\0')
     ? message.fileContext : '';
   const fileContext = rawFileContext.slice(0, 2 * 1024 * 1024);
@@ -177,6 +180,7 @@ function normalizeMessage(message) {
     ...(message.role === 'user' && normalizeReplyReference(message.replyTo) ? { replyTo: normalizeReplyReference(message.replyTo) } : {}),
     ...(images.length ? { images } : {}),
     ...(attachments.length ? { attachments } : {}),
+    ...(folderAttachments.length ? { folderAttachments } : {}),
     modelMode: validModelMode(message.modelMode),
     ...executionSelection(message),
     ...(validModel(message.model) ? { model: validModel(message.model) } : {}),

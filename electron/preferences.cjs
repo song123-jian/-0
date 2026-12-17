@@ -1,5 +1,6 @@
 const { validMode } = require('./conversations.cjs');
 const path = require('node:path');
+const { normalizePersonalRulesFile } = require('./instruction-context.cjs');
 const { normalizeFileOpenMode } = require('./file-open.cjs');
 const { DEFAULT_SHORTCUTS, normalizeShortcuts } = require('./shortcut-commands.mjs');
 const { DEFAULT_MINI_SHORTCUT, normalizeMiniShortcut } = require('./mini-shortcut.mjs');
@@ -172,6 +173,8 @@ function normalizePreferences(value = {}) {
     pluginsEnabled: value.pluginsEnabled !== false,
     disabledSkillIds: boundedStrings(value.disabledSkillIds, 1000, 512),
     skillDirectories: absoluteDirectories(value.skillDirectories),
+    codexPersonalRulesEnabled: value.codexPersonalRulesEnabled === true && Boolean(normalizePersonalRulesFile(value.codexPersonalRulesFile)),
+    codexPersonalRulesFile: normalizePersonalRulesFile(value.codexPersonalRulesFile),
     codexReferenceDirectory: typeof value.codexReferenceDirectory === 'string' && value.codexReferenceDirectory.length <= 1024 && path.isAbsolute(value.codexReferenceDirectory) ? value.codexReferenceDirectory : null,
     computerControlEnabled: value.computerControlEnabled === true,
     computerFollowTheme: value.computerFollowTheme !== false,
@@ -213,6 +216,7 @@ function normalizePreferences(value = {}) {
     notificationSound: value.notificationSound === 'silent' ? 'silent' : 'default',
     confettiEffects: value.confettiEffects === true,
     useLearningMemory: value.useLearningMemory !== false,
+    preferLocalModel: value.preferLocalModel === true,
     learnFromChats: value.learnFromChats === true,
     learnFromToolChats: value.learnFromToolChats === true,
     conversationDirectory: typeof value.conversationDirectory === 'string' && value.conversationDirectory.trim().length <= 1024 ? value.conversationDirectory.trim() || null : null,
@@ -224,11 +228,11 @@ function normalizePreferences(value = {}) {
 }
 
 function assertContextAccess(preferences, payload) {
-  if (preferences.contextAccess === 'chat-only' && (payload?.fileContext || payload?.skill || payload?.images?.length || payload?.attachments?.length)) {
+  if (preferences.contextAccess === 'chat-only' && (payload?.fileContext || payload?.skill || payload?.skillId || payload?.images?.length || payload?.attachments?.length || payload?.droppedFolders?.length)) {
     throw new Error('当前为仅对话权限，请先更改权限再附加本机内容或技能。');
   }
-  if (!preferences.skillsEnabled && payload?.skill) throw new Error('本地 SKILL 指引已停用，请先在设置中启用。');
-  if (payload?.skill && (preferences.disabledSkillIds || []).includes(payload.skillId)) throw new Error('所选技能已在插件设置中停用，请刷新技能列表后重试。');
+  if (!preferences.skillsEnabled && (payload?.skill || payload?.skillId)) throw new Error('本地技能已停用，请先在设置中启用。');
+  if (payload?.skillId && (preferences.disabledSkillIds || []).includes(payload.skillId)) throw new Error('所选技能已在插件设置中停用，请刷新技能列表后重试。');
 }
 
 function validGitBranchPrefix(value) {

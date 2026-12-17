@@ -162,7 +162,7 @@ const image = {name:'web.jpg',dataUrl:'data:image/jpeg;base64,'+Buffer.from('con
 for (const protocol of ['native','json']) test('screenshots use image_url after complete tool results in '+protocol+' channel',async()=>{
   let round=0;const requests=[];
   const tools=[{type:'function',function:{name:'browser_screenshot',parameters:{type:'object'}}}];
-  await runModelTask({connection:{endpoint:'http://unused',model:'fixture',apiKey:'fixture',toolProtocol:protocol},messages:[{role:'user',content:'test'}],tools,
+  await runModelTask({connection:{endpoint:'http://unused/v1/chat/completions',model:'fixture',apiKey:'fixture',toolProtocol:protocol},messages:[{role:'user',content:'test'}],tools,
     executeTool:async()=>({ok:true,modelImages:[image],activity:{screenshot:image}}),
     fetchImpl:async(_u,init)=>{const body=JSON.parse(init.body);requests.push(body);round++;
       const message=round===1?(protocol==='json'?{content:JSON.stringify({type:'tool',name:'browser_screenshot',arguments:{}})}:{tool_calls:[{id:'call_screen',type:'function',function:{name:'browser_screenshot',arguments:'{}'}}]}):{content:protocol==='json'?JSON.stringify({type:'final',content:'已收到真实图片消息'}):'已收到真实图片消息'};

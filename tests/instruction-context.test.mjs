@@ -96,3 +96,24 @@ test('nearest repository boundary stops unrelated parent rules; non-repositories
   await fs.writeFile(path.join(inner, '.git'), 'gitdir: another-worktree');
   assert.deepEqual(await read(), ['INNER']);
 });
+
+
+test('explicit personal rule source is read-only, lowest priority, and changes invalidate the turn', async t => {
+  const { base, root: workspaceRoot, global: scodexRoot } = await fixture(t);
+  const file = path.join(base, 'AGENTS.md');
+  await fs.writeFile(file, '明示个人规则');
+  await fs.writeFile(path.join(scodexRoot, 'AGENTS.md'), '唯一工作台正文');
+  await fs.writeFile(path.join(workspaceRoot, 'AGENTS.md'), '唯一项目正文');
+  let enabled = file;
+  const disabled = await createInstructionContext({ workspaceRoot, scodexRoot });
+  assert.equal(disabled.content.includes('明示个人规则'), false);
+  const context = await createInstructionContext({ workspaceRoot, scodexRoot, personalRulesFile: file, getPersonalRulesFile: () => enabled });
+  assert.deepEqual(context.entries.map(entry => entry.scope), ['codex-personal', 'personal', 'project']);
+  assert.ok(context.content.indexOf('明示个人规则') < context.content.indexOf('唯一工作台正文'));
+  assert.ok(context.content.indexOf('唯一工作台正文') < context.content.indexOf('唯一项目正文'));
+  enabled = '';
+  await assert.rejects(context.assertCurrent(), /个人规则.*变化/);
+  enabled = file;
+  await fs.writeFile(file, '修改后的个人规则');
+  await assert.rejects(context.assertCurrent(), /生效 AGENTS\.md 已变化.*已暂停/);
+});

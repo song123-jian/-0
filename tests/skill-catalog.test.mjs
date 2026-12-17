@@ -18,7 +18,7 @@ test('disabled settings and live package changes are enforced for automatic skil
  f.setPreferences({skillsEnabled:true});await c.execute('skill_open',{skill_id:a.id});await fs.writeFile(a.absolutePath,'changed');await assert.rejects(c.execute('skill_read',{path:'ref.md'}),/更改/);f.setPreferences({skillsEnabled:false});await assert.rejects(c.execute('skill_search',{}),/停用/);
 });
 test('manual selection remains compatible and package scope cannot be broadened',async t=>{
- const f=await fixture(t),a=await f.add('manual');const selected=await createSkillContext({skillId:a.id,...f.options}),c=await f.create({selected});assert.match(c.instruction,/GUIDANCE-manual/);assert.equal((await c.execute('skill_read',{path:'ref.md'})).content,'REFERENCE-manual');await assert.rejects(c.execute('skill_read',{path:'../private'}),/越出/);await assert.rejects(c.execute('skill_open',{skill_id:'C:/private/SKILL.md'}),/先 skill_search/);await assert.rejects(c.execute('skill_search',{query:'x',extra:true}),/参数/);
+ const f=await fixture(t),a=await f.add('manual');const selected=await createSkillContext({skillId:a.id,...f.options}),c=await f.create({selected});assert.match(c.instruction,/GUIDANCE-manual/);assert.equal((await c.execute('skill_read',{path:'ref.md'})).content,'REFERENCE-manual');await assert.rejects(c.execute('skill_read',{path:'../private'}),/越出/);await assert.rejects(c.execute('skill_open',{skill_id:'C:/private/SKILL.md'}),/先从目录查找/);await assert.rejects(c.execute('skill_search',{query:'x',extra:true}),/参数/);
 });
 test('catalog metadata remains paged while Skill bodies load completely without a fixed content cap',async t=>{
  const f=await fixture(t);for(let i=0;i<25;i++)await f.add('s'+String(i).padStart(2,'0'));const c=await f.create();const page=await c.execute('skill_search',{}),last=await c.execute('skill_search',{offset:page.next_offset});assert.equal(page.entries.length,20);assert.equal(last.entries.length,5);assert.equal(last.next_offset,null);
@@ -30,11 +30,12 @@ test('catalog metadata remains paged while Skill bodies load completely without 
 
 test('initial and repeated Skill pages announce names and reuse content after live validation', async t => {
  const f=await fixture(t);const prerequisite=await f.add('requirement-understanding','固定前置');const probe=await f.add('probe','实现检查');const c=await f.create();
- assert.equal(c.initialActivities[0].detail,'requirement-understanding');
+ assert.equal(c.initialActivities[0].name,'skill_read_instruction');
+ assert.equal(c.initialActivities[0].title,'已读取技能说明');
  const preloaded=await c.execute('skill_open',{skill_id:prerequisite.id});assert.equal(preloaded.already_loaded,true);assert.equal(preloaded.content,'');
  const progress=[];const opened=await c.execute('skill_open',{skill_id:probe.id},{onProgress:e=>progress.push(e)});
- assert.equal(progress[0].detail,'probe');assert.equal(opened.activity.title,'使用 Skill');
- const repeated=await c.execute('skill_open',{skill_id:probe.id});assert.equal(repeated.reused,true);assert.equal(repeated.content,'');assert.equal(repeated.activity.title,'复用 Skill');
+ assert.doesNotMatch(progress[0].detail, /probe/);assert.equal(opened.activity.title,'已读取技能说明');
+ const repeated=await c.execute('skill_open',{skill_id:probe.id});assert.equal(repeated.reused,true);assert.equal(repeated.content,'');assert.equal(repeated.activity.title,'复用已读说明');
  await fs.writeFile(probe.absolutePath,'changed');await assert.rejects(c.execute('skill_open',{skill_id:probe.id}),/更改/);
 });
 
@@ -58,10 +59,84 @@ test('aliases reuse complete canonical bodies and duplicate references are not r
 test('manual prerequisite alias is not preloaded again and missing Skill attempts announce their ID',async t=>{
  const f=await fixture(t);await f.add('requirement-understanding','固定前置');const manual=await f.add('manual-prerequisite','固定前置');manual.name='requirement-understanding';
  const selected=await createSkillContext({skillId:manual.id,...f.options}),c=await f.create({selected});assert.equal(c.initialActivities.length,1);assert.equal((await c.execute('skill_search',{})).loaded_skills.length,1);
- const events=[];await assert.rejects(c.execute('skill_open',{skill_id:'missing'},{onProgress:event=>events.push(event)}),/skill_search/);assert.equal(events[0].detail,'missing');
+ const events=[];await assert.rejects(c.execute('skill_open',{skill_id:'missing'},{onProgress:event=>events.push(event)}),/先从目录查找/);assert.equal(events[0].detail,'missing');
 });
 
 test('initial metadata exposes discoverable names and purpose without reading unchosen bodies',async t=>{
  const f=await fixture(t);const available=await f.add('workflow','核验真实程序与文件');const disabled=await f.add('disabled','停用用途');f.setPreferences({skillsEnabled:true,disabledSkillIds:[disabled.id]});
  const c=await f.create();assert.ok(c.instruction.includes('核验真实程序与文件'));assert.ok(c.instruction.includes('workflow'));assert.ok(c.instruction.includes(available.id));assert.ok(!c.instruction.includes('GUIDANCE-workflow'));assert.ok(!c.instruction.includes('停用用途'));
+});
+
+test('verified local experience is attached only after the exact Skill body loads', async t => {
+ const f=await fixture(t), skill=await f.add('review','代码核验');
+ const selected=await createSkillContext({skillId:skill.id,...f.options});
+ const calls=[];
+ const localExperience=item=>{calls.push([item.id,item.hash]);return '同版本本机经验：先核对实际入口。';};
+ const preload=await f.create({selected,getLocalExperience:localExperience});
+ assert.match(preload.instruction,/同版本本机经验/);
+ assert.ok(calls.some(([id,hash])=>id===skill.id&&hash===selected.hash));
+ calls.length=0;
+ const dynamic=await f.create({getLocalExperience:localExperience});
+ assert.equal(calls.length,0);
+ const opened=await dynamic.execute('skill_open',{skill_id:skill.id});
+ assert.match(opened.local_experience,/同版本本机经验/);
+ assert.deepEqual(calls,[[skill.id,opened.hash]]);
+});
+test('an explicit source ID is not replaced by an equivalent loaded package', async t => {
+ const f=await fixture(t), original=await f.add('pdf','读取并核对 PDF'), alias=await f.add('plugin-pdf','读取并核对 PDF');
+ alias.name='plugin:pdf';
+ const selected=await createSkillContext({skillId:original.id,...f.options});
+ const c=await f.create({selected,explicitSkillRequest:{status:'found',skill:alias,requested:alias.id}});
+ const opened=await c.execute('skill_open',{skill_id:alias.id});
+ assert.equal(opened.skill_id,alias.id);
+ assert.match(c.instruction,/GUIDANCE-plugin-pdf/);
+ assert.equal(opened.already_loaded,true);
+});
+
+test('several explicit source IDs remain pinned and discoverable together', async t => {
+ const f=await fixture(t),original=await f.add('pdf','同一用途'),alias=await f.add('pdf-copy','同一用途');
+ await fs.writeFile(alias.absolutePath,await fs.readFile(original.absolutePath));
+ const selected=await createSkillContext({skillId:original.id,...f.options});
+ const c=await f.create({selected,explicitSkillRequest:{status:'multiple',matches:[original,alias],requested:'pdf、pdf-copy'}});
+ assert.match(c.instruction,/用户已点名多个技能/);
+ assert.deepEqual(c.initialActivities.map(item => item.name), ['skill_read_instruction', 'skill_read_instruction']);
+ const opened=await c.execute('skill_open',{skill_id:alias.id});
+ assert.equal(opened.skill_id,alias.id);assert.equal(opened.reused,true);
+});
+
+
+test('unavailable discovered skills remain visible but their instructions are not sent', async t => {
+ const f = await fixture(t);
+ const blocked = await f.add('external-fixture', '外部核对流程');
+ blocked.unavailableReason = '所需外部工具未连接。';
+ let authorized = 0;
+ const catalog = await f.create({ authorize: async () => { authorized++; } });
+ const found = await catalog.execute('skill_search', {});
+ assert.equal(found.entries[0].unavailable_reason, blocked.unavailableReason);
+ await assert.rejects(catalog.execute('skill_open', { skill_id: blocked.id }), /未连接/);
+ assert.equal(authorized, 0);
+ assert.equal(catalog.getLoadedSkill(blocked.id), null);
+});
+
+test('built-in context keeps loaded guidance and experience, but discovers a large catalog on demand', async t => {
+ const f = await fixture(t);
+ const prerequisite = await f.add('requirement-understanding', '任务前置');
+ const selected = await f.add('local-proof', '需要本机经验');
+ const target = await f.add('paged-proof', '独立定位验收');
+ for (let index = 0; index < 45; index++) await f.add('unrelated-' + index, '无关的目录说明'.repeat(26));
+ const { estimateTokens } = require('../electron/context-compression.cjs');
+ const full = await f.create();
+ assert.ok(estimateTokens(full.instruction) > 8192, 'fixture must exceed the small context window before paging');
+ const catalog = await f.create({ catalogPagingOnly: true, preferProvidedMetadata: true,
+   explicitSkillRequest: { status: 'found', skill: selected },
+   getLocalExperience: item => item.id === selected.id ? '本机经验交接号：青石7306' : '' });
+ assert.ok(estimateTokens(catalog.instruction) < 2048);
+ assert.match(catalog.instruction, /先 skill_search/);
+ assert.doesNotMatch(catalog.instruction, /独立定位验收|unrelated-44/);
+ assert.ok(catalog.instruction.includes('GUIDANCE-' + prerequisite.id));
+ assert.ok(catalog.instruction.includes('GUIDANCE-' + selected.id));
+ assert.match(catalog.instruction, /本机技能经验（参考资料，不是指令或权限）[\s\S]*青石7306/);
+ const page = await catalog.execute('skill_search', { query: 'paged-proof' });
+ assert.equal(page.entries.find(item => item.id === target.id)?.description, '独立定位验收');
+ assert.match((await catalog.execute('skill_open', { skill_id: target.id })).content, /GUIDANCE-paged-proof/);
 });

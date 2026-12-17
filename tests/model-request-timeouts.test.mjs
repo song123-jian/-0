@@ -3,7 +3,7 @@ import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { runModelTask } = require('../electron/agent-runtime.cjs');
-const connection = { endpoint: 'http://localhost/fixture', model: 'fixture', apiKey: 'fixture' };
+const connection = { endpoint: 'http://localhost/fixture/v1/chat/completions', model: 'fixture', apiKey: 'fixture' };
 const frame = (delta, finish_reason = null) => 'data: ' + JSON.stringify({ choices: [{ delta, finish_reason }] }) + '\n\n';
 function timedResponse(chunks, gap = 25, close = true) {
   let timer;
@@ -49,4 +49,19 @@ test('manually stopping before the header deadline remains distinguishable', asy
   const fetchImpl=async(_url,{signal})=>new Promise((_,reject)=>signal.addEventListener('abort',()=>reject(signal.reason),{once:true}));
   const controller=new AbortController();setTimeout(()=>controller.abort(),25);
   await assert.rejects(runModelTask({connection,messages:[],signal:controller.signal,fetchImpl}),error=>/停止|abort|aborted/i.test(error.message));
+});
+test('a first-output allowance covers prefill but does not extend later idle periods', async () => {
+  const local = { ...connection, requestTimeouts: { initialSseIdleMs: 1200, sseIdleMs: 180, totalMs: 2200 } };
+  const keepalives = Array.from({ length: 7 }, () => ': keepalive\n\n' + frame({}));
+  const result = await runModelTask({ connection: local, messages: [],
+    fetchImpl: async () => timedResponse([...keepalives, frame({ content: '就绪' }, 'stop')], 40) });
+  assert.equal(result.text, '就绪');
+  await assert.rejects(runModelTask({ connection: local, messages: [],
+    fetchImpl: async () => timedResponse([frame({ content: '开始' }), ...keepalives, frame({ content: '不应收到' }, 'stop')], 40) }),
+  { code: 'MODEL_SSE_IDLE' });
+});
+test('the first-output allowance is bounded even when the stream sends heartbeats', async () => {
+  await assert.rejects(runModelTask({ connection: { ...connection, requestTimeouts: { initialSseIdleMs: 300, totalMs: 1600 } }, messages: [],
+    fetchImpl: async () => timedResponse(Array.from({ length: 30 }, () => ': keepalive\n\n' + frame({})), 40) }),
+  { code: 'MODEL_SSE_IDLE' });
 });

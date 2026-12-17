@@ -240,3 +240,17 @@ test('external gzip storage counts known chat files only and categories equal ph
   const same = await storageUsage(external, { conversationDirectory: external });
   assert.equal(same.total, physical + 10000, 'Known files visited through the main root are not counted twice');
 });
+
+test('local context policy rejects a directory or a Skill ID without an attached body when disallowed', () => {
+  const id = 'custom:abc:SKILL.md';
+  for (const payload of [{ droppedFolders: [{ path: 'C:/example' }] }, { skillId: id }]) {
+    assert.throws(() => assertContextAccess(normalizePreferences({ contextAccess: 'chat-only' }), payload), /仅对话/);
+  }
+  assert.throws(() => assertContextAccess(normalizePreferences({ disabledSkillIds: [id] }), { skillId: id }), /停用/);
+});
+
+test('the explicit offline model setting defaults off and requires a boolean', () => {
+  assert.equal(normalizePreferences().preferLocalModel, false);
+  assert.equal(normalizePreferences({ preferLocalModel: 'true' }).preferLocalModel, false);
+  assert.equal(normalizePreferences({ preferLocalModel: true }).preferLocalModel, true);
+});

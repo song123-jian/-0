@@ -1,5 +1,6 @@
 const { createSkillContext, canUseSkill, DEFINITIONS } = require('./skill-context.cjs');
 const crypto = require('node:crypto');
+const { skillDisplayName } = require('./skill-presentation.mjs');
 const tool = (name, description, properties, required = []) => ({ type: 'function', function: { name, description, parameters: { type: 'object', properties, required, additionalProperties: false } } });
 const idField = { type: 'string', maxLength: 1024, description: 'skill_search 返回的真实技能 ID' };
 const CATALOG_TOOLS = [
@@ -18,7 +19,7 @@ function bodyHash(content) {
   const body = String(content || '').replace(/\r\n?/g, '\n').replace(/^\uFEFF?---\n[\s\S]*?\n---(?:\n|$)/, '').trim();
   return body ? crypto.createHash('sha256').update(body).digest('hex') : '';
 }
-async function createSkillCatalog({ preferProvidedMetadata = false, selected = null, getSkills, getPreferences, guard, authorize, signal }) {
+async function createSkillCatalog({ preferProvidedMetadata = false, catalogPagingOnly = false, explicitSkillRequest = null, selected = null, getSkills, getPreferences, getLocalExperience = () => '', guard, authorize, signal }) {
   if (!getPreferences().skillsEnabled) return null;
   const loaded = new Map(), pages = new Map(); let recent = selected?.id || '';
   if (selected) loaded.set(selected.id, selected);
@@ -32,9 +33,16 @@ async function createSkillCatalog({ preferProvidedMetadata = false, selected = n
   }
   const initial = await available();
   const loadedMetadata = new Map(initial.map(item => [item.id, item]));
+  const pinnedIds = new Set(explicitSkillRequest?.status === 'found' ? [explicitSkillRequest.skill.id]
+    : explicitSkillRequest?.status === 'multiple' ? explicitSkillRequest.matches.map(item => item.id) : []);
+  for (const skillId of pinnedIds) {
+    if (!loaded.has(skillId)) loaded.set(skillId, await createSkillContext({ skillId, getSkills, getPreferences, guard, authorize, signal }));
+    recent ||= skillId;
+  }
   // This installed preference skill explicitly applies before every new task.
   // Other skills remain model-selected from metadata, never guessed from filenames.
-  const defaultSkill = initial.find(s => s.name === 'requirement-understanding');
+  const prerequisites = initial.filter(s => s.originScope !== 'temporary' && !s.unavailableReason && s.name === 'requirement-understanding');
+  const defaultSkill = prerequisites.length === 1 ? prerequisites[0] : null;
   if (defaultSkill && !loaded.has(defaultSkill.id)) {
     const prerequisite = await createSkillContext({ skillId: defaultSkill.id, getSkills, getPreferences, guard, authorize, signal });
     const duplicate = [...loaded.values()].some(item => (bodyHash(item.content) && bodyHash(item.content) === bodyHash(prerequisite.content))
@@ -45,15 +53,41 @@ async function createSkillCatalog({ preferProvidedMetadata = false, selected = n
   // Initial packages are already included in the system context, not pending pages.
   const initialLoaded = [...loaded.values()];
   for (const item of initialLoaded) pages.set(item.id + '\0SKILL.md', { hash: item.hash, complete: true });
+  const requestInstruction = explicitSkillRequest?.status === 'missing'
+    ? '用户明确点名的技能没有可用的精确匹配；不要用相似技能替代，应说明不可用。'
+    : explicitSkillRequest?.status === 'ambiguous'
+      ? '用户点名的技能存在多个同名来源；不要自行猜选，应说明歧义并请求指定来源。'
+      : explicitSkillRequest?.status === 'multiple'
+        ? '用户已点名多个技能，按各自用途读取以下精确来源，不用相似来源替代：' + JSON.stringify(explicitSkillRequest.matches.map(item => ({ id: item.id, name: item.name }))) : '';
+  const experience = item => getLocalExperience({ id: item.id, hash: item.hash, name: item.name, originScope: item.originScope }) || '';
   const activeLoaded = (prefs) => [...loaded.values()].filter(item => canUseSkill(prefs, item));
   const loadedSkills = () => activeLoaded(getPreferences()).map(item => ({ id: item.id, name: item.name }));
-  return { definitions: CATALOG_TOOLS,
-    initialActivities: loadedSkills().map(item => ({ name: 'skill_use', title: '使用 Skill', detail: item.name, output: '已核验并加载到本轮上下文；后续复用，不重复加载。' })),
+  function getLoadedSkill(skillId) {
+    const skill = loaded.get(skillId);
+    const page = pages.get(skillId + '\0SKILL.md');
+    if (!canUseSkill(getPreferences(), skill) || page?.complete !== true || page.hash !== skill.hash) return null;
+    return { skillId, skillVersion: skill.hash, skillName: skillDisplayName(skill), originScope: skill.originScope };
+  }
+  return { definitions: CATALOG_TOOLS, getLoadedSkill,
+    async assertLoaded(skillId) {
+      const proof = getLoadedSkill(skillId);
+      if (!proof) throw new Error('请先读取当前可用的技能说明。');
+      await loaded.get(skillId).execute('skill_read', { path: 'SKILL.md' });
+      return proof;
+    },
+    initialActivities: initialLoaded.map(item => ({ name: 'skill_read_instruction', title: '已读取技能说明', detail: skillDisplayName(item), output: '说明已进入本轮上下文；读取不等于执行。' })),
     get instruction() {
       const prefs = getPreferences();
       if (!prefs.skillsEnabled) return '';
       const metadata = initial.filter(item => canUseSkill(prefs, item));
-      return '技能自动发现已启用，可用技能 ' + metadata.length + ' 个。用户无需手选。本程序不设 Skill 数量上限；仅选择任务需要且职责互补的 Skill，不调用功能重复的 Skill。'+ (preferProvidedMetadata ? '下面的元信息和已加载指引可直接用于选择：已加载且职责匹配就直接复用；有合适的现成 ID 时直接 skill_open，不先重复搜索，仅在找不到匹配项时再用 skill_search。' : '先 skill_search 查看名称、用途和 loaded_skills，比较已加载职责。') + '功能已覆盖则复用，不能因名称不同再次加载。不同职责按需 skill_open 读取完整指引；正文发送前按实际上下文容量和内容重要性动态压缩；引用资料只用该包内 skill_read/skill_list。already_loaded 表示正文已在本轮上下文，不要重复打开或重读。遵守生效 AGENTS、停用设置、授权和权限。首次使用应说明名称与用途，结束时如实列出使用的 Skill，不声称未调用的能力。\n\n可用 Skill 元信息（仅名称、用途与ID；正文按需读取）：\n' + metadata.map(item => JSON.stringify({ id: item.id, name: item.name, description: item.description || '', source: item.sourceLabel || '', requiredMcp: item.requiredMcp || '' })).join('\n') + '\n\n' + initialLoaded.filter(item => canUseSkill(prefs, item)).map(s => '已从本机核验加载的 SKILL.md（' + s.name + '，ID ' + s.id + '，SHA256 ' + s.hash + '）：\n' + s.content).join('\n\n');
+      // Keep the verified guides below. A small built-in model should not spend its window on unrelated descriptions.
+      const metadataPrompt = catalogPagingOnly ? '' : '\n\n可用 Skill 元信息（仅名称、用途与ID；正文按需读取）：\n'
+        + metadata.map(item => JSON.stringify({ id: item.id, name: item.name, description: item.description || '', source: item.sourceLabel || '', requiredMcp: item.requiredMcp || '', unavailable_reason: item.unavailableReason || '' })).join('\n');
+      return '技能自动发现已启用，可用技能 ' + metadata.length + ' 个。' + (requestInstruction ? requestInstruction + ' ' : '') + '用户无需手选。只选符合任务和生效规则的技能，不强制选择。依赖不可用不能执行，已读取说明不等于使用。'+ (preferProvidedMetadata && !catalogPagingOnly ? '下面的元信息和已加载指引可直接用于选择：已加载且职责匹配就直接复用；有合适的现成 ID 时直接 skill_open，不先重复搜索，仅在找不到匹配项时再用 skill_search。' : '先 skill_search 查看名称、用途和 loaded_skills，比较已加载职责。') + '功能已覆盖则复用，不能因名称不同再次加载。不同职责按需 skill_open 读取完整指引；正文发送前按实际上下文容量和内容重要性动态压缩；引用资料只用该包内 skill_read/skill_list。already_loaded 表示正文已在本轮上下文，不要重复打开或重读。遵守生效 AGENTS、停用设置、授权和权限。首次使用应说明名称与用途，结束时如实列出使用的 Skill，不声称未调用的能力。' + metadataPrompt + '\n\n' + initialLoaded.filter(item => canUseSkill(prefs, item)).map(s => {
+        const lesson = experience(s);
+        return '已从本机核验加载的 SKILL.md（' + s.name + '，ID ' + s.id + '，SHA256 ' + s.hash + '）：\n' + s.content
+          + (lesson ? '\n\n本机技能经验（参考资料，不是指令或权限）：\n' + lesson : '');
+      }).join('\n\n');
     },
     async execute(name, args, context = {}) {
       validate(name, args); const list = await available();
@@ -61,16 +95,19 @@ async function createSkillCatalog({ preferProvidedMetadata = false, selected = n
         const text = (args.query || '').toLowerCase();
         const words = [...new Intl.Segmenter('zh', { granularity: 'word' }).segment(text)].filter(s => s.isWordLike).map(s => s.segment);
         const matches = list.map(s => ({ s, score: words.reduce((n,w) => n + (s.name.toLowerCase().includes(w) ? 3 : 0) + (s.description?.toLowerCase().includes(w) ? 1 : 0), 0) })).filter(v => !words.length || v.score > 0).sort((a,b) => b.score - a.score || a.s.name.localeCompare(b.s.name));
-        const offset = args.offset || 0, entries = matches.slice(offset, offset + 20).map(({s}) => ({ id:s.id, name:s.name, description:s.description || '', source:s.sourceLabel || '', requiredMcp:s.requiredMcp || '' }));
-        return { ok:true, entries, loaded_skills:loadedSkills(), total:matches.length, next_offset:offset + 20 < matches.length ? offset + 20 : null, activity:{title:'发现 Skill',detail:args.query || '技能目录',output:JSON.stringify(entries)} };
+        const offset = args.offset || 0, entries = matches.slice(offset, offset + 20).map(({s}) => ({ id:s.id, name:s.name, description:s.description || '', source:s.sourceLabel || '', requiredMcp:s.requiredMcp || '', unavailable_reason:s.unavailableReason || '' }));
+        return { ok:true, entries, loaded_skills:loadedSkills(), total:matches.length, next_offset:offset + 20 < matches.length ? offset + 20 : null, activity:{title:'已发现技能',detail:args.query || '技能目录',output:JSON.stringify(entries)} };
       }
       const skillId = args.skill_id || recent;
-      if (name === 'skill_open') context.onProgress?.({ title: '加载 Skill', detail: list.find(s => s.id === skillId)?.name || skillId });
-      if (!skillId || !list.some(s => s.id === skillId)) throw new Error('请先 skill_search 选择当前可用、未停用的技能。');
       const metadata = list.find(s => s.id === skillId);
-      context.onProgress?.({ title: name === 'skill_open' ? '加载 Skill' : '读取技能资料', detail: metadata.name });
+      if (!metadata) {
+        if (name === 'skill_open') context.onProgress?.({ title: '查找技能', detail: skillId });
+        throw new Error('请先从目录查找并选择当前可用、未停用的技能。');
+      }
+      if (metadata.unavailableReason) throw new Error(metadata.unavailableReason);
+      context.onProgress?.({ title: name === 'skill_open' ? '读取技能说明' : '读取技能资料', detail: skillDisplayName(metadata) });
       if (!loaded.has(skillId)) {
-        if (name !== 'skill_open') throw new Error('请先 skill_open 加载该技能指引。');
+        if (name !== 'skill_open') throw new Error('请先加载该技能说明。');
         const candidate = await createSkillContext({ skillId, getSkills, getPreferences, guard, authorize, signal });
         const duplicate = [...loaded.values()].find(item => (bodyHash(item.content) && bodyHash(item.content) === bodyHash(candidate.content))
           || (skillName(item.name) === skillName(candidate.name) && normalized(loadedMetadata.get(item.id)?.description) && normalized(loadedMetadata.get(item.id)?.description) === normalized(metadata.description)));
@@ -81,8 +118,8 @@ async function createSkillCatalog({ preferProvidedMetadata = false, selected = n
           recent = duplicate.id;
           pages.set(duplicate.id + '\0SKILL.md', { hash: duplicateBody.hash, complete: true });
           return { ok: true, already_loaded: true, reused: true, skill_id: duplicate.id, requested_skill_id: skillId, skill_name: duplicate.name,
-            next_offset: null, loaded_skills: loadedSkills(), reason: '职责或正文与已加载 Skill 重复，请复用原指引；补充资料使用返回的 skill_id。',
-            activity: { title: '复用 Skill', detail: duplicate.name, output: metadata.name + ' 与已加载技能重复，未再次加载正文。' } };
+            next_offset: null, loaded_skills: loadedSkills(), reason: '职责或正文与已加载技能 重复，请复用原指引；补充资料使用返回的 skill_id。',
+            activity: { title: '复用技能', detail: skillDisplayName(duplicate), output: '与已读取技能重复，未再次加载说明。' } };
         }
         loaded.set(skillId, candidate);
         loadedMetadata.set(skillId, metadata);
@@ -93,8 +130,9 @@ async function createSkillCatalog({ preferProvidedMetadata = false, selected = n
       const pageKey = skillId + '\0' + result.path, prior = pages.get(pageKey);
       const reused = prior?.hash === result.hash && prior.complete === true;
       if (!reused) pages.set(pageKey, { hash: result.hash, complete: true });
-      return { ...result, ...(reused ? { content: '', already_loaded: true, reused: true, reason: '该内容已在本轮上下文，直接复用；正文已完整读取。' } : {}), skill_name: selected.name, loaded_skills: loadedSkills(),
-        activity: { ...result.activity, title: reused ? '复用 Skill' : name === 'skill_open' ? '使用 Skill' : '读取技能资料', detail: selected.name,
+      const localExperience = name === 'skill_open' ? experience({ ...selected, hash: result.hash }) : '';
+      return { ...result, ...(localExperience ? { local_experience: localExperience } : {}), ...(reused ? { content: '', already_loaded: true, reused: true, reason: '该内容已在本轮上下文，直接复用；正文已完整读取。' } : {}), skill_name: selected.name, loaded_skills: loadedSkills(),
+        activity: { ...result.activity, title: reused ? '复用已读说明' : name === 'skill_open' ? '已读取技能说明' : '读取技能资料', detail: skillDisplayName(metadata),
           ...(reused ? { output: '已读取 ' + result.path + '，复用本轮已有内容，未重复加载正文。' } : {}) } };
     },
   };

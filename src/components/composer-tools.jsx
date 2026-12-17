@@ -1,3 +1,4 @@
+import { skillDisplayName, skillDisplayDescription } from '../../electron/skill-presentation.mjs';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { chatContextExcerpt, chatSearchPattern } from '../lib/chat-search.js';
 import goalValidation from '../../electron/conversation-goals.cjs';
@@ -99,7 +100,7 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
       used.add(skill.id);
       return [{ skill, label, description, icon, tone }];
     });
-    return [...featured, ...skills.filter((skill) => !used.has(skill.id)).map((skill) => ({ skill, label: skill.name, description: skill.description || 'SKILL 技能指引', icon: BookOpen, tone: 'green' }))];
+    return [...featured, ...skills.filter((skill) => !used.has(skill.id)).map((skill) => ({ skill, label: skillDisplayName(skill), description: skillDisplayDescription(skill), icon: BookOpen, tone: 'green' }))];
   }, [skills]);
   const visibleSkills = normalizedQuery ? orderedSkills.filter(({ skill, label }) => `${label} ${skill.name} ${skill.description}`.toLocaleLowerCase().includes(normalizedQuery)).slice(0, 30) : orderedSkills.slice(0, 8);
   const matchingChats = useMemo(() => {

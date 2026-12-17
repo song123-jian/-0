@@ -1,4 +1,4 @@
-const { contextBridge, ipcRenderer } = require('electron');
+const { contextBridge, ipcRenderer, webUtils } = require('electron');
 
 function subscribeChatEvents(listener, legacy = false) {
   const outputs = new Map();
@@ -43,9 +43,11 @@ contextBridge.exposeInMainWorld('scodex', {
   completeCollaboration: value => ipcRenderer.invoke('collaboration:complete', value),
   onCollaborationRequest: listener => { const handler = (_event, value) => listener(value); ipcRenderer.on('collaboration:request', handler); return () => ipcRenderer.removeListener('collaboration:request', handler); },
   prepareChatAttachments: (files, existing) => ipcRenderer.invoke('chat:prepare-attachments', files, existing),
+  getPathForFile: file => webUtils.getPathForFile(file),
   captureWorkbench: () => ipcRenderer.invoke('chat:capture-workbench'),
   testExternalBrowser: () => ipcRenderer.invoke('browser:external-test'),
   getAppState: () => ipcRenderer.invoke('app:get-state'),
+  reportWorkbenchReady: () => ipcRenderer.invoke('app:workbench-ready'),
   checkWorkbenchUpdate: () => ipcRenderer.invoke('help:check-update'),
   openWorkbenchHelpLink: link => ipcRenderer.invoke('help:open-link', link),
   getPerformanceTrace: () => ipcRenderer.invoke('help:get-trace'),
@@ -119,6 +121,7 @@ contextBridge.exposeInMainWorld('scodex', {
   getLearningMemory: () => ipcRenderer.invoke('learning-memory:get'),
   addLearningMemory: (input) => ipcRenderer.invoke('learning-memory:add', input),
   editLearningMemory: (input) => ipcRenderer.invoke('learning-memory:edit', input),
+  invalidateSkillLesson: id => ipcRenderer.invoke('learning-memory:invalidate-skill', id),
   removeLearningMemory: (id) => ipcRenderer.invoke('learning-memory:remove', id),
   clearLearningMemory: () => ipcRenderer.invoke('learning-memory:clear'),
   configureLearningMemory: (input) => ipcRenderer.invoke('learning-memory:configure', input),
@@ -163,10 +166,15 @@ contextBridge.exposeInMainWorld('scodex', {
   setHookTrust: (workspaceRoot, input) => ipcRenderer.invoke('hooks:set-trust', workspaceRoot, input),
   savePreferences: (update) => ipcRenderer.invoke('app:preferences', update),
   readReferenceSettings: (root) => ipcRenderer.invoke('settings:read-reference', root),
+  choosePersonalRules: () => ipcRenderer.invoke('rules:choose-file'),
+  previewEffectiveRules: () => ipcRenderer.invoke('rules:preview'),
   readAgentsDocument: () => ipcRenderer.invoke('settings:agents-read'),
   saveAgentsDocument: (input) => ipcRenderer.invoke('settings:agents-save', input),
   openDesktopApp: (id, target) => ipcRenderer.invoke('computer:open-app', id, target),
   chooseSkillDirectory: () => ipcRenderer.invoke('skills:choose-directory'),
+  chooseFolderAttachment: () => ipcRenderer.invoke('chat:choose-folder-attachment'),
+  projectSkillSources: id => ipcRenderer.invoke('skills:project-sources', id),
+  updateProjectSkillSources: input => ipcRenderer.invoke('skills:update-project-sources', input),
   openSkillDirectory: () => ipcRenderer.invoke('skills:open-directory'),
   chooseBrowserDownloadDirectory: () => ipcRenderer.invoke('browser:choose-download-directory'),
   configureConversationStorage: (update, library) => ipcRenderer.invoke('chat:configure-storage', update, library),
@@ -315,6 +323,9 @@ contextBridge.exposeInMainWorld('scodex', {
   removeScheduledTask: (id) => ipcRenderer.invoke('scheduled-tasks:remove', id),
   enableScheduledTask: (id, enabled) => ipcRenderer.invoke('scheduled-tasks:enable', id, enabled),
   runScheduledTask: (id) => ipcRenderer.invoke('scheduled-tasks:run', id),
+  inheritSkillPrivacy: (source, target) => ipcRenderer.invoke('chat:inherit-skill-privacy', source, target),
+  assertChatShareable: (...ids) => ipcRenderer.invoke('chat:assert-shareable', ...ids),
+  shareableChatIds: ids => ipcRenderer.invoke('chat:shareable-ids', ids),
   saveHistory: (library, teamDraftId) => ipcRenderer.invoke('chat:save-history', library, teamDraftId),
   updateDirtyPaths: (paths) => ipcRenderer.invoke('workspace:dirty-paths', paths),
   approveAgentCommand: (id, allowed) => ipcRenderer.invoke('agent:approve', id, allowed),

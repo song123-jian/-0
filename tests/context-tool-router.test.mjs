@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import { createRequire } from 'node:module';
 import { test } from 'node:test';
+import { routeNames } from '../src/lib/model-center.js';
 
 const require = createRequire(import.meta.url);
 const { selectTaskTools, groupsForTools } = require('../electron/context-tool-router.cjs');
@@ -49,7 +50,17 @@ test('architecture selector labels are shared by settings and chat controls', ()
   ]);
   const settings = fs.readFileSync(new URL('../src/components/architecture-routing-settings.jsx', import.meta.url), 'utf8');
   const chat = fs.readFileSync(new URL('../src/workbench.jsx', import.meta.url), 'utf8');
+  const chooser = fs.readFileSync(new URL('../src/components/model-center/Chooser.jsx', import.meta.url), 'utf8');
+  assert.deepEqual(routeNames, { ...routing.ARCHITECTURE_NAMES, current: '默认' });
   assert.match(settings, /ARCHITECTURE_OPTIONS\.map/u);
-  assert.match(chat, /architectureRouting\.ARCHITECTURE_OPTIONS\.map/u);
+  assert.match(chat, /<Chooser\s/u);
+  assert.match(chooser, /Object\.entries\(routeNames\)\.map/u);
   assert.deepEqual([...groupsForTools(definitions(['read_file', 'browser_open', 'subagent_start']))], ['core', 'browser', 'child']);
+});
+test('every executable request can discover Skills without making unrelated groups visible', () => {
+  const result = selectTaskTools(definitions(['read_file', 'skill_search', 'skill_open', 'browser_open']), {
+    taskPrompt: '请解释这个问题', skillAvailable: true,
+  });
+  assert.deepEqual(names(result), ['read_file', 'skill_search', 'skill_open']);
+  assert.deepEqual(result.enabledToolGroups, ['core', 'skill']);
 });

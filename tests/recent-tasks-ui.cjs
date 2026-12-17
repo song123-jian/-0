@@ -418,13 +418,12 @@ async function main() {
     await wait(async () => !(await visible('dialog.workbench-help-dialog')), 'Help guide closed');
     await viewport(1440, 900);
   });
-  if (workflowGuides) await check('创建任务提示支持键盘、选择办公场景和添加上下文', async () => {
+  if (workflowGuides) await check('创建任务不显示提示条，场景选择和添加上下文仍可用', async () => {
     await click(`${recentRow(first.id)} .history-open`);
     await expectChat(first);
     await wait(() => visible(homeInput), 'Selected conversation composer');
     await viewport(870, 720);
-    await openGuide('创建任务', '添加文件');
-    assert.equal(await evaluate(`document.querySelectorAll(${json(hint)}).length`), 1);
+    assert.equal(await evaluate(`document.querySelectorAll(${json(hint)}).length`), 0);
     assert.equal(await evaluate(`[...document.querySelectorAll('.workspace-home-scenes button')].some(button => {
       if (button.textContent.trim() !== '日常办公') return false;
       button.click(); return true;
@@ -448,7 +447,6 @@ async function main() {
     await click(`[aria-label="移除附件 ${filename}"]`);
     await wait(async () => !await visible(disclosure), 'CSV removed from draft');
     assert.equal(await fs.readFile(source, 'utf8'), contents);
-    await skipGuide('创建任务', homeInput);
     await evaluate(`document.querySelector(${json(homeInput)}).select()`);
     await page.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
     await page.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'Backspace', code: 'Backspace', windowsVirtualKeyCode: 8 });
@@ -644,9 +642,9 @@ async function main() {
     }
     return { relaunches: 2, restored: chatIds, projectMessagesAndFilesPreserved: true };
   });
-  if (workflowGuides) await check('三处跳过在重启后保留，帮助仍可打开', async () => {
+  if (workflowGuides) await check('管理和推进对话提示在重启后保留，创建任务提示条仍隐藏', async () => {
     const saved = JSON.parse(await fs.readFile(path.join(profile, 'settings.json'), 'utf8'));
-    assert.deepEqual(saved.preferences.dismissedWorkflowGuides, ['create', 'manage', 'conversation']);
+    assert.deepEqual(saved.preferences.dismissedWorkflowGuides, ['manage', 'conversation']);
     assert.equal(await visible(hint), false);
     await click(`${recentRow(ordinary)} .history-open`);
     await wait(() => visible(homeInput), 'Empty task reopened');

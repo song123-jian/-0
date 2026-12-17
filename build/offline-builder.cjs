@@ -1,7 +1,7 @@
 'use strict';
 
 const { build, version } = require('../package.json');
-const { afterPack: verifySandboxPackage } = require('./windows-command-sandbox-assets.cjs');
+const { afterPack: verifyWindowsPackage } = require('./windows-package-integrity.cjs');
 const createOfflineInventory = require('./offline-install-inventory.cjs');
 
 module.exports = {
@@ -12,7 +12,7 @@ module.exports = {
   extraResources: [...build.extraResources, { from: 'resources/bundled-skills', to: 'bundled-skills' }],
   directories: { ...build.directories, output: 'release/offline-installer-' + version },
   async afterPack(context) {
-    await verifySandboxPackage(context);
+    await verifyWindowsPackage(context);
     await createOfflineInventory(context);
   },
   win: { ...build.win, target: [{ target: 'nsis', arch: ['x64'] }] },

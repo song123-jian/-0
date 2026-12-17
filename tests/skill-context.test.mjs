@@ -59,7 +59,7 @@ test('content, discovered path, uninstall and preference changes invalidate an a
 
 test('disabling during authorization cannot disclose the resource', async (t) => {
   const f = await fixture(t);
-  const tool = await f.create({ authorize: async () => f.setPreferences({ skillsEnabled: false }) });
+  const tool = await f.create({ authorize: async (_operation, input) => { if (input.path !== f.target) f.setPreferences({ skillsEnabled: false }); } });
   await assert.rejects(tool.execute('skill_read', { path: 'references/guide.md' }), /停用/);
 });
 
@@ -85,7 +85,8 @@ test('directory junctions are rejected both in resources and skill package ances
 test('path substitution after authorization cannot cross a junction', async (t) => {
   const f = await fixture(t), outside = path.join(f.base, 'outside'); await fs.mkdir(outside);
   await fs.writeFile(path.join(outside, 'guide.md'), 'outside');
-  const tool = await f.create({ authorize: async () => {
+  const tool = await f.create({ authorize: async (_operation, input) => {
+    if (input.path === f.target) return;
     await fs.rename(path.join(f.root, 'references'), path.join(f.root, 'original'));
     await fs.symlink(outside, path.join(f.root, 'references'), process.platform === 'win32' ? 'junction' : 'dir');
   } });
@@ -131,9 +132,9 @@ test('full-access permits an external package resource while workspace-write kee
 
 test('cancellation and changed instruction during authorization prevent result delivery', async (t) => {
   const f = await fixture(t), controller = new AbortController();
-  const cancelled = await f.create({ signal: controller.signal, authorize: async () => controller.abort() });
+  const cancelled = await f.create({ signal: controller.signal, authorize: async (_operation, input) => { if (input.path !== f.target) controller.abort(); } });
   await assert.rejects(cancelled.execute('skill_list', {}), /停止/);
-  const changed = await f.create({ authorize: async () => fs.writeFile(f.target, 'new instructions') });
+  const changed = await f.create({ authorize: async (_operation, input) => { if (input.path !== f.target) await fs.writeFile(f.target, 'new instructions'); } });
   await assert.rejects(changed.execute('skill_read', { path: 'references/guide.md' }), /更改/);
 });
 
@@ -149,4 +150,32 @@ test('read resources provide an authorized absolute path for existing command ex
  const guide=path.join(base,'SKILL.md'),script=path.join(base,'verify.ps1');await fs.writeFile(guide,'Script workflow');await fs.writeFile(script,'Write-Output verified');
  const authorized=[];const context=await createSkillContext({skillId:'script',getSkills:async()=>[{id:'script',name:'script',absolutePath:guide}],getPreferences:()=>({skillsEnabled:true}),authorize:async(operation,input)=>authorized.push({operation,path:input.path})});
  const result=await context.execute('skill_read',{path:'verify.ps1'});assert.equal(result.absolute_path,script);assert.equal(result.content,'Write-Output verified');assert.ok(authorized.some(a=>a.operation==='file-read'&&a.path===script));
+});
+
+test('initial Skill body loading requires file-read authorization', async t => {
+  const f = await fixture(t);
+  const requested = [];
+  await assert.rejects(f.create({ authorize: async (operation,input) => {
+    requested.push({operation,path:input.path});
+    throw new Error('技能正文读取未获授权');
+  }}), /未获授权/);
+  assert.deepEqual(requested, [{operation:'file-read',path:f.target}]);
+});
+
+test('only the catalog-selected manifest is eligible for the instruction read scope', async t => {
+  const f = await fixture(t);
+  const workspace = path.join(f.base, 'project');
+  await fs.mkdir(workspace);
+  await fs.writeFile(path.join(f.root, 'references', 'SKILL.md'), 'not the selected manifest');
+  const scopes = [];
+  const context = await f.create({ authorize: async (operation, input) => {
+    const workspaceRoot = input.skillInstruction ? path.dirname(f.target) : workspace;
+    scopes.push({ path: input.path, isManifest: input.skillInstruction === true });
+    const permission = evaluatePermission({ sandboxMode: 'workspace-write' }, { operation, path: input.path, workspaceRoot });
+    if (permission.decision !== 'allow') throw new Error('项目外资料读取被拒绝');
+  } });
+  assert.equal((await context.execute('skill_read', { path: 'SKILL.md' })).hash, context.hash);
+  await assert.rejects(context.execute('skill_read', { path: 'references/SKILL.md' }), /项目外资料读取被拒绝/);
+  assert.equal(scopes.filter(item => item.isManifest).every(item => item.path === f.target), true);
+  assert.equal(scopes.at(-1).isManifest, false);
 });

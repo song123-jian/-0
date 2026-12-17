@@ -29,7 +29,7 @@ const CATEGORIES = [
   { id: 'model', label: '模型与连接', icon: Globe, group: '集成', search: 'Grok 中转站 服务地址 密钥 凭据 API 网络 智能路由 诊断 用量 高级设置' },
   { id: 'sync', label: '应用同步', icon: RefreshCw, group: '集成', search: 'Supabase 云同步 应用同步 冲突 离线 副本 Key' },
   { id: 'agent', label: '配置', icon: Bot, group: '集成', search: '智能体 默认 审批 策略 沙盒 权限 网页搜索 输出详细程度 推理摘要 可用推理强度 工作空间依赖 诊断 重新安装 config.toml' },
-  { id: 'skills', label: 'SKILL 技能', icon: BookOpen, group: '集成', search: '技能 SKILL 指引 目录 搜索 启用 停用 刷新 自动调用' },
+  { id: 'skills', label: '技能', icon: BookOpen, group: '集成', search: '技能 SKILL 指引 目录 搜索 启用 停用 刷新 自动调用' },
   { id: 'plugins', label: '插件', icon: Settings2, group: '集成', search: '插件 MCP 启用 停用 管理 技能' },
   { id: 'computer', label: '电脑操控', icon: Monitor, group: '集成', search: '桌面 应用 Chrome Edge Excel 授权 扩展' },
   { id: 'browser', label: '浏览器', icon: Globe, group: '集成', search: '网站 权限 下载 缓存 历史 地址 URL 摄像头 麦克风' },
@@ -701,12 +701,18 @@ function LearningMemoryPanel({ appState, chatBusy, preferences, onPreference }) 
   return <div className="learning-memory-settings">
     <section className="settings-row-group learning-memory-card" aria-label="记忆设置">
       <SettingRow label={<MemoryLabel below explanation="对已配置的 GitHub 仓库同步加密记忆。开启后在完整退出工作台时尝试同步；关闭后仍可手动导入。">云端记忆</MemoryLabel>}
-        description="同步保存的偏好和经验，让后续回答更贴合你的习惯。">
+        description="同步可共享的偏好和手工整理的记忆。项目技能经验仅保留在本机。">
         <Switch label="云端记忆" checked={memory.sync?.enabled === true} disabled={working} onChange={enabled => run(() => window.scodex.configureLearningMemory({ enabled }), enabled ? '已开启退出同步。' : '已关闭退出同步。')} />
       </SettingRow>
       <SettingRow label={<MemoryLabel explanation="在本机加密保存用户偏好和项目约定，相关内容可供后续任务参考。自动记录可在下方单独设置；已安装技能仍在 SKILL 技能页管理。">本地记忆与技能</MemoryLabel>}
         description="在后续任务中参考已保存的本机偏好和项目约定。">
         <Switch label="本地记忆与技能" checked={preferences.useLearningMemory !== false} disabled={working} onChange={useLearningMemory => onPreference({ useLearningMemory })} />
+      </SettingRow>
+      <SettingRow label="使用随附本机模型"
+        description={appState?.localModelActive ? '当前使用本机模型。匹配的技能经验仅在本机复用；显式本机模式不可用时，不会自动改用线上模型。'
+          : appState?.localModelAvailable ? '切到本机模型后可复用匹配的本机技能经验，不改写原模型配置。' : '尚未找到本机模型文件。技能仍可读取和执行，但本机经验不会发送给外部模型。'}>
+        <Switch label="使用随附本机模型" checked={preferences.preferLocalModel === true} disabled={working || chatBusy || (!appState?.localModelAvailable && !preferences.preferLocalModel)}
+          onChange={preferLocalModel => onPreference({ preferLocalModel })} />
       </SettingRow>
     </section>
     <section className="settings-row-group learning-memory-card" aria-label="管理云端记忆">
@@ -724,7 +730,7 @@ function LearningMemoryPanel({ appState, chatBusy, preferences, onPreference }) 
       <SettingRow label={editing ? '保存修改' : '保存记忆'}><div className="learning-memory-actions"><button className="primary-button" type="button" disabled={working || chatBusy || !text.trim()} onClick={save}>{editing ? '保存修改' : '保存记忆'}</button>{editing && <button className="secondary-button" type="button" disabled={working} onClick={() => { setEditing(''); setText(''); }}>取消</button>}</div></SettingRow>
     </SettingsGroup>
     <SettingsGroup title={`已保存记忆（${memory.entries?.length || 0}）`}>
-      {memory.entries?.length ? <div className="learning-memory-list">{memory.entries.map(entry => <article className="learning-memory-item" key={entry.id}><div><span className="learning-memory-kind">{{ preference: '偏好', correction: '纠正', lesson: '经验' }[entry.kind] || entry.kind}</span><p>{entry.text}</p></div><div className="learning-memory-item-actions"><button className="icon-button small" type="button" aria-label="编辑学习记忆" disabled={working} onClick={() => startEdit(entry)}><Clipboard size={15} /></button><button className="icon-button small" type="button" aria-label="删除学习记忆" disabled={working} onClick={() => run(() => window.scodex.removeLearningMemory(entry.id), '记忆已删除。')}><X size={15} /></button></div></article>)}</div> : <p className="settings-empty-note">还没有保存的学习记忆。</p>}
+      {memory.entries?.length ? <div className="learning-memory-list">{memory.entries.map(entry => <article className="learning-memory-item" key={entry.id}><div><span className="learning-memory-kind">{{ preference: '偏好', correction: '纠正', lesson: '经验' }[entry.kind] || entry.kind}</span><p>{entry.text}</p>{entry.skillId && <small>{entry.verification?.invalidatedAt ? '已标为失效' : entry.verification?.proofVersion !== 2 ? '旧证据，需重新验证' : '只限匹配的项目和技能版本；验证结果有效期 180 天'}</small>}</div><div className="learning-memory-item-actions">{entry.skillId && !entry.verification?.invalidatedAt && <button className="secondary-button" type="button" disabled={working} onClick={() => run(() => window.scodex.invalidateSkillLesson(entry.id), '已标为失效，不再自动复用。')}>标为失效</button>}<button className="icon-button small" type="button" aria-label="编辑学习记忆" disabled={working} onClick={() => startEdit(entry)}><Clipboard size={15} /></button><button className="icon-button small" type="button" aria-label="删除学习记忆" disabled={working} onClick={() => run(() => window.scodex.removeLearningMemory(entry.id), '记忆已删除。')}><X size={15} /></button></div></article>)}</div> : <p className="settings-empty-note">还没有保存的学习记忆。</p>}
       <SettingRow label="清空全部记忆" description="清空操作会记录删除标记，下一次同步时同步到 GitHub。"><button className="secondary-button" type="button" disabled={working || chatBusy || !memory.entries?.length} onClick={() => { if (window.confirm('清空全部学习记忆？')) run(() => window.scodex.clearLearningMemory(), '学习记忆已清空。'); }}>清空全部</button></SettingRow>
     </SettingsGroup>
     <SettingsGroup title="云端同步状态">
@@ -905,7 +911,7 @@ export function SettingsPanel({ onAppSync, appSyncStatus, onPreviewConfetti, onI
       {category ? <div className="settings-detail-inner"><header className="settings-detail-heading"><h1>{category.label}</h1>{active !== 'storage' && <p>{active === 'personalization' ? '自定义本机任务使用的规范与指令。' : active === 'model' ? '管理模型、服务和自动选路，保存后生效。' : active === 'general' ? '管理本地权限、默认行为和通知。' : active === 'appearance' ? '选择舒适清晰的配色和字体。' : active === 'agent' ? '配置新聊天的权限、网页访问和智能体回复。' : '设置会自动保存到当前电脑。'}</p>}</header>
         {active === 'personalization' && <><LearningMemoryUse preferences={preferences} onPreference={onPreference} /><PersonalizationMemoryDelete chatBusy={chatBusy} /><AgentsSettings busy={chatBusy} onModalChange={onModalChange} /></>}
         {active === 'mini' && <SettingsGroup title="迷你界面"><SettingRow label="当前聊天" description="在紧凑的独立窗口继续当前聊天，发送、停止和审批与主工作台实时同步。"><button className="secondary-button" disabled={!library?.activeId} onClick={() => { setMiniError(''); onOpenMini().catch((error) => setMiniError(String(error.message || error))); }}><AppWindow size={16} />打开迷你界面</button></SettingRow><MiniShortcutSetting />{miniError && <p className="integration-error" role="alert">{miniError}</p>}</SettingsGroup>}
-        {['browser', 'computer', 'skills', 'agent'].includes(active) && <ReferenceSettings category={active} preferences={preferences} onPreference={onPreference} onAgentSetting={onAgentSetting} onRefreshSkills={onRefreshSkills} busy={chatBusy} />}
+        {['browser', 'computer', 'skills', 'agent'].includes(active) && <ReferenceSettings category={active} projectId={appState?.activeProjectId || ''} preferences={preferences} onPreference={onPreference} onAgentSetting={onAgentSetting} onRefreshSkills={onRefreshSkills} busy={chatBusy} />}
         {active === 'general' && <>
           <SettingsGroup title="权限">
             <SettingRow label="本机上下文" description="是否允许随消息附加文件、图片和技能。"><select aria-label="本机上下文" value={preferences.contextAccess} onChange={(event) => onPreference({ contextAccess: event.target.value })}><option value="manual">允许本机内容</option><option value="chat-only">仅对话</option></select></SettingRow>

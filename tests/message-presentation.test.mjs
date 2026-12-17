@@ -145,9 +145,16 @@ test('a confirmed PSEC failure keeps its command caption when saved and reloaded
   assert.equal(stale.errorCode, undefined);
 });
 
-test('Skill notices list only actual successful loads, once per name and including preloaded guidance', () => {
- const operations=[{name:'skill_use',status:'succeeded',detail:'requirement-understanding'},{name:'skill_open',status:'running',detail:'pending'},{name:'skill_open',status:'succeeded',detail:'pdf'},{name:'skill_open',status:'succeeded',detail:'pdf'},{name:'skill_open',status:'failed',detail:'unavailable'},{name:'skill_search',status:'succeeded',detail:'query'}];
- assert.deepEqual(usedSkillNames(operations),['requirement-understanding','pdf']);
- assert.equal(operationCaption({name:'skill_open',title:'使用 Skill',status:'succeeded'}),'已使用 Skill');
- assert.equal(operationCaption({name:'skill_open',title:'加载 Skill',status:'running'}),'正在加载 Skill');
+test('skill notices require successful attributed actions, not reading or discovery', () => {
+  const operations = [
+    { name: 'skill_use', status: 'succeeded', detail: '旧读取状态' },
+    { name: 'skill_read_instruction', status: 'succeeded', detail: '已读说明' },
+    { name: 'skill_open', status: 'succeeded', detail: '只打开' },
+    { name: 'skill_applied', status: 'succeeded', detail: '核对票据' },
+    { name: 'skill_applied', status: 'succeeded', detail: '核对票据' },
+    { name: 'skill_applied', status: 'failed', detail: '未执行' },
+  ];
+  assert.deepEqual(usedSkillNames(operations), ['核对票据']);
+  assert.equal(operationCaption({ name: 'skill_open', title: '已读取技能说明', status: 'succeeded' }), '已读取技能说明');
+  assert.equal(operationCaption({ name: 'skill_open', title: '读取技能说明', status: 'running' }), '正在读取技能说明');
 });

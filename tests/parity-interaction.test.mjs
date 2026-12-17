@@ -6,8 +6,8 @@ const {createDesktopTools}=require('../electron/desktop-tools.cjs');
 const {normalizeEndpoint,createExternalBrowserTools}=require('../electron/external-browser-tools.cjs');
 const {normalizePreferences}=require('../electron/preferences.cjs');
 test('structured controls expire after actions and cannot cross task instances or planning boundary',async()=>{
-  const calls=[];const native=async input=>{calls.push(input);return {window:{process_id:42,handle:7,name:'fixture'},elements:[{name:'保存',control_type:'ControlType.Button',runtime_id:[1,2],enabled:true}]};};
-  const opts={enabled:()=>true,fullAccess:()=>true,native};const tools=createDesktopTools(opts);
+  const calls=[];const native=async input=>{calls.push(input);return {window:{process_id:42,handle:7,name:'fixture',executable:'C:/Fixture/fixture.exe'},elements:[{name:'保存',control_type:'ControlType.Button',runtime_id:[1,2],enabled:true}]};};
+  const opts={enabled:()=>true,fullAccess:()=>true,authorizedExecutablePaths:()=>['C:/Fixture/fixture.exe'],native};const tools=createDesktopTools(opts);
   const tree=await tools.execute('desktop_inspect',{});assert.equal(tree.elements[0].ref,'e1');
   await assert.rejects(createDesktopTools(opts).execute('desktop_element',{snapshot_id:tree.snapshot_id,ref:'e1',operation:'invoke'}),/失效/);
   const next=await tools.execute('desktop_element',{snapshot_id:tree.snapshot_id,ref:'e1',operation:'invoke'});assert.equal(calls.at(-1).expected.process_id,42);assert.notEqual(next.snapshot_id,tree.snapshot_id);

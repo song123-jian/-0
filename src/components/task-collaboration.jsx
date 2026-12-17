@@ -26,7 +26,7 @@ export function TaskCollaborationDialog({ library, projects, runningIds, sourceI
       {truncated && <p>仅显示最近50项，可输入标题或项目名称缩小范围。</p>}
       {target && <section className="collaboration-preview" aria-label="协作任务消息"><div className="collaboration-state"><strong>{target.title}</strong><span role="status">{statusLabel[target.status]}</span></div><p>{target.projectName} · {target.id}</p>
         {!target.messages.length && <p>目标暂无消息。</p>}{target.messages.map(m => <article key={m.id}><strong>{m.role === 'user' ? '用户' : '助手'}{m.pending ? ' · 生成中' : ''}</strong><pre>{m.content || '暂无文本'}</pre>{m.truncated && <p>长文本已截断。</p>}{m.error && <p className="message-error">{m.error}</p>}{m.attachmentCount > 0 && <p>{m.attachmentCount} 个附件或图片未展开</p>}</article>)}
-        <button type="button" className="secondary-button" disabled={busy || !target.messages.some(m => m.content)} onClick={() => { try { onReference(target); onClose(); } catch (e) { setError(e.message); } }}>引用到当前草稿</button>
+        <button type="button" className="secondary-button" disabled={busy || !target.messages.some(m => m.content)} onClick={async () => { setBusy(true); setError(''); try { await onReference(target); onClose(); } catch (e) { setError(String(e.message || e).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '')); } finally { setBusy(false); } }}>引用到当前草稿</button>
       </section>}
       <label>交接内容<textarea aria-label="任务交接内容" value={text} maxLength={16000} rows={4} disabled={busy} onChange={e => setText(e.target.value)}/></label>
       <label className="message-revision-execution"><input type="checkbox" checked={execute} disabled={busy || !canExecute || !target?.available} onChange={e => setExecute(e.target.checked)}/>允许目标任务本次使用项目工具</label>

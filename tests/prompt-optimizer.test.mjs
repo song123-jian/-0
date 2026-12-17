@@ -27,7 +27,7 @@ function service({ fetchImpl, authorize = async () => {}, selected = target, ...
 test('rewrite and review use the same authorized model, with just the draft and masked references', async () => {
   let authorized = 0;
   const sent = [];
-  const optimizer = service({ authorize: async endpoint => { assert.equal(endpoint, target.endpoint); authorized++; },
+  const optimizer = service({ authorize: async route => { assert.deepEqual([route.endpoint, route.model, route.proxyUrl], [target.endpoint, target.model, target.proxyUrl]); authorized++; },
     fetchImpl: async (url, options) => {
       assert.equal(authorized, 1);
       sent.push({ url, options, body: JSON.parse(options.body) });

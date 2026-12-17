@@ -79,6 +79,11 @@ async function discoverLocalCapabilities({ scodexRoot, workspaceRoot, nativeHome
       }
     }
   }
+  const projectAgentsRoot = path.join(path.resolve(workspaceRoot), '.agents');
+  const projectAgents = await directory(path.join(projectAgentsRoot, 'skills'));
+  if (projectAgents && key(projectAgents) === key(path.join(projectAgentsRoot, 'skills'))) {
+    skillRoots.push({ path: projectAgents, sourceRoot: projectAgentsRoot, label: '项目技能', scope: 'workspace', prefix: 'workspace-agents:' + idFor(projectAgents) + ':' });
+  }
   const agents = await directory(path.join(agentsHome, 'skills'));
   if (agents) skillRoots.push({ path: agents, sourceRoot: agentsHome, label: '个人 .agents', scope: 'personal', prefix: 'agents:' + idFor(agents) + ':' });
   return { sources, plugins, servers, skillRoots, scannedAt: new Date().toISOString() };

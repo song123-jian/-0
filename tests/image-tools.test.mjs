@@ -58,7 +58,7 @@ test('plan and never catalogs, traversal, credentials and processor failure pres
 });
 for(const protocol of ['native','json'])test('project images follow complete tool results in '+protocol,async()=>{
   let round=0;const requests=[];
-  await runModelTask({connection:{endpoint:'http://unused',model:'fixture',apiKey:'fixture',toolProtocol:protocol},messages:[{role:'user',content:'看图'}],
+  await runModelTask({connection:{endpoint:'http://unused/v1/chat/completions',model:'fixture',apiKey:'fixture',toolProtocol:protocol},messages:[{role:'user',content:'看图'}],
     tools:[{type:'function',function:{name:'image_read',parameters:{type:'object'}}}],executeTool:async()=>({ok:true,modelImages:[{name:'a.png',dataUrl:preview}],activity:{screenshot:{name:'a.png',dataUrl:preview}}}),
     fetchImpl:async(_u,init)=>{requests.push(JSON.parse(init.body));const first=++round===1,m=first?(protocol==='json'?{content:JSON.stringify({type:'tool',name:'image_read',arguments:{}})}:{tool_calls:[{id:'image_1',type:'function',function:{name:'image_read',arguments:'{}'}}]}):{content:protocol==='json'?'{"type":"final","content":"收到图片"}':'收到图片'};
     return new Response(JSON.stringify({choices:[{message:m,finish_reason:first&&protocol==='native'?'tool_calls':'stop'}]}),{headers:{'content-type':'application/json'}});}});

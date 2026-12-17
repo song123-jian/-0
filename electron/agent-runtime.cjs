@@ -866,7 +866,7 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
         unsubscribeExecution?.();
       };
       const renewChunk = () => watch.arm('chunk', timeouts.chunkMs, modelTimeout('MODEL_CHUNK_TIMEOUT', '模型 HTTP 响应数据块间隔超时。'));
-      const renewSse = () => watch.arm('sse', timeouts.sseIdleMs, modelTimeout('MODEL_SSE_IDLE', '模型 SSE 流空闲超时：未收到有效正文、推理或工具数据。'));
+      const renewSse = (ms = timeouts.sseIdleMs) => watch.arm('sse', ms, modelTimeout('MODEL_SSE_IDLE', '模型 SSE 流空闲超时：未收到有效正文、推理或工具数据。'));
       let requestDraft = '', readingCompletion = false;
       requestTextStart = fullText.length;
       const clearRequestDraft = () => {
@@ -1028,7 +1028,7 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
           emit({ type: 'phase', phase: 'receiving', round: round + 1 });
           const usesSse = !/application\/json/i.test(response.headers.get('content-type') || '');
           delivery = usesSse ? 'stream' : 'buffered';
-          if (usesSse) renewSse();
+          if (usesSse) renewSse(timeouts.initialSseIdleMs);
           readingCompletion = true;
           message = await readCompletion(response, { signal: requestSignal, apiKey: connection.apiKey, usageGraceMs: connection.reportUsage ? 150 : 0,
             ...(responses && { onResponsesOutput: output => { responsesOutput = output; } }),

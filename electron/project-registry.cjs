@@ -5,6 +5,12 @@ function projectPathKey(value) {
   return path.resolve(value).replace(/[\\/]+$/, '').toLocaleLowerCase('en-US');
 }
 
+function normalizeProjectSkillDirectories(value) {
+  const roots = (Array.isArray(value) ? value : []).filter(file => typeof file === 'string' && file.length <= 4096
+    && path.isAbsolute(file) && !/[\x00-\x1f]/u.test(file) && path.dirname(path.resolve(file)) !== path.resolve(file));
+  return [...new Map(roots.map(file => [projectPathKey(file), path.resolve(file)])).values()].slice(0, 12);
+}
+
 function createProject(name, directory, options = {}) {
   const label = String(name || '').trim().slice(0, 80);
   if (!label) throw new Error('请输入项目名称。');
@@ -28,7 +34,9 @@ function normalizeProjects(value, fallbackDirectory) {
     const key = projectPathKey(item.path);
     if (seen.has(key)) continue;
     seen.add(key);
+    const skillDirectories = normalizeProjectSkillDirectories(item.skillDirectories);
     projects.push({
+      ...(skillDirectories.length && { skillDirectories }),
       id: item.id,
       name: item.name.trim().slice(0, 80) || path.basename(item.path),
       pinned: item.pinned === true, unread: item.unread === true,
@@ -78,4 +86,4 @@ function conversationWorkspacePath(codexHome, userData) {
     ? path.join(path.dirname(userData), path.basename(userData) + '-workspace') : directory;
 }
 
-module.exports = { createProject, normalizeProjects, projectPathKey, upsertProject, resolveChatProject, conversationWorkspacePath };
+module.exports = { createProject, normalizeProjects, normalizeProjectSkillDirectories, projectPathKey, upsertProject, resolveChatProject, conversationWorkspacePath };

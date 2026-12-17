@@ -2,7 +2,8 @@ import assert from 'node:assert/strict';
 import { execFile, spawn } from 'node:child_process';
 import { createHash, randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { mkdir, readFile, readdir, realpath, rmdir, unlink, writeFile } from 'node:fs/promises';
+import { copyFile, mkdir, mkdtemp, readFile, readdir, realpath, rmdir, unlink, writeFile } from 'node:fs/promises';
+import os from 'node:os';
 import path from 'node:path';
 import { createInterface } from 'node:readline';
 import { DatabaseSync } from 'node:sqlite';
@@ -12,8 +13,7 @@ import ExcelJS from 'exceljs';
 
 const execute = promisify(execFile);
 const repo = path.dirname(import.meta.dirname);
-const serverFile = path.join(repo, 'team-service', 'server.cjs');
-const clientFile = path.join(repo, 'team-service', 'client.cjs');
+const serviceFiles = ['server.cjs', 'client.cjs', 'store.cjs', 'files.cjs'];
 
 async function spreadsheet(file, value, write = true) {
   const workbook = new ExcelJS.Workbook();
@@ -29,7 +29,15 @@ async function spreadsheet(file, value, write = true) {
 }
 
 test('团队协作从实际 CLI 启动服务并验证 HTTP、成果与磁盘持久性', { timeout: 120000 }, async t => {
-  const data = path.join(await realpath(path.dirname(repo)), 'data');
+  const isolated = await realpath(await mkdtemp(path.join(os.tmpdir(), 'scodex-team-service-')));
+  const appDir = path.join(isolated, 'workbench');
+  const serviceDir = path.join(appDir, 'team-service');
+  await mkdir(serviceDir, { recursive: true });
+  await Promise.all(serviceFiles.map(file => copyFile(path.join(repo, 'team-service', file), path.join(serviceDir, file))));
+  const serverFile = path.join(serviceDir, 'server.cjs');
+  const clientFile = path.join(serviceDir, 'client.cjs');
+  const data = path.join(isolated, 'data');
+  await mkdir(data);
   assert.equal(path.relative(data, await realpath(data)), '');
   const profile = `team-collaboration-test-${randomUUID()}`;
   const directory = path.join(data, profile);
@@ -63,6 +71,11 @@ test('团队协作从实际 CLI 启动服务并验证 HTTP、成果与磁盘持�
       catch (error) { if (error.code !== 'ENOENT') throw error; }
     }
     await rmdir(directory);
+    await rmdir(data);
+    for (const file of serviceFiles) await unlink(path.join(serviceDir, file));
+    await rmdir(serviceDir);
+    await rmdir(appDir);
+    await rmdir(isolated);
   });
 
   async function start() {
@@ -237,5 +250,5 @@ test('团队协作从实际 CLI 启动服务并验证 HTTP、成果与磁盘持�
   } finally {
     disk.close();
   }
-  t.diagnostic('重启：任务历史、两版成果和撤权持续生效，E 盘数据库完整性和外键通过，只持久化凭据摘要。');
+  t.diagnostic('重启：任务历史、两版成果和撤权持续生效，隔离数据库完整性和外键通过，只持久化凭据摘要。');
 });

@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { sensitive } = require('./agent-tools.cjs');
+const { assertDiscoveredSkill } = require('./scoped-skill-sources.cjs');
 
 const MAX_ENTRIES = 100;
 const changed = () => new Error('所选技能已停用、卸载或更改，请重新选择技能。');
@@ -50,7 +51,7 @@ async function readText(target) {
   const handle = await fs.open(target, 'r');
   try {
     const before = await handle.stat();
-    if (!before.isFile()) throw new Error('技能资料必须是普通文本文件。');
+    if (!before.isFile() || before.nlink !== 1) throw new Error('技能资料必须是不带硬链接的普通文本文件。');
     const buffer = await handle.readFile();
     const after = await handle.stat();
     const current = await fs.stat(await safePath(target));
@@ -94,12 +95,20 @@ async function createSkillContext({ skillId = '', suppliedContent = '', getSkill
     if (!prefs.skillsEnabled || prefs.disabledSkillIds?.includes(skillId)) throw changed();
     const skill = (await getSkills()).find((item) => item.id === skillId);
     if (!skill?.absolutePath || !canUseSkill(getPreferences(), skill)) throw changed();
-    const target = await safePath(skill.absolutePath);
-    const text = await readText(target);
+    if (skill.unavailableReason) throw new Error(skill.unavailableReason);
+    await authorize('file-read', { path: skill.absolutePath, skillInstruction: true }, { signal: contextSignal });
     await guard();
     if (signal?.aborted || contextSignal?.aborted) throw new Error('任务已停止。');
     if (!canUseSkill(getPreferences(), skill)) throw changed();
-    return { id: skillId, name: skill.name, originScope: skill.originScope, target, root: path.dirname(target), ...text };
+    await assertDiscoveredSkill(skill);
+    const target = await safePath(skill.absolutePath);
+    const text = await readText(target);
+    await assertDiscoveredSkill(skill);
+    await guard();
+    if (!(await getSkills()).some(item => item.id === skill.id && item.absolutePath === skill.absolutePath && !item.unavailableReason)) throw changed();
+    if (signal?.aborted || contextSignal?.aborted) throw new Error('任务已停止。');
+    if (!canUseSkill(getPreferences(), skill)) throw changed();
+    return { id: skillId, name: skill.name, displayName: skill.displayName, description: skill.description, originScope: skill.originScope, target, root: path.dirname(target), ...text };
   }
   const selected = await live();
   async function check(contextSignal) {
@@ -115,7 +124,7 @@ async function createSkillContext({ skillId = '', suppliedContent = '', getSkill
       const relative = relativePath(args.path);
       const target = path.join(selected.root, relative);
       await safePath(target);
-      await authorize('file-read', { path: target }, context);
+      await authorize('file-read', { path: target, ...(name === 'skill_read' && key(target) === key(selected.target) && { skillInstruction: true }) }, context);
       await check(context.signal);
       await safePath(target);
       let result;
@@ -139,7 +148,7 @@ async function createSkillContext({ skillId = '', suppliedContent = '', getSkill
       }
       await safePath(target);
       await check(context.signal);
-      return { ok: true, skill_id: skillId, path: relative.replaceAll(path.sep, '/') || '.', absolute_path: target, ...result,
+      return { ok: true, skill_id: skillId, path: relative.replaceAll(path.sep, '/') || '.', ...(selected.originScope !== 'temporary' && { absolute_path: target }), ...result,
         ...(name === 'skill_read' ? { truncated: false, next_offset: null, total_chars: result.content.length } : {}),
         activity: { title: name === 'skill_list' ? '查看技能资料目录' : '读取技能资料', detail: selected.name,
           path: relative.replaceAll(path.sep, '/') || '.', output: JSON.stringify(result) } };

@@ -41,7 +41,8 @@ test('the preview runner gets only the authorized route and a bounded tool-free 
       assert.deepEqual([mode, model], ['mode6', 'selected']);
       return { endpoint: 'https://model.test/v1/chat/completions', apiKey: 'fixture-only', model, maxOutputTokens: 32768, reasoning_effort: 'high', reportUsage: true };
     },
-    authorize: async (endpoint, automatic) => { calls.push('authorize'); assert.deepEqual([endpoint, automatic], ['https://model.test/v1/chat/completions', true]); },
+    authorize: async (route, automatic) => { calls.push('authorize');
+      assert.deepEqual([route.endpoint, route.model, route.proxyUrl, automatic], ['https://model.test/v1/chat/completions', 'selected', undefined, true]); },
     fetchImpl: async () => assert.fail('The preview must not fall back to a direct provider request'),
     runTask: async ({ connection, messages, signal, tools }) => {
       calls.push('run');
