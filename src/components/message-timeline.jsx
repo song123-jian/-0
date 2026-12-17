@@ -4,6 +4,7 @@ import './message-timeline.css';
 
 export function MessageTimeline({ conversationId, messages, children, ref }) {
   const scroll = useRef(null), content = useRef(null), following = useRef(true);
+  const scrollPositions = useRef(new Map());
   const [atBottom, setAtBottom] = useState(true), [activeId, setActiveId] = useState('');
   const [preview, setPreview] = useState(null);
   const requests = messages.filter(message => message.role === 'user');
@@ -12,6 +13,11 @@ export function MessageTimeline({ conversationId, messages, children, ref }) {
     if (!element) return;
     const bottom = element.scrollHeight - element.scrollTop - element.clientHeight < 48;
     following.current = bottom; setAtBottom(bottom);
+    if (conversationId) {
+      scrollPositions.current.delete(conversationId);
+      scrollPositions.current.set(conversationId, element.scrollTop);
+      if (scrollPositions.current.size > 100) scrollPositions.current.delete(scrollPositions.current.keys().next().value);
+    }
     const top = element.getBoundingClientRect().top + 32;
     let current = '';
     for (const message of element.querySelectorAll('[data-message-id]')) {
@@ -19,14 +25,23 @@ export function MessageTimeline({ conversationId, messages, children, ref }) {
       if (message.classList.contains('user-message')) current = message.dataset.messageId;
     }
     setActiveId(current);
-  }, []);
+  }, [conversationId]);
   const latest = useCallback(() => {
     following.current = true;
     const element = scroll.current;
     if (element) element.scrollTop = element.scrollHeight;
     measure();
   }, [measure]);
-  useLayoutEffect(() => { setPreview(null); latest(); }, [conversationId, latest]);
+  useLayoutEffect(() => {
+    setPreview(null);
+    if (!scrollPositions.current.has(conversationId)) {
+      latest();
+      return;
+    }
+    const element = scroll.current;
+    if (element) element.scrollTop = scrollPositions.current.get(conversationId);
+    measure();
+  }, [conversationId, latest, measure]);
   const followUpdates = useCallback(() => {
     const reading = content.current?.contains(document.activeElement);
     if (following.current && !reading) latest();

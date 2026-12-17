@@ -84,7 +84,7 @@ import { inferWorkMode } from './lib/work-mode-inference.js';
 import { applyConversationAction, conversationText, forkChatAtMessage, newChatRecord } from './lib/conversation-actions.js';
 import { CONFIGURABLE_MENU_SHORTCUTS, DEFAULT_SHORTCUTS, formatShortcut, matchesShortcut, normalizeShortcuts, shortcutFromEvent, supportsEmbeddedShortcut } from './lib/shortcuts.js';
 import { WorkspaceContextMenu, WorkspaceActionDialog } from './components/workspace-context-menu.jsx';
-import { ActivityRail, BrowserPanel, EnvironmentOutput, TerminalPanel } from './components/shell-panels.jsx';
+import { SidebarFeatureNavigation, BrowserPanel, EnvironmentOutput, TerminalPanel } from './components/shell-panels.jsx';
 import './components/terminal-dock.css';
 import { AppMenuBar } from './components/app-menu-bar.jsx';
 import { WorkbenchHelpDialog, WorkflowGuidePrompt } from './components/workbench-help-dialog.jsx';
@@ -3725,7 +3725,9 @@ function App() {
     else if (action === 'new-project') openProjectDialog();
     else if (action === 'open-folder') handleChooseWorkspace();
     else if (action === 'quit-app') window.scodex.quitApp().catch((error) => showNotice(readableError(error)));
-    else if (action === 'sidebar') savePreferences({ railCollapsed: !railCollapsed });
+    else if (action === 'sidebar') savePreferences(navigationPanelVisible
+      ? { railCollapsed: !railCollapsed }
+      : { railCollapsed: false, showNavigationPanel: true });
     else if (action === 'navigation-panel') savePreferences({ showNavigationPanel: !navigationPanelVisible });
     else if (action === 'bottom-panel') toggleBottomDock();
     else if (action === 'pin-chat-summary') toggleChatSummary();
@@ -3845,13 +3847,12 @@ function App() {
     }}>
 
       <AppMenuBar onAction={runMenuAction} onOpenChange={setDesktopMenuOpen} shortcuts={shortcutBindings} disabled={storageBusy || Boolean(actionDialog)}
-        sidebarExpanded={!railCollapsed} sidebarAvailable={activeView !== 'settings' && !browserExpanded && !(browserOpen && narrowWorkbench)}
+        sidebarExpanded={!railCollapsed && navigationPanelVisible} sidebarAvailable={activeView !== 'settings' && !browserExpanded && !(browserOpen && narrowWorkbench)}
         canGoBack={!attachmentLoading && !settingsDialogOpen && Boolean(findLocation(navigation, -1, canVisitLocation))}
         canGoForward={!attachmentLoading && !settingsDialogOpen && Boolean(findLocation(navigation, 1, canVisitLocation))} />
         {workbenchHelp && <WorkbenchHelpDialog key={workbenchHelp.action} {...workbenchHelp} version={appState?.version || "—"} onClose={() => setWorkbenchHelp(null)} />}
         {preferences.confettiEffects === true && confettiBurst > 0 && <WorkbenchConfetti key={confettiBurst} />}
-      <ActivityRail onCommand={() => setCommandOpen(true)} activeView={activeView} onView={navigateView} entries={NAVIGATION} browserOpen={browserOpen} onBrowser={toggleBrowser} onReveal={revealWorkspace} />
-      <aside className="rail" id="workbench-sidebar" inert={railCollapsed}>
+      <aside className="rail" id="workbench-sidebar" inert={railCollapsed || !navigationPanelVisible}>
         <div className="brand-row">
           <WorkspaceSwitcher icon={appIcon} projects={appState?.projects} activeId={appState?.activeProjectId ?? ''}
             disabled={!library || attachmentLoading || storageBusy} onSelect={switchWorkspace} />
@@ -3859,6 +3860,7 @@ function App() {
           <button className="icon-button" aria-label="搜索工具与聊天" title="搜索" onClick={() => setCommandOpen(true)}><Search size={16}/></button>
         </div>
         <button type="button" className="reference-new-chat" aria-label="新聊天" disabled={attachmentLoading||storageBusy||!library||draftSubmitting} onClick={newConversation}><SquarePen size={16}/><span>新聊天</span></button>
+        <SidebarFeatureNavigation onCommand={() => setCommandOpen(true)} activeView={activeView} onView={navigateView} entries={NAVIGATION} browserOpen={browserOpen} onBrowser={toggleBrowser} onReveal={revealWorkspace} />
 
         <button className="rail-command-search shell-secondary-entry" title={`搜索工具与聊天（${formatShortcut(shortcutBindings.commandPalette)}）`} aria-label="搜索工具与聊天" onClick={() => setCommandOpen(true)}><Search size={17} /><span>搜索工具与聊天</span><kbd>{formatShortcut(shortcutBindings.commandPalette)}</kbd></button>
         <nav className="workbench-primary-nav shell-secondary-entry" aria-label="工作台功能">{NAVIGATION.filter((item) => ['desktop', 'tasks', 'plugins', 'skills', 'tools'].includes(item.id)).map(({ id, label, icon: Icon }) => <button key={id} className={'nav-item ' + (activeView === id ? 'active' : '')} title={label} aria-label={label} aria-current={activeView === id ? 'page' : undefined} onClick={() => navigateView(id)}><Icon size={18} /><span>{label}</span></button>)}</nav>
@@ -3879,13 +3881,14 @@ function App() {
           {!sidebarRecents.length && <div className="rail-empty">暂无最近对话</div>}
         </div>
         <div className="rail-spacer" />
+        <button type="button" className="rail-settings-entry" aria-label="设置" aria-current={activeView === 'settings' ? 'page' : undefined} onClick={() => navigateView('settings')}><Settings size={16} aria-hidden="true"/><span>设置</span></button>
       </aside>
 
       <main className="main-panel">
         <header className={'topbar' + (activeView === 'assistant' ? ' task-topbar' : '')}>
           <div className="breadcrumb">{activeView === 'assistant' ? !chatDraft && <><FolderClosed size={14} aria-hidden="true" /><strong title={currentChat?.title || currentProjectName}>{messages.length ? currentChat?.title : currentProjectName}</strong></> : <><span>工作台</span><ChevronRight size={14} /><strong>{currentTitle}</strong>{activeFile && activeView === 'files' && <><ChevronRight size={14} /><span className="breadcrumb-file">{activeFile.split(/[\\/]/).pop()}</span>{fileDirty && <i className="dirty-dot" />}</>}</>}</div>
           <div className="topbar-actions">
-            {activeView === 'settings' && !navigationPanelVisible && <button type="button" className="icon-button" aria-label="返回聊天" title="返回聊天" onClick={() => navigateView('assistant')}><ArrowLeft size={17} /></button>}
+            {activeView === 'settings' && <button type="button" className="icon-button" aria-label="返回聊天" title="返回聊天" onClick={() => navigateView('assistant')}><ArrowLeft size={17} /></button>}
             {!['assistant', 'settings'].includes(activeView) && preferences.showBottomPanelControl !== false && <button type="button" className="icon-button bottom-panel-toggle" aria-label="底部面板" title="底部面板" aria-expanded={bottomDock.open} onClick={toggleBottomDock}><PanelBottom size={17} /></button>}
             <span className={`top-status ${apiState === 'connected' ? 'is-online' : apiState === 'unavailable' ? 'is-warning' : ''}`}><span className="status-dot" />{appState?.localModelActive && appState.localModelAvailable ? '本地模型' : apiStateLabel(apiState, appState?.hasCredential)}</span>
             <span className={`history-save-state ${historyStatus === 'error' ? 'error' : ''}`} role="status">{historyStatus === 'saved' ? '已保存到本机' : historyStatus === 'error' ? '对话保存异常' : historyStatus === 'saving' ? '正在保存…' : '正在读取…'}</span>

@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ArrowLeft, ArrowRight, Camera, Check, ChevronLeft, ChevronRight, CircleAlert, ContactRound, Ellipsis, ExternalLink, FileCode2, FileSpreadsheet, FileText, Files, FolderOpen, GitBranch, Globe, Image, KeyRound, LoaderCircle, Maximize2, MessageSquare, Minimize2, PanelRightClose, PanelRightOpen, Paperclip, Plus, Puzzle, RotateCw, Search, Send, Settings, ShieldAlert, ShieldCheck, Sparkles, StopCircle, Terminal, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Camera, Check, ChevronLeft, ChevronRight, CircleAlert, ContactRound, Ellipsis, ExternalLink, FileCode2, FileSpreadsheet, FileText, Files, FolderOpen, GitBranch, Globe, Image, KeyRound, LoaderCircle, Maximize2, MessageSquare, Minimize2, PanelRightClose, PanelRightOpen, Paperclip, Plus, RotateCw, Search, Send, ShieldAlert, ShieldCheck, Sparkles, StopCircle, Terminal, X } from 'lucide-react';
 import { MAX_CHAT_IMAGES, prepareChatImages } from '../lib/chat-images.js';
 import { applyChatItemEvent, isChatItemEvent, settleChatItemTurn } from '../lib/chat-item-projection.js';
 import { clipboardFiles } from '../lib/clipboard-files.js';
@@ -20,7 +20,7 @@ const activityMenuGroups = [
   { label: '扩展与工具', views: ['plugins', 'skills', 'tools'] },
 ];
 
-export function ActivityRail({ onCommand, activeView, onView, browserOpen, onBrowser, onReveal, entries = [] }) {
+export function SidebarFeatureNavigation({ onCommand, activeView, onView, browserOpen, onBrowser, onReveal, entries = [] }) {
   const [moreOpen, setMoreOpen] = useState(false);
   const menuRef = useRef(null), moreButton = useRef(null);
   useEffect(() => {
@@ -71,8 +71,6 @@ export function ActivityRail({ onCommand, activeView, onView, browserOpen, onBro
         </div>
       </nav>}
     </div>
-    <div className="activity-spacer"/>
-    <button type="button" className={'activity-button settings-activity ' + (activeView === 'settings' ? 'active' : '')} aria-label="设置" title="设置" aria-current={activeView === 'settings' ? 'page' : undefined} onClick={() => view('settings')}><Settings size={18}/></button>
   </nav>;
 }
 

@@ -2,31 +2,31 @@
 
 ## 1.3.217 源码上传验证（2026-12-18）
 
-| 项目 | 本次实际结果与覆盖范围 |
+| 项目 | 实际结果与覆盖范围 |
 | --- | --- |
-| 对象 | 基于 `8d78d3bda9acea929a88065506fb23e57cd195bd` 固定的 775 个仓库文件，应用和锁文件版本 `1.3.217`。原目录保留，上传使用独立工作树。 |
-| 环境与依赖 | Windows x64、Node.js `v24.11.0`。通过子进程的 `SCODEX_TEST_APP_SERVER` 指定本机已验证 Codex CLI `0.162.1`，未改变程序的正式连接或全局环境。该依赖由本机提供。 |
-| 定向模块 | 以下命令包含全部 22 个新增或修改的模块测试文件，另加 5 个直接相关文件。实际 273 项通过、0 失败、0 跳过，退出码 0，耗时约 5.7 秒。按本轮日志计数，不与历史结果累加。 |
-| 输入与日志 | 本机记录测试输入 SHA-256，固定快照代码与测试输入一致。原始日志留存本机，SHA-256 为 `3e8cb28e9f2dc3da9a5c40952b394584b52a9f7768fb6d4cda0889c50e3db0f2`。此后只整理本页、项目交接与 README，并移除界面检查点末尾多余空行。 |
-| 上传内容检查 | 对候选文本检查凭据模式并人工分类匹配项，发现项均为合成测试、负向输入或变量误报。检查文件大小、精确清单、版本与相对引用，完整性以远端文件树及 blob 对照为准。扫描的覆盖范围不能证明所有形式的秘密均已排除。 |
-| 静态导入 | 定向检查 120 个变化的 JavaScript 相关文件。唯一缺失报告来自 `tests/chat-interaction-release-ui.cjs` 的动态字符串 `./${switchFile}`，其用途是生成临时测试脚本，属于静态检查误报。 |
-| 换行检查 | 按仓库既有 CRLF 兼容设置执行 `git diff --check`，退出 0。保留既有代码换行，两份公开交接及 README 保持 UTF-8 无 BOM 和 LF。 |
-| 本次未运行 | 未重新构建或替换安装程序，未重复桌面全流程、公网模型、真实上下文容量或外部 MCP 验收，未验证全量从零构建。历史程序和在线结果仅对各自输入及环境有效。 |
+| 对象 | 首批 `a4df61cca0005e133d2b3e90cee2f9d52c94f3a5` 和随后固定的补充快照均有 775 个仓库文件，版本 `1.3.217`。补充阶段更新了 6 个代码或测试文件及 1 份界面检查点，并同步两份公开交接。 |
+| 首批模块 | Windows x64、Node.js `v24.11.0`。子进程通过 `SCODEX_TEST_APP_SERVER` 使用本机 Codex CLI `0.162.1`。下列 27 个模块测试文件共 273 项通过、0 失败、0 跳过，退出 0。结果仅对应首批冻结输入。 |
+| 补充模块 | 在补充工作树运行 `node --test --test-reporter=tap tests/settings.test.mjs tests/navigation.test.mjs`，子进程通过 `NODE_PATH` 复用已有本机依赖。实际 14 项，13 通过、1 失败、0 跳过，退出 1。首次因缺少 `@iarna/toml` 未进入断言，已在上述运行前解决。 |
+| 补充失败 | `tests/settings.test.mjs:29` 预期默认字体为 `Microsoft YaHei`，实际为 `system`。源码同步保留固定快照，未改默认值或断言。需由界面改造阶段确认字体约定，再复测设置及桌面界面。 |
+| 补充语法 | esbuild `0.28.2` 转换检查通过，覆盖 3 个 JSX 和 1 个 CSS。新增差异涉及的 `tests/chat-reference-parity-ui.cjs` 经 `node --check` 通过。仅执行语法检查，未打包或运行 Electron 界面。 |
+| 清单与格式 | 按首批与补充清单核验文件，保留代码原始换行。公开交接使用 UTF-8 无 BOM。凭据检查限于已记录的模式与人工复核范围。远端完整性以对应提交的路径、模式、大小和 SHA-256 核对为准。 |
+| 原始日志 | 两份原始日志留存本机。首批 SHA-256 `3e8cb28e9f2dc3da9a5c40952b394584b52a9f7768fb6d4cda0889c50e3db0f2`。补充 SHA-256 `714cb2003715160c53c510f821a04265654d2c642c8aff92524d6135332aecd1`。 |
+| 尚未验证 | 补充快照的实际界面、从零构建、安装包和正式入口未验证。本次未新发公网模型请求。历史构建和桌面结果仅覆盖各自的版本与冻结输入。 |
 
-运行下列命令前，先安装项目既有依赖，并将 `SCODEX_TEST_APP_SERVER` 指向适用的本机 CLI。该命令只复测列出的模块。
+首批命令需要项目依赖和已配置的 `SCODEX_TEST_APP_SERVER`。它用于复测所列模块。运行在更新后的源码上时，应记录新的输入和结果。
 
 ```text
 node --test tests/architecture-routing.test.mjs tests/chat-attachment-intent.test.mjs tests/chat-drop.test.mjs tests/chat-videos.test.mjs tests/context-compaction.test.mjs tests/conversation-revisions.test.mjs tests/conversations.test.mjs tests/goal-runtime.test.mjs tests/message-progress.test.mjs tests/model-adapter.test.mjs tests/model-app-server-diagnostics.test.mjs tests/model-center.test.mjs tests/model-diagnostics.test.mjs tests/model-list.test.mjs tests/model-observability.test.mjs tests/model-setup.test.mjs tests/model-system-transport.test.mjs tests/quick-collaboration.test.mjs tests/research-project.test.mjs tests/role-collaboration.test.mjs tests/scheduled-tasks.test.mjs tests/turn-execution.test.mjs tests/learning-memory.test.mjs tests/spreadsheet-tools.test.mjs tests/task-office-run.test.mjs tests/workbench-startup.test.mjs tests/model-api-channel.test.mjs
 ```
 
-[全界面重写检查点](UI_REWRITE_CHECKPOINT.md)另属进行中的任务。其快照记录为 01–02 已完成、03 进行中、04–16 待实施，本次模块通过不替代该任务的界面验收。以下各节为历史时点记录，保留早期失败及未覆盖项。标记“本机留存”的日志、安装包、用户资料和恢复材料均未上传。
+[全界面重写检查点](UI_REWRITE_CHECKPOINT.md)固定时记录 01–02 已完成、03 进行中、04–16 待实施。以下阶段的日志、安装和回退材料按各自历史时点保留，标记“本机留存”的材料未上传。
 
 ## ChatGPT 风格全界面重写（2026-12-18，实施中）
 
 | 项目 | 当前状态 |
 | --- | --- |
 | 验收对象 | 先在实际隔离 Electron 界面复验源码，随后构建及验收本轮专属候选。Git 基线 `8d78d3b`，源码版本当前 `1.3.217`。开始前保留 130 项既有工作区差异。 |
-| 原始有效证据 | 下文 1.3.217 ChatGPT 对标记录和 `../.git/scodex-download/competitor-1.3.217/`。这些证据只适用于已冻结源码和候选，不替代新改界面的回归。 |
+| 原始有效证据 | 下文 1.3.217 ChatGPT 对标记录及此前的桌面回归证据（本机留存）。这些证据只适用于已冻结源码和候选，不替代新改界面的回归。 |
 | 测试环境 | Windows x64，Node.js `v24.11.0`、npm `11.6.1`、Electron `45.0.0`。本轮尚未运行测试或构建。 |
 | 隔离与数据 | 后续界面测试使用隔离用户资料和本地合成/回环服务。不得将既有真实用户资料写入测试进程。正式程序未替换。 |
 | 当前计划 | 先验设计系统、12 项导航、主窗口、聊天主流程。设置、专业页面、管理页面、独立窗口在代表页面通过后并行处理；全部会合后再运行候选测试。 |

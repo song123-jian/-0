@@ -50,6 +50,7 @@
 | `src/components/settings-panel.jsx` | 108,085 | `2973441ACE839BD6882092CFFA6815537AD9B6F1AA4814D0C82EB16E7EAD14C6` |
 | `src/components/app-menu-bar.css` | 2,608 | `9C5A4635F2F00C48DA6CABA3B3ED245F26B4190EC8D1E7033BF82C73EC7C2EB1` |
 | `src/components/app-menu-bar.jsx` | 13,373 | `775020F0278752AF949C4C29A60AA5DBCAD02C5EE53BE381BDDF51DADE23DB3F` |
+| `tests/chat-reference-parity-ui.cjs` | 52,878 | `9F09693B1FAD7F004F2A5DA7736AC52534959F4555B371097D34CB14A591F570` |
 | `src/components/shell-panels.jsx` | 52,896 | `14DFAE622C5855B18CFE6B66B53B5B667CE6BDC9BE8C3B32E4F1978282F89CA5` |
 | `src/components/message-timeline.jsx` | 5,806 | `E1096D7929BB7C5542C26DACA8E467CBB87A0955592ACB1003BC911659256FF8` |
 | `src/components/message-timeline.css` | 2,954 | `81C233A3335BCDEFABE40AACA041803C59CABF97E3443EA55F3E1E905B050813` |
@@ -73,7 +74,7 @@
 
 ## 进展记录
 
-- 2026-12-18：已重新阅读个人规则、项目交接与测试交接。确认项目为 `E:\Scodex`，无覆盖目标源码目录的项目 `AGENTS.md`。在 8d78d3b 基线上保留 130 项既有工作区改动。已核对最近的 ChatGPT 对标桌面验收及全部功能入口。未运行本轮测试、构建或用户正式程序，未改业务数据。
+- 2026-12-18：已重新阅读个人规则、项目交接与测试交接。确认项目为 `<源码目录>`，无覆盖目标源码目录的项目 `AGENTS.md`。在 8d78d3b 基线上保留 130 项既有工作区改动。已核对最近的 ChatGPT 对标桌面验收及全部功能入口。未运行本轮测试、构建或用户正式程序，未改业务数据。
 - 下一阶段：03–05。先修订主题默认值、统一表面与主题变量，再使 12 个主入口可在单侧栏访问，移除占用独立列的竖向活动栏，核对快捷菜单和小窗口语义。
 
 ## 偏差、阻塞与恢复

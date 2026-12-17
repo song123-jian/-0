@@ -2,7 +2,7 @@
   "defaults": {
     "themeMode": "system",
     "themeStyle": "standard",
-    "appearancePreset": "scodex",
+    "appearancePreset": "chatgpt",
     "appearancePresetColors": null,
     "appearancePresetFonts": null,
     "windowBackdrop": "theme",
@@ -49,7 +49,7 @@
         "codeFontVariant": null
       }
     },
-    "fontFamily": "Microsoft YaHei",
+    "fontFamily": "system",
     "fontVariant": "default",
     "contentFontFamily": "inherit",
     "contentFontVariant": "default",

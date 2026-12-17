@@ -402,6 +402,60 @@ async function checkNarrowShell() {
   record('Command is intact and both Shell axes scroll at 390 px', narrowCommand);
 }
 
+async function sidebarChecks() {
+  await page.command('Emulation.setDeviceMetricsOverride', { width: 1278, height: 950, deviceScaleFactor: 1, mobile: false });
+  const sidebarToggle = '.app-menu-navigation button[aria-controls="workbench-sidebar"]';
+  const moreButton = '.sidebar-feature-navigation button[aria-controls="activity-more-menu"]';
+  const sidebarVisible = () => val(`getComputedStyle(document.querySelector('#workbench-sidebar')).visibility === 'visible'`);
+  assert.equal(await val(`document.querySelector(${q(sidebarToggle)}).getAttribute('aria-expanded')`), 'false');
+  await click(sidebarToggle);
+  await until(sidebarVisible, 'sidebar reopens from the application menu');
+  const layout = await val(`(() => {
+    const shell = document.querySelector('.reference-shell');
+    return { columns: getComputedStyle(shell).gridTemplateColumns.split(' ').length,
+      sidebarWidth: document.querySelector('#workbench-sidebar').getBoundingClientRect().width,
+      legacyRail: document.querySelectorAll('.activity-rail').length };
+  })()`);
+  assert.equal(layout.columns, 2);
+  assert.ok(layout.sidebarWidth >= 220);
+  assert.equal(layout.legacyRail, 0);
+  record('The single sidebar replaces the independent navigation rail', layout);
+
+  await click(moreButton);
+  await until(() => exists('#activity-more-menu'), 'all feature routes open in the sidebar');
+  const routes = await val(`Array.from(document.querySelectorAll('#activity-more-menu [data-view]'), item => item.dataset.view)`);
+  assert.deepEqual(routes.sort(), ['assistant', 'desktop', 'files', 'git', 'images', 'plugins', 'recent', 'skills', 'tables', 'tasks', 'team', 'tools'].sort());
+  record('More exposes all 12 workbench routes', routes);
+
+  const routeLabels = {
+    assistant: '项目', desktop: '电脑工作台', recent: '最近', tasks: '定时任务', team: '团队任务',
+    plugins: '插件', skills: '技能', tools: '工具与操作', files: '文件与代码', git: '版本控制', tables: '表格', images: '图片',
+  };
+  for (const [route, label] of Object.entries(routeLabels)) {
+    if (!await exists('#activity-more-menu')) await click(moreButton);
+    await click(`#activity-more-menu [data-view="${route}"]`);
+    await until(() => val(`document.querySelector(${q(moreButton)}).title === ${q('更多 · ' + label)}`), `navigate to ${route}`);
+  }
+  record('Every feature route opens from More', Object.keys(routeLabels));
+
+  await click(moreButton);
+  await until(() => exists('#activity-more-menu'), 'More opens for keyboard dismissal');
+  await val(`document.querySelector('#activity-more-menu [data-view="assistant"]').focus()`);
+  await val(`document.querySelector('#activity-more-menu [data-view="assistant"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  await until(async () => !(await exists('#activity-more-menu')), 'Escape closes the feature menu');
+  assert.equal(await val(`document.activeElement.matches(${q(moreButton)})`), true);
+  record('Escape closes More and restores keyboard focus');
+
+  await click('.sidebar-feature-navigation > .sidebar-feature-link');
+  await until(() => val(`document.querySelector('.sidebar-feature-navigation > .sidebar-feature-link').getAttribute('aria-current') === 'page'`), 'the direct plugin route remains available');
+  record('Plugins remains a direct sidebar shortcut');
+  await click(moreButton);
+  await click('#activity-more-menu [data-view="assistant"]');
+  await nextPaint();
+  const capture = await page.command('Page.captureScreenshot', { format: 'png', fromSurface: true });
+  await fs.writeFile(path.join(output, 'sidebar-layout.png'), Buffer.from(capture.data, 'base64'), { flag: 'wx' });
+}
+
 async function activityChecks() {
   await page.command('Emulation.setDeviceMetricsOverride', { width: 941, height: 903, deviceScaleFactor: 1, mobile: false });
   await val('Object.defineProperty(navigator.clipboard, "writeText", { configurable: true, value: async text => { window.__parityCopied = text; } })');
@@ -668,6 +722,7 @@ async function reopenAndCheck() {
   try {
     await setup();
     if (process.env.SCODEX_PARITY_SCOPE === 'activity') await activityChecks();
+    else if (process.env.SCODEX_PARITY_SCOPE === 'sidebar') await sidebarChecks();
     else await checks();
     report.status = 'passed';
   }
