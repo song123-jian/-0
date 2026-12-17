@@ -3,11 +3,15 @@ import routing from '../../electron/architecture-routing.cjs';
 import directoryModel from '../../electron/model-directory.cjs';
 import capabilities from '../../electron/model-capabilities.cjs';
 import execution from '../../electron/model-execution-policy.cjs';
+import quick from '../../electron/quick-collaboration.cjs';
+
+export const { quickCollaborationTargets, QUICK_INPUT_CHARS, QUICK_OUTPUT_TOKENS } = quick;
 
 export const { MODEL_MODES: modes, modeField, labelForMode, credentialField, DELEGATE_ROLES } = definitions;
-export const { connectionCapability, compatibleEffort, EFFORT_ORDER } = capabilities;
+export const { connectionCapability, compatibleEffort, protocolAllowsEffort, EFFORT_ORDER } = capabilities;
 export const { EXECUTION_FIELDS } = execution;
 export const { serviceFor } = directoryModel;
+export const { ROUTE_REASON_NAMES, TASK_NAMES } = routing;
 export const routeNames = { ...routing.ARCHITECTURE_NAMES, current: '默认' };
 export const protocols = { chat: 'Chat Completions', responses: 'Responses API', anthropic: 'Messages API' };
 export const field = (config, mode, key) => config[modeField(mode, key)];
@@ -33,7 +37,7 @@ export function draftFor(connection) {
 // All six execution slots are derived in one pass, including list/test drafts.
 export function project(config, original, keys = {}) {
   const { directory } = config;
-  const result = { ...config, serviceRevisions: {}, addresses: [] };
+  const result = { ...config, serviceRevisions: {}, addresses: [...(config.addresses || [])] };
   for (const item of directory.services) {
     const saved = original.directory.services.find(saved => saved.id === item.id && item.baseUrl === saved.baseUrl);
     if (saved && !keys[item.id]?.trim()) result.serviceRevisions[item.id] = original.serviceRevisions[item.id];
@@ -66,28 +70,31 @@ export function discoveryPayload(config, keys, id, service) {
   };
 }
 
-export function preview(config, prompt) {
-  const task = routing.onlineArchitectureTask({ prompt, mode: 'answer' });
-  const selectedMode = config.directory.defaultMode;
-  const route = routing.selectArchitectureRoute(config, { task, selectedMode });
-  return { task: routing.TASK_NAMES[task], mode: route?.mode || selectedMode, purpose: routeNames[route?.type || 'current'],
-    reason: route ? routing.ROUTE_REASON_NAMES[route.reason] : config.architectureRoutingEnabled ? '使用默认模型' : '自动选路已关闭' };
+export function preview(config, prompt, options = {}) {
+  const { selectedMode = config.directory.defaultMode, modelSelection, modelArchitecture, model, workMode = 'answer',
+    images, attachments, fileContext, fileContextMeta, droppedFolders, skillId, hasImages, execution, readOnly, compactOnly } = options;
+  const attached = Boolean(hasImages || images?.length || attachments?.length || fileContext || droppedFolders?.length || skillId);
+  const attachedTextOnly = workMode === 'answer' && !hasImages && !compactOnly
+    && routing.isResolvedAttachmentTextRequest(prompt, { images, attachments, fileContext, fileContextMeta, droppedFolders, skillId });
+  const plan = routing.resolveTurnRoute(config, { selectedMode, modelSelection, modelArchitecture, model,
+    hasImages: Boolean(hasImages || images?.length), attachedTextOnly,
+    inlineText: attachedTextOnly || (!attached && workMode === 'answer' && routing.isInlineTextRequest(prompt)),
+    taskInput: { prompt, mode: workMode, attached }, options: { readOnly, toolsEnabled: execution, compactOnly } });
+  const route = plan.selectedArchitecture;
+  return { task: routing.TASK_NAMES[plan.task], mode: plan.mode, model: plan.model, purpose: routeNames[route?.type || plan.route?.type || 'current'],
+    reason: route ? routing.ROUTE_REASON_NAMES[route.reason] : modelSelection === 'manual' ? '手动指定' : hasImages ? '图片或视频保持当前模型'
+      : plan.forcedImplementation ? '使用已指定的实施模型' : plan.automatic ? '使用默认模型' : '自动选路已关闭' };
 }
 
 export function requestKindLabel(record) {
   if (record.requestKind === 'compact') return '上下文压缩';
-  if (record.stage) return '多模型协作';
+  if (record.kind === 'collaboration' || record.stage) return '多模型协作';
   return record.delivery === 'stream' ? '流式对话' : '模型请求';
 }
 
-export function estimatedCost(config, record) {
-  if (!record.usage || !record.serviceId) return null;
-  const candidates = boundModes(config.directory, record.serviceId).filter(({ id }) => field(config, id, 'model') === record.model);
-  const match = candidates.length === 1 ? candidates[0] : candidates.find(item => item.role === record.role);
-  if (!match) return null;
-  const { inputRate, outputRate } = config.directory.preferences[match.id];
-  if (![inputRate, outputRate].every(Number.isFinite)) return null;
-  return (record.usage.inputTokens * inputRate + record.usage.outputTokens * outputRate) / 1e6;
+export function estimatedCost(record) {
+  const amount = record?.estimatedCost;
+  return Number.isFinite(amount) && amount >= 0 ? amount : null;
 }
 
 const slotSettings = ['model', 'apiProtocol', 'toolProtocol', 'reasoningEffort', 'contextWindowTokens',

@@ -65,13 +65,14 @@ test('ordinary chat does not silently enter a goal loop', async () => {
 });
 test('restart changes persisted running goal to paused', () => {
   const result = normalizeLibrary({ conversations: [{ id: 'goal', goal: '完成文件', goalRun: {
-    status: 'running', runId: 'run-1', rounds: 2, elapsedMs: 12000, startedAt: 1000, summary: '已核对一项',
+    status: 'running', runId: 'run-1', messageId: 'record-1', rounds: 2, elapsedMs: 12000, startedAt: 1000, summary: '已核对一项',
   }, messages: [] }] }, new Date(90_000).toISOString());
   assert.equal(result.conversations[0].goalRun.status, 'paused');
   assert.equal(result.conversations[0].goalRun.rounds, 2);
   assert.equal(result.conversations[0].goalRun.elapsedMs, 12000);
   assert.equal(result.conversations[0].goalRun.startedAt, undefined);
   assert.equal(result.conversations[0].goalRun.runId, 'run-1');
+  assert.equal(result.conversations[0].goalRun.messageId, 'record-1');
 });
 
 test('goal duration accumulates while running, freezes while paused, and excludes restart downtime', () => {

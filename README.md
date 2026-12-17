@@ -2,6 +2,8 @@
 
 Scodex 工作台是基于 Electron、React 和 Vite 的 Windows 桌面应用。它支持无项目对话、本地任务、项目文件、Git 和拉取请求、技能及 MCP 连接。
 
+当前仓库源码版本为 **1.3.217**。下方下载入口仍对应已发布的 **1.3.214** 便携包，本次源码上传未更新发行资产。源码测试与程序包的对应边界见[项目交接](docs/HANDOFF.md)和[测试交接](docs/TEST_HANDOFF.md)。
+
 ## 下载 Windows x64 便携版
 
 从 [1.3.214 发行页](https://github.com/song123-jian/-0/releases/tag/v1.3.214) 下载 **Scodex-Workbench-1.3.214-x64.exe**。将文件放在普通目录中，双击即可启动。程序会临时解包，正常退出后清理临时文件。EXE 无 Authenticode 签名。下载后用 [发行校验信息](docs/RELEASE.json) 核对 SHA-256。

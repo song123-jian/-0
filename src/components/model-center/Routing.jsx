@@ -1,8 +1,9 @@
 import React, { useState } from 'react';
 import { assignPurpose, modes, modeField, enabled, field, modelName, routeNames, preview, DELEGATE_ROLES, protocols, serviceFor } from '../../lib/model-center.js';
 import { ModelOptions } from './Models.jsx';
+import { RoleDefaults } from './RoleSelection.jsx';
 
-export function Routing({ config, directory, edit, focusDefault }) {
+export function Routing({ config, directory, edit, projectId, roleDrafts, setRoleDrafts, saveRoleProfile, roleSavingDisabled }) {
   const [prompt, setPrompt] = useState('');
   const route = prompt.trim() && preview(config, prompt);
   const set = (key, value) => edit(next => { next[key] = value; });
@@ -13,14 +14,13 @@ export function Routing({ config, directory, edit, focusDefault }) {
     <label className="mc-line"><strong>自动选路</strong><input type="checkbox" role="switch" className="mc-switch" checked={automatic}
       onChange={e => set('architectureRoutingEnabled', e.target.checked)} /></label>
     {Object.entries(routeNames).map(([purpose, name]) => {
+      if (purpose === 'current') return null;
       const legacy = modes.filter(({ id }) => config.modelArchitectures[id]?.type === purpose && enabled(config, id));
-      const isDefault = purpose === 'current';
-      const label = isDefault ? '默认模型' : name;
+      const label = name;
       return <label className="mc-line" key={purpose}>
         <span>{label}{!directory.routes[purpose] && !!legacy.length && <small>候选 · {legacy.map(({ id }) => modelName(config, id)).join('、')}</small>}</span>
-        <select value={isDefault ? directory.defaultMode : directory.routes[purpose] || ''} aria-label={label}
-          autoFocus={isDefault && focusDefault} onChange={e => assign(purpose, e.target.value)}>
-          {!isDefault && <option value="">自动匹配</option>}<ModelOptions config={config} onlyEnabled />
+        <select value={directory.routes[purpose] || ''} aria-label={label} onChange={e => assign(purpose, e.target.value)}>
+          <option value="">自动匹配</option><ModelOptions config={config} onlyEnabled />
         </select>
       </label>;
     })}
@@ -30,7 +30,9 @@ export function Routing({ config, directory, edit, focusDefault }) {
         <small>{serviceFor(directory, route.mode).name} · {protocols[field(config, route.mode, 'apiProtocol')]} · 推理强度 {field(config, route.mode, 'reasoningEffort') || '服务默认'}</small></p>}
       <small>手动指定模型、续接和带图片的消息沿用当前会话的选择。</small>
     </section>
+    <RoleDefaults config={config} projectId={projectId} drafts={roleDrafts} setDrafts={setRoleDrafts} save={saveRoleProfile} disabled={roleSavingDisabled} />
     <label className="mc-line"><strong>多模型协作</strong><input type="checkbox" className="mc-switch" role="switch" checked={config.multiModelEnabled} onChange={e => set('multiModelEnabled', e.target.checked)} /></label>
+    <small>下面的高级设置在本轮未选择角色协作、且没有角色默认时使用。</small>
     {config.multiModelEnabled && <>
       <label className="mc-line">协作方式<select value={config.collaborationMode} onChange={e => set('collaborationMode', e.target.value)}>
         <option value="candidates">独立候选与评判</option><option value="roles">按角色委派</option></select></label>

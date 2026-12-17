@@ -2,7 +2,7 @@ import { skillDisplayName, skillDisplayDescription } from '../../electron/skill-
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { chatContextExcerpt, chatSearchPattern } from '../lib/chat-search.js';
 import goalValidation from '../../electron/conversation-goals.cjs';
-import { ArrowLeft, ArrowUp, BookOpen, Calculator, Check, ChevronRight, FileCode2, FileSpreadsheet, FileText, FolderOpen, Globe, Image, ListChecks, LoaderCircle, MessageSquare, Monitor, Paintbrush, PanelTop, Paperclip, Pause, Pencil, Play, Plus, Presentation, Puzzle, Search, Server, ShieldAlert, ShieldCheck, Goal, Terminal, Trash2, WandSparkles, X } from 'lucide-react';
+import { ArrowLeft, ArrowUp, BookOpen, Calculator, Check, ChevronRight, FileCode2, FileSpreadsheet, FileText, FolderOpen, Globe, Image, ListChecks, LoaderCircle, MessageSquare, Monitor, Paintbrush, PanelTop, Paperclip, Pause, Pencil, Play, Plus, Presentation, Puzzle, Search, Server, ShieldAlert, ShieldCheck, Goal, Terminal, Trash2, Video, WandSparkles, X } from 'lucide-react';
 
 const FEATURED = [
   ['documents', 'Documents', '创建和编辑文档', FileText, 'blue'],
@@ -29,7 +29,7 @@ function goalDurationLabel(milliseconds) {
   return minutes ? `${minutes}m ${seconds}s` : `${seconds}s`;
 }
 
-export function GoalRunStatusBar({ goal, goalRun, mode, startError, working, goalRequestActive, goalRequestPaused, onPause, onResume, onEdit, onClear }) {
+export function GoalRunStatusBar({ goal, goalRun, goalMessage, projectName, mode, startError, working, goalRequestActive, goalRequestPaused, onPause, onResume, onEdit, onClear }) {
   const [now, setNow] = useState(Date.now());
   const running = goalRun?.status === 'running';
   useEffect(() => {
@@ -42,7 +42,13 @@ export function GoalRunStatusBar({ goal, goalRun, mode, startError, working, goa
   const canControl = !working && mode !== 'plan' && (!goalRequestActive ? true : goalRequestPaused || goalRun?.status === 'running');
   const canResume = goalRun && goalRun.status !== 'completed';
   const duration = goalValidation.goalElapsedMs(goalRun, now);
-  return <div className="composer-goal-run-bar" data-goal-run-status={goalRun?.status || 'idle'} role="group" aria-label="持续目标状态">
+  const plan = goalMessage?.operations?.findLast(operation => operation.name === 'update_plan' && operation.status === 'succeeded' && operation.plan?.length)?.plan;
+  const pending = canResume ? plan?.filter(step => step.status !== 'completed') || [] : [];
+  const files = goalMessage?.fileChanges?.files?.filter(file => file.kind !== 'deleted') || [];
+  const lastResult = goalRun.summary || (goalMessage?.fileChanges?.id ? '已保存文件修改记录' : '暂无结果');
+  const nextAction = running ? '执行中' : canResume ? '手动继续' : '无安排';
+  return <>
+  <div className="composer-goal-run-bar" data-goal-run-status={goalRun?.status || 'idle'} role="group" aria-label="持续目标状态">
     <Goal size={15} aria-hidden="true" />
     <span className="composer-goal-run-prefix">{running ? '进行中的目标' : '目标'}</span>
     <strong className="composer-goal-run-title" title={goal}>{goal}</strong>
@@ -54,7 +60,19 @@ export function GoalRunStatusBar({ goal, goalRun, mode, startError, working, goa
         : <button type="button" className="composer-goal-control" aria-label={canResume ? '继续持续目标' : '开始持续目标'} title={startError || (canResume ? '继续' : '开始')} disabled={!canControl || Boolean(startError)} onClick={onResume}><Play size={15} aria-hidden="true" /></button>}
       <button type="button" className="composer-goal-control" aria-label="编辑持续目标" title="编辑目标" disabled={working || mode === 'plan' || goalRequestActive && !canControl} onClick={onEdit}><Pencil size={15} aria-hidden="true" /></button>
     </div>
-  </div>;
+  </div>
+  <details className="composer-goal-details">
+    <summary>目标进度</summary>
+    <dl>
+      <div><dt>所属项目</dt><dd>{projectName}</dd></div>
+      <div><dt>下次执行</dt><dd>{nextAction}</dd></div>
+      <div><dt>上次结果</dt><dd>{lastResult}</dd></div>
+      {goalMessage?.fileChanges?.id && <div><dt>已有产物</dt><dd>{files.length ? files.map(file => file.path).join('、') : '文件修改记录已保存'}</dd></div>}
+      <div><dt>待处理事项</dt><dd>{pending.length ? <ul>{pending.map((step, index) => <li key={index}>{step.text}</li>)}</ul>
+        : canResume ? (running ? '等待本轮结果' : '继续前核对运行记录与产物') : '无'}</dd></div>
+    </dl>
+  </details>
+  </>;
 }
 
 function ToolItem({ icon: Icon, label, description, tone = '', checked, trailing, className = '', ...props }) {
@@ -65,7 +83,7 @@ function ToolItem({ icon: Icon, label, description, tone = '', checked, trailing
   </button>;
 }
 
-export function ComposerTools({ workspaceRoot, directory, projectName, useWorkspace = true, skills, conversations, activeId, activeSkill, mode, goal, goalRun, goalEditRequest, onGoalEditOpened, goalRequestActive = false, goalStartError, onGoalStart, contextAccess, permissionPolicy, permissionUnavailable, busy, running, onFile, onImage, onFolder, onWorkbench, onMode, onGoal, onSkill, onChat, onTool, onView, onPermission, onCalculator }) {
+export function ComposerTools({ workspaceRoot, directory, projectName, useWorkspace = true, skills, conversations, activeId, activeSkill, mode, goal, goalRun, goalEditRequest, onGoalEditOpened, goalRequestActive = false, goalStartError, onGoalStart, contextAccess, permissionPolicy, permissionUnavailable, busy, running, onFile, onImage, onVideo, onFolder, onWorkbench, onAppSnapshot, onProjectSources, onResearch, onSketch, commandRequest, onMode, onGoal, onSkill, onChat, onTool, onView, onPermission, onCalculator }) {
   const [panel, setPanel] = useState(null);
   const [page, setPage] = useState('tools');
   const [query, setQuery] = useState('');
@@ -147,7 +165,8 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
       (panel === 'permissions' ? permissionsRef : triggerRef).current?.focus();
     };
     const frame = requestAnimationFrame(() => {
-      const firstMenuItem = page === 'tools' && popoverRef.current?.querySelector('.composer-menu-item:not(:disabled)');
+      const firstMenuItem = page === 'tools' && popoverRef.current?.querySelector(commandRequest?.kind === 'search'
+        ? '#composer-search' : '.composer-menu-item:not(:disabled)');
       (firstMenuItem || popoverRef.current?.querySelector('input, textarea, button:not(:disabled)'))?.focus();
     });
     document.addEventListener('pointerdown', dismissOnOutside);
@@ -157,9 +176,15 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
       document.removeEventListener('pointerdown', dismissOnOutside);
       document.removeEventListener('keydown', dismissOnEscape, true);
     };
-  }, [panel, page]);
+  }, [panel, page, commandRequest]);
 
   useEffect(() => { setPanel(null); }, [activeId, workspaceRoot]);
+
+  useEffect(() => {
+    if (!commandRequest || commandRequest.conversationId !== activeId) return;
+    setError(''); setQuery(''); setPage(commandRequest.kind === 'goal' ? 'goal' : 'tools');
+    setGoalDraft(goal || ''); setPanel('tools');
+  }, [commandRequest, activeId]);
 
   useEffect(() => {
     if (!goalEditRequest || goalEditRequest.conversationId !== activeId) return;
@@ -223,12 +248,17 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
           {page === 'tools' && <>
             {!normalizedQuery && <div className="composer-menu-group composer-primary-actions">
               <ToolItem icon={Paperclip} label={useWorkspace ? '文件和文件夹' : '添加文件'} trailing={useWorkspace} disabled={working || restricted || busy} onClick={() => useWorkspace ? browse() : run(() => onFile())} />
+              <ToolItem icon={Video} label="添加视频" disabled={working || restricted || busy} onClick={() => run(onVideo)} />
               {projectName && <ToolItem icon={FolderOpen} label="项目文件夹" description={projectName} trailing disabled={working || restricted || busy} onClick={() => browse(workspaceRoot)} />}
+              {onProjectSources && <ToolItem icon={BookOpen} label="项目资料" trailing disabled={working || restricted || busy} onClick={() => { dismiss(true); onProjectSources(); }} />}
+              {onResearch && <ToolItem icon={Globe} label="项目研究" trailing disabled={working || restricted || busy} onClick={() => { dismiss(); onResearch(); }} />}
               {onCalculator && <ToolItem icon={Calculator} label="计算器" onClick={() => run(onCalculator)} />}
               {onWorkbench && <ToolItem icon={PanelTop} label="附加 Scodex 工作台" description="当前窗口截图" disabled={working || restricted || busy} onClick={() => { dismiss(true); onWorkbench(); }} />}
+              {onAppSnapshot && <ToolItem icon={Monitor} label="应用快照" trailing disabled={working || restricted || busy} onClick={() => { dismiss(); onAppSnapshot(); }} />}
               <ToolItem icon={Goal} className="composer-goal-entry" label="目标" description={goalDescription} checked={Boolean(goal)} disabled={busy || running && !goalRequestActive} onClick={() => { setGoalDraft(goal || ''); setPage('goal'); }} />
               <ToolItem icon={ListChecks} label="计划模式" description="只读规划" aria-pressed={mode === 'plan'} checked={mode === 'plan'} disabled={busy || running} onClick={() => run(() => onMode(mode === 'plan' ? 'answer' : 'plan'))} />
-              <ToolItem icon={Paintbrush} tone="green" label="绘图" description="绘制草图" onClick={() => run(() => onView('images'))} />
+              <ToolItem icon={Paintbrush} tone="green" label="绘图" description="绘制草图" disabled={working || busy || restricted || !onSketch}
+                onClick={() => { dismiss(); onSketch(); }} />
             </div>}
             <div className="composer-menu-group">
               <div className="composer-menu-caption" role="heading" aria-level="3"><span>本轮技能</span></div>

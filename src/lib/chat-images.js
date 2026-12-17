@@ -1,6 +1,6 @@
 export const MAX_CHAT_IMAGES = 20;
 
-export async function prepareChatImage(file) {
+export async function prepareChatImage(file, { preservePng = false } = {}) {
   if (!['image/jpeg', 'image/png', 'image/webp'].includes(file.type)) throw new Error('仅支持 PNG、JPEG 或 WebP 图片。');
   if (file.size > 24 * 1024 * 1024) throw new Error('单张图片不能超过 24 MB。');
   const bitmap = await createImageBitmap(file);
@@ -15,9 +15,10 @@ export async function prepareChatImage(file) {
     context.fillStyle = '#ffffff';
     context.fillRect(0, 0, canvas.width, canvas.height);
     context.drawImage(bitmap, 0, 0, canvas.width, canvas.height);
-    let blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.82));
+    const mimeType = preservePng && file.type === 'image/png' ? 'image/png' : 'image/jpeg';
+    let blob = await new Promise((resolve) => canvas.toBlob(resolve, mimeType, 0.82));
     if (!blob) throw new Error('无法压缩这张图片。');
-    if (blob.size > 1_800_000) blob = await new Promise((resolve) => canvas.toBlob(resolve, 'image/jpeg', 0.68));
+    if (mimeType === 'image/jpeg' && blob.size > 1_800_000) blob = await new Promise((resolve) => canvas.toBlob(resolve, mimeType, 0.68));
     if (!blob || blob.size > 1_900_000) throw new Error('压缩后的图片仍超过 1.9 MB。');
     const dataUrl = await new Promise((resolve, reject) => {
       const reader = new FileReader();
@@ -25,7 +26,7 @@ export async function prepareChatImage(file) {
       reader.onload = () => resolve(reader.result);
       reader.readAsDataURL(blob);
     });
-    return { name: file.name.slice(0, 120) || 'image.jpg', mimeType: 'image/jpeg', dataUrl };
+    return { name: file.name.slice(0, 120) || (mimeType === 'image/png' ? 'image.png' : 'image.jpg'), mimeType, dataUrl };
   } finally {
     bitmap.close();
   }

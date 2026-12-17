@@ -1,6 +1,16 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { chatModelMode, connectionModels, configuredConnectionModels, chatModel, modelModeError } from '../src/lib/model-list.js';
+import { chatModelMode, connectionModels, configuredConnectionModels, chatModel, modelModeError, preferredModelMode } from '../src/lib/model-list.js';
+
+test('new defaults never reassign an existing conversation with recorded turns', () => {
+  const state = { connection: { directory: { defaultMode: 'advisor' }, model: 'a', models: ['a'], subagentModel: 'b', subagentModels: ['b', 'b2'] } };
+  const chat = { modelMode: 'main', messages: [{ role: 'user', modelMode: 'subagent', model: 'b2' }, { role: 'assistant', modelMode: 'advisor', model: 'other' }] };
+  assert.equal(preferredModelMode(state, chat), 'subagent');
+  assert.equal(chatModel(state, chat, 'subagent'), 'b2');
+  assert.equal(preferredModelMode(state, { ...chat, model: 'a', modelSelection: 'manual' }), 'main');
+  assert.equal(preferredModelMode(state, { messages: [] }), 'advisor');
+  assert.equal(preferredModelMode(state, { messages: [{ role: 'user' }], modelMode: 'main' }), 'main');
+});
 
 test('chat modes expose their own model lists and restore each selection independently', () => {
   const state = { connection: { models: ['m1', 'm2'], model: 'm1', subagentModels: ['c1', 'c2'], subagentModel: 'c1', advisorModels: ['a1', 'a2'], advisorModel: 'a1' } };

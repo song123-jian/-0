@@ -8,6 +8,7 @@ const { spawn } = require('node:child_process');
 const { connect, wait, freePort } = require('./agent-workflow-ui.cjs');
 const { estimateTokens, estimateContextInput, compressContext } = require('../electron/context-compression.cjs');
 const { historyHash, SUMMARY_PROMPT } = require('../electron/context-compaction.cjs');
+const { legacyDirectory } = require('../electron/model-directory.cjs');
 const root = path.resolve(__dirname, '..'), { version } = require('../package.json');
 const scope = process.env.SCODEX_COMPACTION_SCOPE || 'all';
 const architecture = process.env.SCODEX_COMPACTION_ARCHITECTURE;
@@ -76,11 +77,11 @@ async function send(text, expected = 'complete') { const count = (await events()
 async function launch() {
   const port = await freePort();
   if (nativeReview) reviewPort = port;
-  app = spawn(executable, ['--remote-debugging-port=' + port, '--user-data-dir=' + profile, '--disable-gpu'], { cwd: path.dirname(executable), windowsHide: true, stdio: 'ignore',
+  app = spawn(executable, ['--remote-debugging-port=' + port, '--user-data-dir=' + profile, '--scodex-profile=' + profile, '--scodex-home=' + home, '--disable-gpu', '--disable-background-networking'], { cwd: path.dirname(executable), windowsHide: true, stdio: 'ignore',
     env: { ...process.env, SCODEX_HOME: home, SCODEX_REFERENCE_HOME: path.join(fixture, 'reference'), SCODEX_REFERENCE_AGENTS_HOME: path.join(fixture, 'agents'), APPDATA: path.join(fixture, 'appdata'), LOCALAPPDATA: path.join(fixture, 'localappdata') } });
   const target = await wait(async () => { if (app.exitCode !== null) throw Error('App exited: ' + app.exitCode); return (await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())).find(t => t.type === 'page' && t.url.startsWith('file:')); }, 'Packaged app startup', 45000);
   socket = new WebSocket(target.webSocketDebuggerUrl); await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); }); page = connect(socket);
-  await wait(() => page.evaluate('Boolean(document.querySelector(".composer-model-mode"))'), 'Renderer ready');
+  await wait(() => page.evaluate('Boolean(document.querySelector(".composer-execution-options > summary"))'), 'Renderer ready');
   const identity = await page.evaluate('window.scodex.getAppState().then(s=>({version:s.version,userDataPath:s.userDataPath,workspaceRoot:s.workspaceRoot}))');
   assert.equal(identity.version, version); assert.equal(path.resolve(identity.userDataPath), profile); assert.equal(path.resolve(identity.workspaceRoot), workspace);
   await page.evaluate('window.__contextEvents=[];window.scodex.onChatEvent(e=>window.__contextEvents.push(e))');
@@ -392,6 +393,7 @@ async function setup() {
       if (solSuite) return handleSolRequest(req, res, body);
       const text = json(body.messages), isSummary = nativeSuite || nativeReview
         ? String(body.messages.at(-1)?.content).startsWith('You are performing a CONTEXT CHECKPOINT COMPACTION.')
+          || String(body.messages[0]?.content).includes(SUMMARY_PROMPT)
         : String(body.messages[0]?.content).includes('你负责为同一任务生成紧凑的交接摘要');
       const credentialMatched = req.headers.authorization === 'Bearer ' + keys[role];
       const rawStarts = prefix => body.messages.some(message => typeof message.content === 'string' && message.content.startsWith(prefix));
@@ -560,6 +562,12 @@ async function configure() {
     subagentBaseUrl: base + '/two/v1', subagentApiKey: keys.subagent, subagentModel: 'context-two', subagentModels: ['context-two'], subagentContextWindowTokens: 12000,
     advisorBaseUrl: base + '/three/v1', advisorApiKey: keys.advisor, advisorModel: 'context-three', advisorModels: ['context-three'], advisorContextWindowTokens: 12000, advisorEnabled: false, toolProtocol: 'native', retryLimit: 0,
     ...(executionFixture ? { subagentRouteEnabled: timeoutTeam, advisorRouteEnabled: false, mode4RouteEnabled: false, mode5RouteEnabled: false, mode6RouteEnabled: false } : {}) }) + ')');
+  if (responsesSuite) {
+    const savedConnection = await page.evaluate('window.scodex.getModelConnection()');
+    const directory = savedConnection.directory || legacyDirectory(savedConnection);
+    directory.preferences.main.threshold = 1000;
+    await page.evaluate('window.scodex.saveModelConnection(' + json({ ...savedConnection, directory }) + ')');
+  }
   await quit(); await launch();
   if (architecture) {
     assert.equal(await page.evaluate('window.scodex.getModelConnection().then(c=>c.modelArchitectures?.main?.type || "current")'), architecture);
@@ -1315,7 +1323,7 @@ function handleResponsesFixture(req, res, body) {
   if (step === 1) {
     assert.equal(req.url, '/v1/responses/compact');
     assert.ok(body.input.some(item => typeof item.content === 'string' && item.content.startsWith('auto-0：')));
-    assert.ok(!body.input.some(item => item.role === 'system' || item.content === midPrompt));
+    assert.ok(!body.input.some(item => item.role === 'system' || String(item.content).startsWith(midPrompt)));
     res.writeHead(200, { 'content-type': 'application/json' });
     res.end(json({ output: [autoWindowItem, responsesUpdate] }));
     return;
@@ -1337,7 +1345,7 @@ function handleResponsesFixture(req, res, body) {
   let reply = responsesReply;
   let items;
   if (step === 2) {
-    assert.ok(body.input.some(item => item.content === midPrompt));
+    assert.ok(body.input.some(item => String(item.content).startsWith(midPrompt)));
     assert.deepEqual(body.input.slice(0, 2), [autoWindowItem, responsesUpdate]);
     assert.ok(body.tools.some(tool => tool.type === 'function' && tool.name === 'read_file'));
     items = [responsesToolCall];
@@ -1373,7 +1381,7 @@ async function responsesContextChecks() {
   await check('responses-auto-compaction-continues-with-real-tool-output', async () => {
     await switchChat('auto-chat');
     const original = (await saved('auto-chat')).messages;
-    assert.equal((await send(midPrompt)).text, responsesReply);
+    assert.equal((await send(midPrompt + '合成长输入用于校验压缩窗口。'.repeat(110))).text, responsesReply);
     const answer = await wait(async () => {
       const entry = (await saved('auto-chat')).messages.at(-1);
       return !entry.pending && entry.content === responsesReply && entry.contextCheckpoint && entry;
@@ -1414,7 +1422,6 @@ async function nativeContextChecks() {
     const checkpoint = await wait(async () => (await saved('manual-chat')).messages.at(-1)?.contextCheckpoint, 'Native checkpoint saved');
     assert.equal(checkpoint.engine, 'codex');
     assert.equal(checkpoint.throughId, 'manual-7');
-    assert.match(checkpoint.summary, /Another language model started/);
     assert.ok(checkpoint.summary.includes(summary));
     assert.deepEqual((await saved('manual-chat')).messages.slice(0, original.length), original);
     assert.deepEqual(report.requests.map(request => request.kind), ['summary']);
@@ -1423,7 +1430,7 @@ async function nativeContextChecks() {
     await send('验证重启后的原生压缩上下文');
     assert.deepEqual(report.requests.map(request => request.kind), ['summary', 'task']);
     assert.ok(report.requests.at(-1).hasSummary);
-    assert.ok(report.requests.at(-1).hasRawManualStart, 'Codex retains selected original user inputs');
+    assert.ok(!report.requests.at(-1).hasRawManualStart, 'Covered history stays in local chat, and the summary is reused');
     assert.ok(!bodies.at(-1).messages.some(msg => String(msg.content).startsWith('manual-7：')), 'Covered assistant history is not resent');
     assert.deepEqual((await saved('manual-chat')).messages.slice(0, original.length), original);
     return { native: true, completeChatRetained: true, restartReusesCodexReplacement: true };

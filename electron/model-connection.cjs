@@ -13,6 +13,7 @@ const { MODEL_MODES, modeField, modeForRole, modeRoutingError, modeRouteEnabled,
 const { apiProtocol } = require('./model-api-channel.cjs');
 const { normalizeArchitectureSettings, architectureProfiles } = require('./architecture-routing.cjs');
 const { benchmarkArchitectureProfile } = require('./model-task-benchmark.cjs');
+const { normalizeRoleProfile, normalizeRoleProfiles, validProjectId } = require('./role-collaboration.cjs');
 const connectionProtocol = (config, mode = 'main') => apiProtocol(config[modeField(mode, 'apiProtocol')] || 'chat');
 const { normalizeDirectory, normalizeProxyAddress, serviceFor, directoryFields } = require('./model-directory.cjs');
 const EFFORTS = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
@@ -144,6 +145,19 @@ async function runAppServerSample(run, { endpoint, apiKey, apiProtocol, model, e
 function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch, blankOnMissing = false, capabilities, runConnectionTask }) {
   const runSample = runConnectionTask && (options => runAppServerSample(runConnectionTask, options));
   let state; let readError = ''; let queue = Promise.resolve();
+  const roleFile = file + '.roles.json';
+  let roleProfiles, roleProfilesRevision = 0, roleReadError = '', roleLoading;
+  const readRoleProfiles = () => roleLoading ||= (async () => {
+    try {
+      const saved = JSON.parse(await fs.readFile(roleFile, 'utf8'));
+      if (!Number.isSafeInteger(saved.revision) || saved.revision < 0) throw Error('Invalid role revision');
+      roleProfiles = normalizeRoleProfiles(saved.profiles);
+      roleProfilesRevision = saved.revision;
+    } catch (error) {
+      if (error.code !== 'ENOENT') roleReadError = '协作默认无法读取，原配置已保留。';
+      roleProfiles = normalizeRoleProfiles();
+    }
+  })();
   let benchmarkRunning = false, architectureBenchmarkRunning = false;
   const verificationSecret = crypto.randomBytes(32);
   const directoryVerifications = new Map();
@@ -153,15 +167,17 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
   }
   let pendingComparison;
   const ensure = async () => {
-    if (state) return;
+    if (state) return readRoleProfiles();
     try {
       const saved = JSON.parse(await fs.readFile(file, 'utf8'));
       state = { serviceKeys: saved.serviceKeys, revision: saved.revision, config: normalizeConnection(migrateLegacyContextWindows(saved.config)), architectureBenchmark: saved.architectureBenchmark, encryptedKey: clean(saved.encryptedKey, 32000), keyOrigin: saved.keyOrigin || '', encryptedSubagentKey: clean(saved.encryptedSubagentKey, 32000), subagentKeyOrigin: saved.subagentKeyOrigin || '', encryptedAdvisorKey: clean(saved.encryptedAdvisorKey, 32000), advisorKeyOrigin: saved.advisorKeyOrigin || '', channelCredentials: Object.fromEntries(EXTRA_MODES.map(mode => [mode, { encryptedKey: clean(saved.channelCredentials?.[mode]?.encryptedKey, 32000), keyOrigin: saved.channelCredentials?.[mode]?.keyOrigin || '', baseUrl: saved.channelCredentials?.[mode]?.baseUrl || '' }])) };
     } catch (error) {
       if (error.code !== 'ENOENT') readError = '模型配置无法读取；原文件已保留，请修正后重启程序。';
       const defaults = normalizeConnection();
-      const config = blankOnMissing ? { ...defaults, name: '', website: '', baseUrl: '', addresses: [], models: [], model: '', subagentBaseUrl: '', subagentModels: [], subagentModel: '', reasoningEffort: '', subagentReasoningEffort: '', subagentToolProtocol: '', advisorToolProtocol: '' } : defaults;
-      if (blankOnMissing) {
+      // Migrated settings can exist before a connection file. A preset without a key must not occupy a route.
+      const blank = blankOnMissing || (!legacyKey && error.code === 'ENOENT');
+      const config = blank ? { ...defaults, name: '', website: '', baseUrl: '', addresses: [], models: [], model: '', subagentBaseUrl: '', subagentModels: [], subagentModel: '', reasoningEffort: '', subagentReasoningEffort: '', subagentToolProtocol: '', advisorToolProtocol: '' } : defaults;
+      if (blank) {
         for (const { id } of MODEL_MODES) {
           config[modeField(id, 'baseUrl')] = '';
           config[modeField(id, 'models')] = [];
@@ -170,6 +186,7 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
       }
       state = { config, encryptedKey: '', keyOrigin: '', encryptedSubagentKey: '', subagentKeyOrigin: '', encryptedAdvisorKey: '', advisorKeyOrigin: '', channelCredentials: Object.fromEntries(EXTRA_MODES.map(mode => [mode, { encryptedKey: '', keyOrigin: '', baseUrl: '' }])) };
     }
+    await readRoleProfiles();
   };
   const origin = (config) => config.baseUrl ? new URL(config.baseUrl).origin : '';
   const hasMainKey = (config) => (state.encryptedKey && state.keyOrigin === origin(config)) || (!state.encryptedKey && origin(config) === 'https://catbee.online' && Boolean(legacyKey));
@@ -220,6 +237,13 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
   const verificationIdentity = (service, config, profile, key) => JSON.stringify([
     service.id, service.baseUrl, service.proxyUrl || '', profile, connectionProtocol(config, profile), verificationDigest(key),
   ]);
+  function verifyService(service, config, profile, key, model, trialModel) {
+    const token = crypto.randomUUID();
+    invalidateServiceVerifications(service.id);
+    directoryVerifications.set(token, { serviceId: service.id, profile, model, trialModel,
+      identity: verificationIdentity(service, config, profile, key.trim()) });
+    return token;
+  }
   async function saveDirectory(config, input) {
     const { directory } = config;
     const serviceKeys = {};
@@ -228,12 +252,15 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
       const original = vaultEntry(item);
       if (nextKey?.trim() || original?.legacy) {
         const key = await serviceKey(item, nextKey);
-        if (nextKey?.trim() && (original?.encryptedKey || original?.legacy)) {
+        if (nextKey?.trim() && (original?.encryptedKey || original?.legacy || input.serviceVerificationTokens?.[item.id])) {
           const token = input.serviceVerificationTokens?.[item.id];
           const verification = directoryVerifications.get(token);
           const profile = verification?.profile;
           if (verification?.serviceId !== item.id
             || !MODEL_MODES.some(mode => mode.id === profile && directory.bindings[profile] === item.id)
+            || (verification.model && (verification.model !== config[modeField(profile, 'model')]
+              || verification.trialModel !== (modelId(input.trialModel) || verification.model)
+              || !config[modeField(profile, 'models')].includes(verification.trialModel)))
             || verification.identity !== verificationIdentity(item, config, profile, key)) {
             if (token) directoryVerifications.delete(token);
             throw Error('替换密钥尚未通过当前服务与协议的验证，请重新验证后保存。');
@@ -262,9 +289,10 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
   }
   const comparisonKey = (config, profile) => {
     const fields = ['baseUrl', 'apiProtocol', 'toolProtocol', 'reasoningEffort', 'contextWindowTokens', 'credentialMode'];
+    const service = config.directory && serviceFor(config.directory, profile.mode);
     return crypto.createHash('sha256').update(JSON.stringify([profile, fields.map(field => config[modeField(profile.mode, field)]),
       config.toolProtocol, state.encryptedKey, state.encryptedSubagentKey, state.encryptedAdvisorKey, state.channelCredentials,
-      ...(config.directory ? [config.directory.bindings[profile.mode], vaultEntry(serviceFor(config.directory, profile.mode))?.revision] : [])])).digest('hex');
+      ...(service ? [service.id, vaultEntry(service)?.revision] : []), ...(service?.proxyUrl ? ['proxy', service.proxyUrl] : [])])).digest('hex');
   };
   const architectureComparison = () => {
     const saved = state.architectureBenchmark;
@@ -280,7 +308,8 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
     });
     return entries.length ? { version: saved.version, finishedAt: saved.finishedAt, entries } : null;
   };
-  const publicState = () => ({ ...state.config, architectureBenchmark: architectureComparison(), ...Object.fromEntries(EXTRA_MODES.map(mode => [
+  const publicState = () => ({ ...state.config, roleProfiles: normalizeRoleProfiles(roleProfiles), roleProfilesRevision, roleProfileError: roleReadError,
+    architectureBenchmark: architectureComparison(), ...Object.fromEntries(EXTRA_MODES.map(mode => [
     ['has' + mode[0].toUpperCase() + mode.slice(1) + 'Credential', Boolean(hasChannelKey(state.config, mode))],
     [mode + 'CredentialSource', hasStoredChannelKey(state.config, mode) ? 'Windows 加密凭据' : hasChannelKey(state.config, mode) ? '跟随模型1凭据' : ''],
   ]).flat()), reasoningCapabilities: capabilities?.snapshot() || {}, hasCredential: Boolean(hasMainKey(state.config)), hasSubagentCredential: Boolean(hasSubagentKey(state.config)), subagentCredentialSource: hasStoredSubagentKey(state.config) ? 'Windows 加密凭据' : hasSubagentKey(state.config) ? '跟随主模型凭据' : '', hasAdvisorCredential: Boolean(hasAdvisorKey(state.config)), advisorCredentialSource: hasStoredAdvisorKey(state.config) ? 'Windows 加密凭据' : hasAdvisorKey(state.config) ? '跟随主模型凭据' : '', credentialSource: state.encryptedKey ? 'Windows 加密凭据' : hasMainKey(state.config) ? '原有 DPAPI 凭据' : '', availableCredentialModes: MODEL_MODES.filter(mode => hasOwnKey(state.config, mode.id)).map(mode => mode.id), ...sharedCredentialState(state.config), ...directoryState(state.config), revision: state.revision || 0, error: readError });
@@ -379,18 +408,64 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
     state = next;
     return publicState();
   };
-  function connectionOptions(config, id) {
-    if (!config.directory) return {};
+  function connectionOptions(config, id, requestedModel) {
+    if (!config.directory) {
+      const sameAddress = config[modeField(id, 'baseUrl')] === config.baseUrl;
+      const owner = selectedSource(config, id) || (id !== 'main' && sameAddress && !hasOwnKey(config, id) ? 'main' : id);
+      return { serviceId: 'legacy-' + owner, configRevision: state.revision || 0 };
+    }
     const service = config.directory.services.find(item => item.id === config.directory.bindings[id]);
     const imageService = config.directory.services.find(item => item.id === config.directory.imageService);
-    return { capabilities: modeCapabilities(config, id), serviceId: service?.id, compactThreshold: config.directory.preferences[id]?.threshold,
+    const pref = config.directory.preferences[id];
+    const pricing = requestedModel && requestedModel === config[modeField(id, 'model')]
+      && Number.isFinite(pref?.inputRate) && Number.isFinite(pref?.outputRate) ? { inputRate: pref.inputRate, outputRate: pref.outputRate } : null;
+    return { capabilities: modeCapabilities(config, id), serviceId: service?.id, compactThreshold: pref?.threshold,
+      ...(pricing && { pricing }),
+      configRevision: state.revision || 0,
+      ...(service && { accountBinding: crypto.createHash('sha256').update(JSON.stringify([
+        service.id, service.baseUrl, service.proxyUrl || '', vaultEntry(service)?.revision, connectionProtocol(config, id),
+      ])).digest('hex') }),
       ...(service?.proxyUrl ? { proxyUrl: service.proxyUrl } : {}),
       ...(imageService && config.imageModel ? { imageEndpoint: imageService.baseUrl + '/images/generations', imageServiceId: imageService.id,
         ...(imageService.proxyUrl ? { imageProxyUrl: imageService.proxyUrl } : {}) } : {}),
       ...(imageService && config.imageModel ? { imageCredential: () => serviceKey(imageService) } : {}) };
   }
+  const withAccountBinding = target => {
+    if (!target.accountBinding) target.accountBinding = crypto.createHash('sha256').update(JSON.stringify([
+      target.serviceId, target.endpoint, target.apiProtocol, target.apiKey,
+    ])).digest('hex');
+    return target;
+  };
   const service = {
     async get() { await ensure(); return publicState(); },
+    saveRoleProfile({ projectId = '', profile, revision } = {}) {
+      const operation = queue.then(async () => {
+        await ensure();
+        if (roleReadError) throw Error(roleReadError);
+        if (revision !== roleProfilesRevision) throw Error('协作默认已更新，请重新载入后再保存。');
+        if (projectId !== '' && !validProjectId(projectId)) throw Error('协作配置的项目无效。');
+        const value = profile === null ? null : normalizeRoleProfile(profile);
+        if (profile !== null && !value) throw Error('协作角色或模型数量无效。');
+        const profiles = normalizeRoleProfiles(roleProfiles);
+        if (!projectId) profiles.global = value;
+        else if (!value) delete profiles.projects[projectId];
+        else {
+          if (!Object.hasOwn(profiles.projects, projectId) && Object.keys(profiles.projects).length >= 300) throw Error('已达到项目协作配置上限。');
+          profiles.projects[projectId] = value;
+        }
+        const temporary = roleFile + '.' + crypto.randomUUID() + '.tmp';
+        await fs.mkdir(path.dirname(roleFile), { recursive: true });
+        try {
+          await fs.writeFile(temporary, JSON.stringify({ revision: revision + 1, profiles }, null, 2), { flag: 'wx' });
+          await fs.rename(temporary, roleFile);
+        } catch (error) { await fs.rm(temporary, { force: true }).catch(() => {}); throw error; }
+        roleProfiles = profiles;
+        roleProfilesRevision = revision + 1;
+        return publicState();
+      });
+      queue = operation.catch(() => {});
+      return operation;
+    },
     applyComparison(id) {
       const operation = queue.then(async () => {
         if (!pendingComparison || pendingComparison.id !== id || pendingComparison.snapshot !== state) throw Error('配置已变化，请重新对比。');
@@ -564,7 +639,10 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
       const extra = EXTRA_MODES.includes(profile);
       if (!['main', 'subagent', 'advisor', ...EXTRA_MODES].includes(profile)) throw new Error('模型通道无效。');
       const baseUrl = child ? config.subagentBaseUrl : advisor ? config.advisorBaseUrl : extra ? config[modeField(profile, 'baseUrl')] : config.baseUrl;
-      const model = child ? config.subagentModel || (baseUrl === config.baseUrl ? config.model : '') : advisor ? config.advisorModel : extra ? config[modeField(profile, 'model')] : config.model;
+      const configuredModel = child ? config.subagentModel || (baseUrl === config.baseUrl ? config.model : '') : advisor ? config.advisorModel : extra ? config[modeField(profile, 'model')] : config.model;
+      const alternate = input?.verifyForSave && config.directory && modelId(input.trialModel);
+      if (alternate && !config[modeField(profile, 'models')].includes(alternate)) throw Error('试发模型不属于此连接。');
+      const model = alternate || configuredModel;
       if (!model) throw new Error('请先选择要测试的模型。');
       const effort = child ? config.subagentReasoningEffort : advisor ? config.advisorReasoningEffort : extra ? config[modeField(profile, 'reasoningEffort')] : config.reasoningEffort;
       const verifyTools = input?.verifyTools === true, detectEfforts = !verifyTools && input?.probeReasoning === true;
@@ -574,6 +652,9 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
       try {
         const keyField = profile === 'main' ? 'apiKey' : profile + 'ApiKey';
         const supplied = config.directory ? input.serviceKeys?.[config.directory.bindings[profile]] : input?.[keyField];
+        const trial = input?.verifyForSave && config.directory && !verifyTools && !detectEfforts && !input.checkCompact && !input.checkVision
+          ? serviceFor(config.directory, profile) : null;
+        if (trial) invalidateServiceVerifications(trial.id);
         const key = await keyFor(config, supplied, profile);
         const endpoint = baseUrl + '/chat/completions';
         const proxyUrl = config.directory ? serviceFor(config.directory, profile).proxyUrl || '' : '';
@@ -611,12 +692,15 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
           let applied = effort, greeting = await sample(applied, 30000);
           const samples = new Map([[applied, greeting]]);
           if (!greeting.accepted) {
+            if (trial) throw Error('模型拒绝了所选推理强度，请改为服务默认再试。');
             applied = '';
             greeting = await sample(applied, 30000);
             samples.set(applied, greeting);
           }
+          if (trial && !greeting.reply?.trim()) throw Error('试发未收到有效回复，原配置未更改。');
           const connectionResult = { status: 'succeeded', model, reply: greeting.reply, httpStatus: greeting.httpStatus,
             latencyMs: greeting.latencyMs, timing: greeting.timing, delivery: greeting.delivery, transport, fallbacks: [...fallbacks], toolVerified: false, reasoningEffort: applied, requestedReasoningEffort: effort };
+          if (trial && supplied?.trim()) connectionResult.verificationToken = verifyService(trial, config, profile, supplied, configuredModel, model);
           let reasoningSupport = null, reasoningProbeError = '';
           const reasoningProbe = { status: 'not-run', attempts: 0 };
           if (detectEfforts) {
@@ -756,12 +840,7 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
         invalidateServiceVerifications(service.id);
         try {
           const result = await list({ ...config, baseUrl: service.baseUrl, proxyUrl: service.proxyUrl || '', proxyId: service.id }, supplied, config, profile);
-          if (supplied?.trim()) {
-            const verificationToken = crypto.randomUUID();
-            directoryVerifications.set(verificationToken, { serviceId: service.id, profile,
-              identity: verificationIdentity(service, config, profile, supplied.trim()) });
-            result.verificationToken = verificationToken;
-          }
+          if (supplied?.trim()) result.verificationToken = verifyService(service, config, profile, supplied);
           return result;
         } catch (error) {
           invalidateServiceVerifications(service.id);
@@ -774,8 +853,9 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
       const childConfig = { ...config, baseUrl: config.subagentBaseUrl };
       return list(childConfig, input.subagentApiKey || (config.subagentBaseUrl === config.baseUrl ? input.apiKey : undefined), config, 'subagent');
     },
-    async request(kind, selectedEffort, selectedModel, selectedMode) {
+    async request(kind, selectedEffort, selectedModel, selectedMode, expectedRevision) {
       await ensure(); if (readError) throw new Error(readError); const config = state.config;
+      if (Number.isSafeInteger(expectedRevision) && expectedRevision !== (state.revision || 0)) throw new Error('模型设置在确认后已变化，请核对当前连接再发送。');
       const directMode = singleModeDirectMode(config);
       const implicitDelegate = selectedMode === undefined && ['subagent', 'advisor'].includes(kind);
       const role = selectedMode !== undefined ? selectedMode : implicitDelegate ? kind : effectiveModelMode(config, !kind && config.directory ? config.directory.defaultMode : modeForRole(kind));
@@ -790,7 +870,7 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
         const model = explicitMode && selectedModel ? modelId(selectedModel) : config.advisorModel;
         if (!config.advisorModels.includes(model)) throw new Error('所选模型3已不在配置列表中，请重新选择。');
         const effort = explicitMode && selectedEffort !== undefined ? selectedEffort : config.advisorReasoningEffort;
-        return { capabilities, ...connectionOptions(config, 'advisor'), imageModel: config.imageModel, requestTimeouts, apiProtocol: connectionProtocol(config, 'advisor'), endpoint: config.advisorBaseUrl + '/chat/completions', apiKey: await keyFor(config, undefined, 'advisor'), model, toolProtocol: config.advisorToolProtocol || config.toolProtocol, retryLimit: config.retryLimit, temperature: null, reportUsage: config.reportUsage, maxOutputTokens: config.maxOutputTokens, contextWindowTokens: config.advisorContextWindowTokens, ...(effort ? { reasoning_effort: effort } : {}) };
+        return withAccountBinding({ capabilities, ...connectionOptions(config, 'advisor', model), imageModel: config.imageModel, requestTimeouts, apiProtocol: connectionProtocol(config, 'advisor'), endpoint: config.advisorBaseUrl + '/chat/completions', apiKey: await keyFor(config, undefined, 'advisor'), model, toolProtocol: config.advisorToolProtocol || config.toolProtocol, retryLimit: config.retryLimit, temperature: null, reportUsage: config.reportUsage, maxOutputTokens: config.maxOutputTokens, contextWindowTokens: config.advisorContextWindowTokens, ...(effort ? { reasoning_effort: effort } : {}) });
       }
       if (EXTRA_MODES.includes(role)) {
         const modelField = modeField(role, 'model'), modelsField = modeField(role, 'models'), endpoint = config[modeField(role, 'baseUrl')];
@@ -799,10 +879,10 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
         if (!model || !config[modelsField].includes(model)) throw new Error('请先获取或选择' + role + '模型。');
         const effort = explicitMode && selectedEffort !== undefined ? selectedEffort : config[modeField(role, 'reasoningEffort')];
         if (selectedEffort && !EFFORTS.includes(selectedEffort)) throw new Error('推理强度无效。');
-        return { capabilities, ...connectionOptions(config, role), requestTimeouts, apiProtocol: connectionProtocol(config, role), endpoint: endpoint + '/chat/completions', apiKey: await keyFor(config, undefined, role), model,
+        return withAccountBinding({ capabilities, ...connectionOptions(config, role, model), requestTimeouts, apiProtocol: connectionProtocol(config, role), endpoint: endpoint + '/chat/completions', apiKey: await keyFor(config, undefined, role), model,
           toolProtocol: config[modeField(role, 'toolProtocol')] || config.toolProtocol, retryLimit: config.retryLimit, reportUsage: config.reportUsage,
           maxOutputTokens: config.maxOutputTokens, contextWindowTokens: config[modeField(role, 'contextWindowTokens')], imageModel: config.imageModel,
-          ...(effort ? { reasoning_effort: effort } : {}) };
+          ...(effort ? { reasoning_effort: effort } : {}) });
       }
       const subagent = role === 'subagent';
       const childOwnService = config.subagentBaseUrl !== config.baseUrl;
@@ -818,7 +898,7 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
       const effort = subagent ? (explicitMode && selectedEffort !== undefined ? selectedEffort : config.subagentReasoningEffort)
         : selectedEffort !== undefined ? selectedEffort : config.reasoningEffort;
       const target = subagent ? { ...config, baseUrl: config.subagentBaseUrl } : config;
-      return { capabilities, ...connectionOptions(config, role), requestTimeouts, apiProtocol: connectionProtocol(config, subagent ? 'subagent' : 'main'), endpoint: target.baseUrl + '/chat/completions', apiKey: await keyFor(config, undefined, subagent ? 'subagent' : 'main'), model, toolProtocol: subagent ? config.subagentToolProtocol || config.toolProtocol : config.toolProtocol, retryLimit: config.retryLimit, reportUsage: config.reportUsage, maxOutputTokens: config.maxOutputTokens, contextWindowTokens: subagent ? config.subagentContextWindowTokens : config.contextWindowTokens, imageModel: config.imageModel, ...(effort ? { reasoning_effort: effort } : {}) };
+      return withAccountBinding({ capabilities, ...connectionOptions(config, role, model), requestTimeouts, apiProtocol: connectionProtocol(config, subagent ? 'subagent' : 'main'), endpoint: target.baseUrl + '/chat/completions', apiKey: await keyFor(config, undefined, subagent ? 'subagent' : 'main'), model, toolProtocol: subagent ? config.subagentToolProtocol || config.toolProtocol : config.toolProtocol, retryLimit: config.retryLimit, reportUsage: config.reportUsage, maxOutputTokens: config.maxOutputTokens, contextWindowTokens: subagent ? config.subagentContextWindowTokens : config.contextWindowTokens, imageModel: config.imageModel, ...(effort ? { reasoning_effort: effort } : {}) });
     },
     flush: () => queue,
   };

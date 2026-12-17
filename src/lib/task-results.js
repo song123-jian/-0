@@ -35,11 +35,11 @@ export function taskChangeIds(messages) {
 
 export function collectTaskResults(messages, summaries, workspaceRoot) {
   const files = new Map();
-  const record = (path, kind, stamp) => {
+  const record = (path, kind, stamp, changeId) => {
     const file = taskFile(workspaceRoot, path);
     if (!file) return;
     files.delete(file.key);
-    if (kind !== 'deleted') files.set(file.key, { ...file, kind, stamp });
+    if (kind !== 'deleted') files.set(file.key, { ...file, kind, stamp, ...(changeId && { changeId }) });
   };
   for (const message of messages) {
     if (message.role !== 'assistant') continue;
@@ -51,7 +51,7 @@ export function collectTaskResults(messages, summaries, workspaceRoot) {
       }
     }
     for (const file of summary?.files || []) {
-      if (['added', 'modified', 'deleted'].includes(file.kind)) record(file.path, file.kind, summary.id || message.id);
+      if (['added', 'modified', 'deleted'].includes(file.kind)) record(file.path, file.kind, summary.id || message.id, summary.undoPending ? undefined : summary.id);
     }
   }
   return [...files.values()].reverse();

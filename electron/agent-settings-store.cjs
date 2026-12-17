@@ -17,12 +17,14 @@ function createAgentSettingsStore(root) {
   const sharedPath = root && path.join(root, 'codex-settings.json');
   let shared = normalizeAgentSettings();
   let sharedError = '';
+  let sharedKeys = [];
   let workspacePath;
   let workspaceError = '';
   let overrides = {};
   let inherited = {};
   let inheritedFrom = [];
   let inheritedErrors = [];
+  let inheritedSettingSources = {};
   let queue = Promise.resolve();
 
   function enqueue(action) {
@@ -34,6 +36,14 @@ function createAgentSettingsStore(root) {
   function snapshot() {
     const effective = normalizeAgentSettings({ ...shared, ...inherited, ...overrides });
     const workspaceErrors = [...inheritedErrors, workspaceError].filter(Boolean).join('\n');
+    const source = key => Object.hasOwn(overrides, key) ? { scope: 'project', path: workspacePath }
+      : Object.hasOwn(inheritedSettingSources, key) ? { scope: 'ancestor', path: inheritedSettingSources[key] }
+        : sharedKeys.includes(key) ? { scope: 'personal', path: sharedPath } : { scope: 'default' };
+    const effectiveSources = Object.fromEntries(Object.entries(effective).map(([key, value]) =>
+      [key, { ...source(key), value }]));
+    if (!effective.availableReasoningEfforts.includes((overrides.defaultReasoningEffort ?? inherited.defaultReasoningEffort ?? shared.defaultReasoningEffort))) {
+      effectiveSources.defaultReasoningEffort = { ...source('availableReasoningEfforts'), value: effective.defaultReasoningEffort };
+    }
     return {
       agentSettings: effective,
       agentSettingsError: [sharedError, workspaceErrors].filter(Boolean).join('\n'),
@@ -41,7 +51,7 @@ function createAgentSettingsStore(root) {
         shared: { settings: shared, path: sharedPath || '', error: sharedError },
         workspace: {
           settings: effective, path: workspacePath || '', error: workspaceErrors,
-          inherited: !Object.keys(overrides).length, inheritedFrom: [...inheritedFrom],
+          inherited: !Object.keys(overrides).length, inheritedFrom: [...inheritedFrom], effectiveSources,
         },
       },
     };
@@ -65,8 +75,11 @@ function createAgentSettingsStore(root) {
       ]);
       shared = normalizeAgentSettings(global.value);
       sharedError = global.error;
+      sharedKeys = Object.keys(global.value);
       inherited = Object.assign({}, ...[...parents].reverse().map((parent) => parent.value));
       inheritedFrom = parents.filter((parent) => Object.keys(parent.value).length).map((parent) => parent.path);
+      inheritedSettingSources = Object.assign({}, ...[...parents].reverse().map(parent =>
+        Object.fromEntries(Object.keys(parent.value).map(key => [key, parent.path]))));
       inheritedErrors = parents.filter((parent) => parent.error).map((parent) => `${parent.error} ${parent.path}`);
       workspacePath = file;
       overrides = project.value;
@@ -98,7 +111,7 @@ function createAgentSettingsStore(root) {
         if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('配置保存目标必须是本机普通文件。');
       } catch (error) { if (error.code !== 'ENOENT') throw error; }
       await atomicWrite(file, JSON.stringify(saved, null, 2));
-      if (scope === 'shared') { shared = saved; sharedError = ''; } else { overrides = saved; workspaceError = ''; }
+      if (scope === 'shared') { shared = saved; sharedKeys = Object.keys(saved); sharedError = ''; } else { overrides = saved; workspaceError = ''; }
       return snapshot();
     });
   }

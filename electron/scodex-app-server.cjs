@@ -42,10 +42,16 @@ function approvalError(message) {
 // the persisted task key. A fresh turn id identifies each attempt on its thread.
 function createScodexAppServer({ execute, onApprovalState = () => {} }) {
   const runs = createChatRuns();
+  const auxiliary = new Map();
   let approvalCount = 0;
 
   function startTurn({ requestId, conversationId = '', receiver, input, desktop = false, controller = new AbortController() }) {
     const turn = runs.begin(requestId, desktop ? conversationId : '');
+    const prior = auxiliary.get(requestId);
+    if (prior) {
+      auxiliary.delete(requestId);
+      prior.cancel();
+    }
     const id = randomUUID(), threadId = conversationId || requestId;
     const started = performance.now();
     const { signal } = controller;
@@ -64,6 +70,21 @@ function createScodexAppServer({ execute, onApprovalState = () => {} }) {
     Object.assign(turn, {
       id, threadId, receiver, controller, steering, pauseGate, approvals, scope: null, executor: null, finishing: false,
       emit(event) { if (!ended) send(event); },
+      emitExecution(execution) {
+        const event = { type: 'turn-execution', execution };
+        if (!ended) send(event);
+        else if (desktop && auxiliary.get(requestId)?.turn === turn) {
+          publish({ ...event, requestId, runId: id, threadId, turnId: id, auxiliaryUpdate: true });
+        }
+      },
+      deferExecution(done, cancel) {
+        if (ended || !desktop) return false;
+        const lane = { turn, cancel, done: Promise.resolve(done).catch(() => {}).finally(() => {
+          if (auxiliary.get(requestId) === lane) auxiliary.delete(requestId);
+        }) };
+        auxiliary.set(requestId, lane);
+        return true;
+      },
       requestApproval,
     });
 
@@ -132,7 +153,12 @@ function createScodexAppServer({ execute, onApprovalState = () => {} }) {
 
   function interrupt(receiver, requestId) {
     const turn = ownedTurn(receiver, requestId);
-    if (!turn) return false;
+    if (!turn) {
+      const lane = auxiliary.get(requestId);
+      if (lane?.turn.receiver !== receiver) return false;
+      lane.cancel();
+      return true;
+    }
     turn.controller.abort();
     return true;
   }
@@ -159,17 +185,20 @@ function createScodexAppServer({ execute, onApprovalState = () => {} }) {
 
   function interruptWindow(receiver) {
     for (const turn of runs.values()) if (turn.receiver === receiver) turn.controller.abort();
+    for (const lane of auxiliary.values()) if (lane.turn.receiver === receiver) lane.cancel();
   }
 
   async function stopAll() {
     const active = [...runs.values()];
     for (const turn of active) turn.controller.abort();
-    await Promise.allSettled(active.map(turn => turn.done));
+    const lanes = [...auxiliary.values()];
+    for (const lane of lanes) lane.cancel();
+    await Promise.allSettled([...active.map(turn => turn.done), ...lanes.map(lane => lane.done)]);
   }
 
   return {
     startTurn, ownedTurn, interrupt, setPaused, respondApproval, interruptWindow, stopAll,
-    assertRetained: runs.assertRetained, isActive: id => Boolean(runs.get(id)), size: runs.size,
+    assertRetained: runs.assertRetained, isActive: id => Boolean(runs.get(id)), hasPendingAuxiliary: id => auxiliary.has(id), size: runs.size,
     hasProjectTurn: (projectId, excluding) => [...runs.values()].some(turn =>
       turn.requestId !== excluding && (!turn.scope || turn.scope.projectId === projectId)),
   };

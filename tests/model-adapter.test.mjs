@@ -92,3 +92,35 @@ test('malformed JSON after switching stops without executing or falling back aga
     fetchImpl: async () => { requests++; return requests === 1 ? reject(unsupported) : reply({ content: 'not JSON' }); } }), /兼容/);
   assert.equal(requests, 2); assert.equal(executions, 0);
 });
+
+const responsesOnly = 'gpt-6.2-sol requires Responses for tool calls; this account only supports Chat Completions';
+
+test('screenshot HTTP 400 switches the same Chat Completions connection once and executes the requested tool once', async () => {
+  const connection = { ...base, apiProtocol: 'chat', model: 'gpt-6.2-sol' };
+  const posts = [], events = []; let executions = 0;
+  const result = await runModelTask({ connection, tools, messages: [{ role: 'system', content: 'Authorized synthetic test only.' }, { role: 'user', content: 'Run the fixture.' }],
+    emit: event => events.push(event), executeTool: async () => { executions++; return { ok: true }; },
+    fetchImpl: async (endpoint, init) => {
+      const body = JSON.parse(init.body); posts.push({ endpoint, toolField: body.tools, model: body.model });
+      return posts.length === 1 ? reject(responsesOnly) : posts.length === 2 ? jsonCall() : jsonFinal();
+    } });
+  assert.equal(result.text, 'completed');
+  assert.equal(executions, 1);
+  assert.deepEqual(posts.map(post => Boolean(post.toolField)), [true, false, false]);
+  assert.ok(posts.every(post => post.endpoint === connection.endpoint && post.model === connection.model));
+  assert.equal(events.filter(event => event.operation?.name === 'tool_compat').length, 1);
+  assert.equal(connection.toolProtocol, 'auto');
+});
+
+test('the exact gateway message cannot switch a Responses route or a cancelled request', async () => {
+  for (const apiProtocol of ['responses', 'chat']) {
+    const controller = new AbortController(); let requests = 0, executed = 0;
+    await assert.rejects(runModelTask({ connection: { ...base, apiProtocol },
+      tools, messages: [{ role: 'system', content: 'Fixture.' }, { role: 'user', content: 'Fixture.' }], signal: controller.signal,
+      executeTool: async () => { executed++; }, fetchImpl: async () => {
+        requests++; if (apiProtocol === 'chat') controller.abort(); return reject(responsesOnly);
+      } }));
+    assert.equal(requests, 1);
+    assert.equal(executed, 0);
+  }
+});

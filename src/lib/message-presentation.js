@@ -180,7 +180,15 @@ export function safePathLabel(value) {
 }
 
 export function messageProgressLabel(message) {
-  if (!message.pending) return ({ failed: '处理失败', cancelled: '已停止', blocked: '任务等待继续' })[messageProgressState(message)] || '用时';
+  if (!message.pending) {
+    const state = messageProgressState(message);
+    if (state === 'cancelled') {
+      const measured = boundedTime(message.elapsedMs) !== null
+        || (Number.isFinite(message.stoppedAfter) && boundedTime(message.stoppedAfter * 1000) !== null);
+      return measured ? '你已停止，已用时' : '你已停止';
+    }
+    return ({ failed: '处理失败', blocked: '任务等待继续' })[state] || '用时';
+  }
   if (message.approval) return '等待审批';
   if (message.inputQuestion) return '等待回复';
   const round = message.progressRound;

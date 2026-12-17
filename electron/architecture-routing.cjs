@@ -1,6 +1,8 @@
 'use strict';
 
-const { MODEL_MODES, modeField, credentialField, modeRouteEnabled } = require('./model-modes.cjs');
+const { MODEL_MODES, modeField, credentialField, modeRouteEnabled, effectiveModelMode, usesRoleDelegation,
+  implementationModeForRequest, independentWorkEnabled } = require('./model-modes.cjs');
+const { hasQualifiedFileContextText, hasQualifiedAttachmentText } = require('./file-context.cjs');
 
 const ARCHITECTURE_NAMES = Object.freeze({
   current: '默认（不指定用途）',
@@ -107,6 +109,17 @@ function isInlineTextRequest(prompt) {
   return !/^```[^\r\n]*\r?\n[\s\S]*?\r?\n```[^\S\r\n]*\r?\n\s*\S/u.test(source);
 }
 
+// Keep the text route limited to requests whose entire source is already supplied.
+function isResolvedAttachmentTextRequest(prompt, { attachments = [], fileContext = '', fileContextMeta, images, droppedFolders, skillId } = {}) {
+  if (images?.length || droppedFolders?.length || skillId || (!attachments.length && !fileContext)
+    || attachments.some(item => !hasQualifiedAttachmentText([item]))
+    || (fileContext && !hasQualifiedFileContextText(fileContext, fileContextMeta))) return false;
+  const text = normalizedTextInstruction(prompt);
+  return zhTextCommand.test(text) || enTextCommand.test(text)
+    || /^(?:(?:请|麻烦|帮我)\s*)*(?:只|仅)(?:根据|使用)(?:已附加的|已解析的)?(?:附件|文件|文档)(?:的)?正文[，,\s]*(?:翻译|总结|概括|提取要点)(?:为简体中文|为中文|为英文|为摘要)?$/u.test(text)
+    || /^(?:(?:请|麻烦|帮我)\s*)*(?:只读)?核对(?:已附加的|已解析的)?(?:附件|Markdown|文件|文档)(?:的)?正文[，,\s]*(?:并)?(?:返回|报告|告诉我)(?:其中的)?校验(?:字符|码|文字)$/u.test(text);
+}
+
 function onlineArchitectureTask({ prompt, mode, technical, attached, pinned, inlineText, sourceResolved } = {}) {
   if (mode === 'plan') return 'general';
   const value = String(prompt || '').trim();
@@ -147,13 +160,15 @@ function routeReason(type, preferred) {
   return 'default-route';
 }
 
-function selectArchitectureRoute(config, { task, selectedMode, pinned, resumed } = {}) {
+function selectArchitectureRoute(config, { task, selectedMode, pinned, resumed, eligible = () => true, requiresTools = false } = {}) {
   if (!config?.architectureRoutingEnabled || pinned || resumed || !Object.hasOwn(taskRoutes, task)) return null;
   const preferred = taskRoutes[task];
   // A sample only informs selection for the kind of work it measured.
   const metric = task;
   const entries = config.architectureBenchmark?.entries || [];
-  const ranked = architectureProfiles(config).flatMap(profile => {
+  const profiles = architectureProfiles(config).filter(profile => eligible(profile) && (!requiresTools || !entries.some(entry =>
+    entry.mode === profile.mode && entry.model === profile.model && entry.tools?.attempted > 0 && entry.tools.succeeded === 0)));
+  const ranked = profiles.flatMap(profile => {
     if (!preferred.includes(profile.type)) return [];
     const result = metric && entries.find(entry => entry.mode === profile.mode && entry.model === profile.model && entry.type === profile.type && entry[metric]);
     if (result && !measured(result, metric)) return [];
@@ -163,7 +178,7 @@ function selectArchitectureRoute(config, { task, selectedMode, pinned, resumed }
   for (const type of preferred) {
     const assigned = config.directory?.routes?.[type];
     if (assigned) {
-      const profile = architectureProfiles(config).find(item => item.mode === assigned);
+      const profile = profiles.find(item => item.mode === assigned);
       if (profile) return { ...profile, type, task, matched: type === preferred[0], measured: false,
         candidateLevel: candidateLevel(type, preferred), reason: routeReason(type, preferred), comparisonStatus: 'not-applicable' };
     }
@@ -188,6 +203,34 @@ function configuredArchitectureRoute(config, mode, model) {
   return route && (!model || model === route.model) ? route : null;
 }
 
+function resolveTurnRoute(config, input = {}) {
+  const { selectedMode, wireMode = selectedMode, model, modelSelection, modelArchitecture, taskInput, local, intentPreview, background,
+    hasImages, continuation, attachedTextOnly, inlineText, sourceResolved } = input;
+  const options = input.options || {};
+  const manual = modelSelection === 'manual';
+  const roleMode = Boolean(local || !options.turnRoles && usesRoleDelegation(config));
+  const roleLeader = roleMode && (!selectedMode || selectedMode === 'main') && !options.requestKind && !background;
+  const existingMode = options.turnRoles || manual ? selectedMode : roleLeader ? 'main' : implementationModeForRequest(config, selectedMode, options);
+  const forcedImplementation = Boolean(!options.turnRoles && !manual && !roleLeader && !options.resume && config.implementationMode && existingMode === config.implementationMode
+    && (existingMode !== selectedMode || options.confirmedPlan || independentWorkEnabled(config, { ...options, modelMode: selectedMode })));
+  const task = local ? architectureTask(taskInput) : attachedTextOnly ? 'text' : onlineArchitectureTask({ ...taskInput, inlineText, sourceResolved });
+  const automatic = !options.turnRoles && !local && !manual && (modelSelection === 'auto' || config.architectureRoutingEnabled)
+    && !intentPreview && !options.requestKind && !options.compactOnly && !background && !hasImages && !forcedImplementation && !continuation;
+  const selectedArchitecture = automatic ? selectArchitectureRoute({ ...config, architectureRoutingEnabled: true }, {
+    task, selectedMode, eligible: input.eligible, requiresTools: input.requiresTools,
+  }) : null;
+  const defaultMode = existingMode ?? effectiveModelMode(config, 'main');
+  const explicitModel = defaultMode === wireMode ? model : undefined;
+  const configured = !local && configuredArchitectureRoute(config, defaultMode, explicitModel);
+  const manualArchitecture = manual && !forcedImplementation && isArchitectureRoute(modelArchitecture) ? modelArchitecture : '';
+  const route = selectedArchitecture || (manualArchitecture && { ...configured, type: manualArchitecture, mode: defaultMode, model: explicitModel, task })
+    || (configured && { ...configured, mode: defaultMode, task }) || null;
+  const mode = route?.mode ?? defaultMode;
+  const requestModel = route?.model ?? (mode === wireMode ? explicitModel : undefined);
+  return { task, roleMode, roleLeader, forcedImplementation, selectedArchitecture, automatic, manualArchitecture, configured, route, mode,
+    requestModel, model: requestModel ?? config[modeField(mode, 'model')] };
+}
+
 function isArchitectureRoute(value) {
   return typeof value === 'string' && Object.hasOwn(ARCHITECTURE_NAMES, value);
 }
@@ -195,6 +238,7 @@ function isArchitectureRoute(value) {
 function routeBinding(connection, { mode, type, task, candidateLevel, reason, comparisonStatus, automatic } = {}) {
   return { mode, type, task, model: connection.model, endpoint: connection.localModel || connection.endpoint,
     apiProtocol: connection.apiProtocol, reasoningEffort: connection.reasoning_effort || '',
+    ...(connection.accountBinding && { accountBinding: connection.accountBinding }),
     ...(candidateLevel ? { candidateLevel } : {}), ...(reason ? { reason } : {}),
     ...(comparisonStatus ? { comparisonStatus } : {}), ...(typeof automatic === 'boolean' ? { automatic } : {}) };
 }
@@ -202,9 +246,10 @@ function routeBinding(connection, { mode, type, task, candidateLevel, reason, co
 function sameRoute(binding, connection) {
   const sameModel = binding.model === connection.model && binding.endpoint === (connection.localModel || connection.endpoint);
   const legacyTranslation = binding.apiProtocol === 'local-process' && binding.endpoint === 'opus-mt-en-zh' && connection.apiProtocol === 'chat';
-  return sameModel && (binding.apiProtocol === connection.apiProtocol || legacyTranslation);
+  return sameModel && (!binding.accountBinding || binding.accountBinding === connection.accountBinding)
+    && (binding.apiProtocol === connection.apiProtocol || legacyTranslation);
 }
 
 module.exports = { ARCHITECTURE_NAMES, ARCHITECTURE_OPTIONS, ROUTE_CANDIDATE_NAMES, ROUTE_REASON_NAMES, COMPARISON_STATUS_NAMES,
-  TASK_NAMES, normalizeArchitectureSettings, architectureProfiles, architectureTask, onlineArchitectureTask, isInlineTextRequest,
-  selectArchitectureRoute, configuredArchitectureRoute, isArchitectureRoute, routeBinding, sameRoute };
+  TASK_NAMES, normalizeArchitectureSettings, architectureProfiles, architectureTask, onlineArchitectureTask, isInlineTextRequest, isResolvedAttachmentTextRequest,
+  selectArchitectureRoute, configuredArchitectureRoute, resolveTurnRoute, isArchitectureRoute, routeBinding, sameRoute };

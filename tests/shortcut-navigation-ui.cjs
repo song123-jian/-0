@@ -480,7 +480,7 @@ async function checkChatSummary() {
     await mouseClick(`${panel} [aria-label="添加来源"]`);
     await wait(() => chooser, 'Add source opens the existing file chooser');
     await page.command('DOM.setFileInputFiles', { files: [sourcePath], backendNodeId: chooser });
-    await wait(() => evaluate(`document.querySelector('.composer-attachment-disclosure')?.textContent.includes('乙新来源.txt')`), 'New source appears in the current composer');
+    await wait(() => evaluate(`document.querySelector('.composer-attachment-list')?.textContent.includes('乙新来源.txt')`), 'New source appears in the current composer');
   } finally { ws.removeEventListener('message', onChooser); await page.command('Page.setInterceptFileChooserDialog', { enabled: false }); }
   record('切换项目只显示该项目的输出和来源；添加来源进入当前草稿', { projects:['alpha','beta'], viewport:[976,660], fileChooser:'CDP intercepted native picker' });
 

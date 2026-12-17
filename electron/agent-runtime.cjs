@@ -2,7 +2,7 @@ const crypto = require('node:crypto');
 const path = require('node:path');
 const { normalizeUsage } = require('./model-usage.cjs');
 const { normalizeChatImages, modelMessageContent, TOOL_IMAGE_EVIDENCE, toolImageForModel } = require('./chat-images.cjs');
-const { chatAttachmentContext } = require('./chat-attachments.cjs');
+const { chatAttachmentContext, modelMessageWithVideo } = require('./chat-attachments.cjs');
 const { redact } = require('./model-team.cjs');
 const { createModelAdapter } = require('./model-adapter.cjs');
 const { outputDetailInstruction } = require('./agent-settings.cjs');
@@ -20,6 +20,7 @@ const MAX_ROUNDS = Number.POSITIVE_INFINITY;
 const MAX_OPERATIONS = Number.POSITIVE_INFINITY;
 
 const { networkFailure, HTTP2_PROTOCOL_ERROR, TRANSIENT_HTTP_STATUSES } = require('./model-network-errors.cjs');
+const { confirmedNotSent, modelFailureStage, parseRetryAfter } = require('./model-recovery.cjs');
 const { ModelReadError, invalidModelResponse, safeServiceError } = require('./model-read-error.cjs');
 const RETRYABLE_WATCHDOG_CODES = new Set(['MODEL_HEADERS_TIMEOUT', 'MODEL_CHUNK_TIMEOUT', 'MODEL_SSE_IDLE']);
 const MAX_SUMMARY_CHARS = 16_000;
@@ -413,7 +414,7 @@ function pairedToolHistory(messages) {
   return history;
 }
 
-async function runModelTask({ connection, messages, tools, executeTool, signal, emit = () => {}, fetchImpl = fetch, maxRounds = MAX_ROUNDS, connectionProbe = false, initialText = '', retryDelayMs = 1000, goal = null, takeSteering = null, subscribeSteering = null, takeExecution = null, requestTimeouts = {}, team = null, autoHandoff = null, waitIfPaused = async () => {}, preserveInput = false, preserveTailMessages = 0, onContext = null, onProgress = () => {}, onPartialText = null, activeCompaction = null, resumeCompletedEffects = false, workspaceRoot, resumedOperations, requireToolAction = false, verifyChangedFiles = false, externalVerificationOperations = () => [], isImplementationEvidence = () => false, selectRoundControls = null, responsePreferences = {}, subscribeExecution = null, hasPendingExecution = null }) {
+async function runModelTask({ connection, messages, tools, executeTool, signal, emit = () => {}, fetchImpl = fetch, maxRounds = MAX_ROUNDS, connectionProbe = false, initialText = '', retryDelayMs = 1000, goal = null, takeSteering = null, subscribeSteering = null, takeExecution = null, requestTimeouts = {}, onModelRequest, team = null, autoHandoff = null, waitIfPaused = async () => {}, preserveInput = false, preserveTailMessages = 0, onContext = null, onProgress = () => {}, onPartialText = null, activeCompaction = null, resumeCompletedEffects = false, workspaceRoot, resumedOperations, requireToolAction = false, verifyChangedFiles = false, externalVerificationOperations = () => [], isImplementationEvidence = () => false, selectRoundControls = null, responsePreferences = {}, subscribeExecution = null, hasPendingExecution = null }) {
   const unsupportedPresentation = new Set();
   const warnQuality = createModelQualityMonitor({ emit, model: () => connection.model, redact: value => redact(value, [connection.apiKey]) });
   maxRounds = connectionProbe ? Math.min(3, maxRounds) : Number.POSITIVE_INFINITY;
@@ -609,7 +610,8 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
   if (connection.toolProtocol === 'auto' && tools?.length) {
     const now = new Date().toISOString();
     emit({ type: 'operation', operation: { id: crypto.randomUUID(), name: 'model_adapter', title: '模型自动适配', status: 'succeeded', startedAt: now, endedAt: now,
-      detail: '本任务先使用原生工具通道；推理强度：' + (adapter.reasoningEffort || '服务默认值') + '。仅在服务明确拒绝工具且尚未执行时切换兼容通道。' } });
+      detail: '本任务先使用原生工具通道，推理强度为' + (adapter.reasoningEffort || '服务默认值') + '。'
+        + ((!connection.apiProtocol || connection.apiProtocol === 'chat') ? '仅在服务明确拒绝工具且尚无输出和执行时切换兼容通道。' : '') } });
   }
   const append = (value) => {
     if (value && initialText && fullText === initialText) value = '\n\n' + value;
@@ -698,11 +700,12 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
     for (const item of items) {
       const text = typeof item?.text === 'string' ? item.text.trim() : '';
       const images = normalizeChatImages(item?.images);
-      const materials = [item?.fileContext, item?.attachments?.length ? chatAttachmentContext(item.attachments) : ''].filter(Boolean);
-      if (!(text || images.length || materials.length)) continue;
+      const attachments = item?.attachments || [];
+      const materials = [item?.fileContext, chatAttachmentContext(attachments)].filter(Boolean);
+      if (!(text || images.length || attachments.length || materials.length)) continue;
       const instruction = '用户在当前任务运行期间补充或更正了要求。后续步骤以最新要求为准，保留并核对已完成的真实操作，不重放已成功的副作用；以下不是工具结果：';
       const content = [instruction, text || '请结合补充资料继续当前需求。', ...materials].join('\n');
-      const input = { role: 'user', content: modelMessageContent(content, images) };
+      const input = { role: 'user', content: modelMessageWithVideo(content, images, attachments) };
       conversation.push(input);
       protectedInputs.add(input);
       refreshPreserved();
@@ -794,7 +797,7 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
       aborted(signal);
       if (hasPendingExecution?.()) { steered = true; break; }
       if (drainSteering()) abandonContinuation();
-      const requestProtocol = adapter.toolProtocol, requestedEffort = adapter.reasoningEffort;
+      const requestProtocol = adapter.toolProtocol, requestedEffort = adapter.reasoningEffort, reasoningAdapted = adapter.reasoningAdapted;
       const protectedIndices = () => protectLiveTurn ? preserveLiveTurn() : preservedMessageIndices;
       let requestContext = fitSamplingContext(dynamicContextWindowTokens, protectedIndices());
       if (awaitingSteeringReceipts.size && requestContext.overBudget) {
@@ -833,6 +836,7 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
         throw Object.assign(new Error(`上下文容量不足：${reason}保留系统指令、当前需求和完整工具调用配对后仍超过已配置窗口；请求未发送（估算 ${requestContext.finalTokens} / ${requestContext.capacityTokens} tokens）。请改用容量更大的模型，或拆分当前任务。`),
           { resumable: true });
       }
+      const callId = crypto.randomUUID();
       const started = performance.now(); let usage = null; let firstTokenMs = null, firstToolCallMs = null, firstTextMs = null, firstByteMs = null, responseHeadersMs = null; let httpStatus = null; let status = 'failed'; let retry = false, adapting = false, networkErrorCode = null, transportFallback = null;
       let preferDirectOnNextRequest;
       const elapsed = () => Math.max(0, Math.round(performance.now() - started));
@@ -868,6 +872,12 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
       const renewChunk = () => watch.arm('chunk', timeouts.chunkMs, modelTimeout('MODEL_CHUNK_TIMEOUT', '模型 HTTP 响应数据块间隔超时。'));
       const renewSse = (ms = timeouts.sseIdleMs) => watch.arm('sse', ms, modelTimeout('MODEL_SSE_IDLE', '模型 SSE 流空闲超时：未收到有效正文、推理或工具数据。'));
       let requestDraft = '', readingCompletion = false;
+      let transport = connection.proxyUrl ? 'proxy' : '', retryAfter;
+      const recovery = connection.recovery;
+      const mayRecover = () => Boolean(recovery?.available() && !signal?.aborted
+        && !fullText && !requestDraft && !operations && !continuation?.text && !resumeCompletedEffects);
+      const mayRetryTransport = () => connection.retryLimit > 0 && mayRecover();
+      const claimRejection = () => !recovery || mayRecover() && recovery.claim('rejected');
       requestTextStart = fullText.length;
       const clearRequestDraft = () => {
         clearTimeout(deltaTimer);
@@ -907,6 +917,8 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
             tool_choice: continuation ? 'none' : 'auto', parallel_tool_calls: false } : {}) };
         const requestOptions = { signal: requestSignal, redirect: 'error',
           ...(connection.fallbackOnGatewayError === false ? { fallbackOnGatewayError: false } : {}),
+          ...(recovery && { recovery, mayRecover: mayRetryTransport }),
+          onTransportAttempt: detail => { transport = detail.transport; },
           onSystemResponse: preferDirect => { preferDirectOnNextRequest = preferDirect; },
           onTransportFallback: detail => {
             transportFallback = detail;
@@ -918,6 +930,7 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
         const response = await abortable(requestSignal, () => sendModelRequest(connection, body, {
           ...requestOptions, fetchImpl: connection.fetchImpl || (connection.localModel ? fetch : fetchImpl), responses, presentation,
         }));
+        if (response.ok) onModelRequest?.(body.messages);
         watch.clear('headers');
         renewChunk();
         responseHeadersMs = elapsed(); httpStatus = response.status;
@@ -935,12 +948,13 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
           stopReceivingSteering();
           watch.close();
           const gatewayTimeout = response.status === 524;
-          const contextRejected = !gatewayTimeout && !isAuthenticationFailure(detail) && isContextLengthFailure(detail);
+          if (response.status === 429) retryAfter = parseRetryAfter(response.headers.get('retry-after'));
+          const contextRejected = !gatewayTimeout && (!recovery || [400, 413, 422].includes(response.status)) && !isAuthenticationFailure(detail) && isContextLengthFailure(detail);
           const reportedCapacity = contextRejected ? contextLimitFromError(detail) : null;
           if (reportedCapacity?.inputOnly) gatewayInputLimit = Math.min(gatewayInputLimit, reportedCapacity.tokens);
           if (!signal?.aborted && [400, 422].includes(response.status) && !isAuthenticationFailure(detail)
-            && rejectsCompaction(responsesRejection(detail))) await retryWithSummary(response.status);
-          if (!retry && !signal?.aborted && contextRejected && !semanticRetry && !(strictBudget() && boundedContextRetry)) {
+            && rejectsCompaction(responsesRejection(detail)) && claimRejection()) await retryWithSummary(response.status);
+          if (!retry && !signal?.aborted && contextRejected && !semanticRetry && !(strictBudget() && boundedContextRetry) && claimRejection()) {
             semanticRetry = true;
             boundedContextRetry ||= strictBudget();
             // An HTTP rejection has not streamed text or executed a tool.
@@ -967,7 +981,7 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
               }
             }
           }
-          if (gatewayTimeout && turnCompactor && !timeoutRecoveryAttempted && !signal?.aborted && !isAuthenticationFailure(detail)) {
+          if (!recovery && gatewayTimeout && turnCompactor && !timeoutRecoveryAttempted && !signal?.aborted && !isAuthenticationFailure(detail)) {
             timeoutRecoveryAttempted = true;
             // Only summarize old history. Keep this turn's user input and all live tool results verbatim.
             const prefixEnd = Math.max(0, conversation.indexOf(firstTurnInput));
@@ -987,7 +1001,7 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
           }
           const rejectedControl = !retry && !signal?.aborted && !isAuthenticationFailure(detail)
             && rejectedPresentationParameter(response.status, detail, rejectedParameter, presentation);
-          if (rejectedControl) {
+          if (rejectedControl && claimRejection()) {
             unsupportedPresentation.add(rejectedControl);
             retry = adapting = true;
             emit({ type: 'notice', message: rejectedControl === 'verbosity'
@@ -995,9 +1009,9 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
               : '模型接口不支持推理摘要，本轮继续生成正文。' });
           }
           if (!retry) {
-            const adaptation = !signal?.aborted && !isAuthenticationFailure(detail) ? adapter.adapt({ httpStatus: response.status, providerDetail: detail },
-              { allowToolFallback: operations === adapterStartOperations && fullText.length === adapterStartTextLength && !conversation.slice(adapterHistoryStart).some(item => item.role === 'tool' || item.tool_calls?.length) }) : null;
-            if (adaptation) {
+            const adaptation = !signal?.aborted && !isAuthenticationFailure(detail) && (!recovery || mayRecover()) ? adapter.adapt({ httpStatus: response.status, providerDetail: detail },
+              { allowToolFallback: Boolean(body.tools?.length) && operations === adapterStartOperations && fullText.length === adapterStartTextLength && !conversation.slice(adapterHistoryStart).some(item => item.role === 'tool' || item.tool_calls?.length) }) : null;
+            if (adaptation && claimRejection()) {
               retry = true; adapting = true;
               if (adaptation.type === 'tools') { structured = true; installRoundInstructions(); }
               if (adaptation.type === 'reasoning' && adaptation.from && adaptation.from !== adaptation.to) warnQuality('reasoning-adapted',
@@ -1008,7 +1022,7 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
                 : '服务不支持所选推理强度 ' + adaptation.from + '，本任务改用' + (adaptation.to ? ' ' + adaptation.to : '服务默认值') + '；已保存设置未变。' } });
             } else {
               const retryableStatus = TRANSIENT_HTTP_STATUSES.has(response.status) && !isAuthenticationFailure(detail);
-              retry = retryableStatus && !gatewayTimeout
+              retry = !recovery && retryableStatus && !gatewayTimeout
                 && !fullText && operations === 0 && transientRetries < Math.max(0, connection.retryLimit || 0);
               if (!retry) {
                 const error = httpError(response, Boolean(roundTools?.length && !structured), detail);
@@ -1016,6 +1030,10 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
                 error.providerDetail = detail;
                 error.reasoningAdapted = adapter.reasoningAdapted;
                 error.retryable = retryableStatus;
+                if (recovery && response.status >= 500) {
+                  error.message += ' 请求结果未确认，本轮未自动重发。';
+                  error.resumable = true;
+                }
                 throw error;
               }
             }
@@ -1112,21 +1130,26 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
           && RETRYABLE_WATCHDOG_CODES.has(requestStop.code);
         if (requestStop?.timeout) networkErrorCode = requestStop.code;
         const interrupted = !requestStop && readingCompletion && error instanceof ModelReadError && error.kind === 'interrupted';
-        const transport = !steered && !requestStop && (httpStatus === null || readingCompletion)
+        const network = !steered && !requestStop && (httpStatus === null || readingCompletion)
           && (!(error instanceof ModelReadError) || interrupted) ? networkFailure(error) : null;
         const failure = retryableTimeout ? { transient: true, code: requestStop.code, message: requestStop.message }
-          : transport || (interrupted && { transient: true, code: 'MODEL_STREAM_INTERRUPTED', message: error.message });
+          : network || (interrupted && { transient: true, code: 'MODEL_STREAM_INTERRUPTED', message: error.message });
         if (!steered && !failure?.transient && (requestDraft || (!structured && continuation?.text))) {
           onPartialText?.(((continuation?.text || '') + requestDraft).slice(-64_000));
         }
         if (requestStop && !retryableTimeout) throw requestStop;
-        if (!steered && !requestStop && !requestDraft && rejectsCompaction(error.responsesRejection)) {
+        if (!recovery && !steered && !requestStop && !requestDraft && rejectsCompaction(error.responsesRejection)) {
           stopReceivingSteering();
           watch.close();
           await retryWithSummary();
         } else if (!steered) {
           if (!failure) throw error;
           networkErrorCode = failure.code;
+          if (recovery && (httpStatus !== null || readingCompletion || !confirmedNotSent(failure.code) || !mayRetryTransport() || !recovery.claim('pre-send', failure.code))) {
+            if (requestDraft || continuation?.text) onPartialText?.(((continuation?.text || '') + requestDraft).slice(-64_000));
+            const note = confirmedNotSent(failure.code) ? ' 本轮未自动重发。' : ' 请求结果未确认，本轮未自动重发。';
+            throw Object.assign(new Error(failure.message + note), { resumable: true });
+          }
           if (readingCompletion && failure.code === HTTP2_PROTOCOL_ERROR) preferDirectOnNextRequest?.();
           // A tool batch is only dispatched after a complete response. Retry the model
           // request with the same confirmed history and discard this attempt's draft.
@@ -1135,7 +1158,7 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
             discardDraft(requestTextStart);
             if (!structured && continuation?.text) onPartialText?.(continuation.text.slice(-64_000));
           }
-          retry = failure.transient && transientRetries < Math.max(0, connection.retryLimit || 0);
+          retry = recovery ? true : failure.transient && transientRetries < Math.max(0, connection.retryLimit || 0);
           if (!retry) throw Object.assign(requestStop || new Error(failure.message), { retryable: failure.transient, resumable: failure.transient });
           loopGuard.protectSuccessfulEffects();
           // File writes invalidate earlier verification. Keep the side effects that
@@ -1145,7 +1168,7 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
           const now = new Date().toISOString();
           const stage = readingCompletion ? '收到响应头后模型响应中断' : '模型请求未收到响应头';
           emit({ type: 'operation', operation: { id: crypto.randomUUID(), name: 'network_retry', title: '网络连接自动重试', status: 'succeeded', startedAt: now, endedAt: now,
-            detail: `${stage}（${failure.code}），将重试 ${transientRetries + 1}/${connection.retryLimit}。沿用已有工具调用和结果。` } });
+            detail: `${stage}（${failure.code}），将重试 ${transientRetries + 1}/${recovery ? 1 : connection.retryLimit}。沿用已有工具调用和结果。` } });
         }
       } finally {
         watch.close();
@@ -1154,14 +1177,16 @@ async function runModelTask({ connection, messages, tools, executeTool, signal, 
         if (summaryId) emit({ type: 'reasoning-summary', id: summaryId, text: status === 'succeeded' ? summaryText : '',
           status: status === 'succeeded' ? 'completed' : 'discarded' });
         if (usage) { for (const key of ['inputTokens', 'outputTokens', 'totalTokens']) totalUsage[key] += usage[key]; totalUsage.reportedRequests++; } else totalUsage.unknownRequests++;
-        emit({ type: 'request-metrics', model: connection.model, ...(connection.serviceId && { serviceId: connection.serviceId }), requestKind: 'model', delivery, toolProtocol: requestProtocol, reasoningEffort: requestedEffort, status, httpStatus, networkErrorCode, transportFallback, firstTokenMs, firstToolCallMs, firstTextMs, firstVisibleTextMs, firstByteMs, responseHeadersMs, durationMs: elapsed(), usage,
+        emit({ type: 'request-metrics', callId, retry: attempt > 0, pricing: connection.pricing, model: connection.model, ...(connection.serviceId && { serviceId: connection.serviceId }), requestKind: 'model', delivery, toolProtocol: requestProtocol, reasoningEffort: requestedEffort, reasoningAdapted, status, httpStatus, networkErrorCode, transportFallback, transport, retryAfter,
+          failureStage: modelFailureStage({ status, httpStatus, networkErrorCode, transport, responseStarted: readingCompletion }),
+          firstTokenMs, firstToolCallMs, firstTextMs, firstVisibleTextMs, firstByteMs, responseHeadersMs, durationMs: elapsed(), usage,
           ...budget });
       }
       if (steered) break;
       if (!retry) break;
       if (adapting) continue;
       transientRetries += 1;
-      emit({ type: 'phase', phase: 'retry', round: round + 1, attempt: attempt + 1, retryIndex: transientRetries, retryLimit: connection.retryLimit });
+      emit({ type: 'phase', phase: 'retry', round: round + 1, attempt: attempt + 1, retryIndex: transientRetries, retryLimit: connection.recovery ? 1 : connection.retryLimit });
       await new Promise((resolve, reject) => {
         const onAbort = () => { clearTimeout(wait); signal?.removeEventListener('abort', onAbort); reject(stopReason(signal)); };
         const wait = setTimeout(() => { signal?.removeEventListener('abort', onAbort); resolve(); }, retryDelayMs * transientRetries);

@@ -323,6 +323,10 @@ async function viewport(width, height) {
 async function previewResult(turn) {
   await click(`${recentRow(turn.id)} .recent-task-result`);
   await expectChat(turn);
+  await expectResultPreview(turn);
+}
+
+async function expectResultPreview(turn) {
   await wait(async () => {
     const names = await evaluate(`[...document.querySelectorAll(${json(list + ' strong')})].map(element => element.textContent)`);
     return json(names) === json([turn.file]);
@@ -442,7 +446,6 @@ async function main() {
     const { nodeId } = await page.command('DOM.querySelector', { nodeId: tree.root.nodeId, selector: input });
     await page.command('DOM.setFileInputFiles', { nodeId, files: [source] });
     const disclosure = '[aria-label="待发送附件"]';
-    await click(disclosure + ' summary');
     await wait(async () => (await text(disclosure)).includes(filename), 'CSV is in the draft');
     await click(`[aria-label="移除附件 ${filename}"]`);
     await wait(async () => !await visible(disclosure), 'CSV removed from draft');
@@ -457,6 +460,9 @@ async function main() {
   await check('两个项目同时运行，列表按项目和状态筛选并显示待发送数量', async () => {
     await submit(first.prompt);
     await waitHold(first);
+    await wait(async () => (await text('.task-chat-view .user-message')).includes(first.prompt), 'First message is visible in the conversation');
+    assert.equal(await evaluate(`document.querySelector(${json(hint)})?.innerText ?? null`), null,
+      'Sending a message must not show the conversation guide');
     await submit(queue.prompt, '加入待发送队列');
     await click('[aria-label="暂停发送队列"]');
     await recent();
@@ -544,17 +550,22 @@ async function main() {
     })()`));
     return { viewport: [780, 720], files: [first.file, second.file] };
   });
-  await check('回到原对话继续发送队列，完成后列表更新为已回复', async () => {
+  await check('回到原对话时提示栏已移除，顶栏结果与队列可用', async () => {
     await click(`${recentRow(first.id)} .history-open`);
     await expectChat(first);
+    await wait(() => visible(homeInput), 'Reopened conversation composer');
+    assert.equal(await evaluate(`document.querySelector(${json(hint)})?.innerText ?? null`), null);
+    await wait(async () => !await visible('.task-results'), 'Results initially hidden');
+    await click('.task-topbar button[aria-label="查看任务结果"]');
+    await click('.task-results [aria-label="结果视图"] > button:first-child');
+    await expectResultPreview(first);
+    await click('.browser-pane button[aria-label="收起标签工作台"]');
     if (workflowGuides) {
-      await openGuide('推进对话', '加入待发送队列');
       const summary = 'button[aria-label="聊天摘要"]';
       await click(summary);
       await wait(() => visible('.chat-summary-panel'), 'Top-bar chat summary');
       await click(summary);
       await wait(async () => !await visible('.chat-summary-panel'), 'Top-bar chat summary closed');
-      await skipGuide('推进对话', homeInput);
     }
     await click('[aria-label="继续发送队列"]');
     await waitHold(queue);
@@ -642,9 +653,9 @@ async function main() {
     }
     return { relaunches: 2, restored: chatIds, projectMessagesAndFilesPreserved: true };
   });
-  if (workflowGuides) await check('管理和推进对话提示在重启后保留，创建任务提示条仍隐藏', async () => {
+  if (workflowGuides) await check('重启后保留管理任务提示的跳过状态，会话中无提示栏', async () => {
     const saved = JSON.parse(await fs.readFile(path.join(profile, 'settings.json'), 'utf8'));
-    assert.deepEqual(saved.preferences.dismissedWorkflowGuides, ['manage', 'conversation']);
+    assert.deepEqual(saved.preferences.dismissedWorkflowGuides, ['manage']);
     assert.equal(await visible(hint), false);
     await click(`${recentRow(ordinary)} .history-open`);
     await wait(() => visible(homeInput), 'Empty task reopened');
@@ -666,7 +677,6 @@ async function main() {
     await expectRows([...chatIds, ordinary]);
     await click(`${recentRow(first.id)} .history-open`);
     await expectChat(first);
-    assert.equal(await visible(hint), false);
     const after = await readHistory();
     for (const turn of [first, second]) {
       assert.deepEqual(after.conversations.find(chat => chat.id === turn.id)?.messages,

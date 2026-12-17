@@ -31,9 +31,17 @@ function assertReplayTarget(chat, action) {
   return index;
 }
 
+const FOLDER_REPLAY_MESSAGE = '历史只保留文件夹名称，请在输入框重新添加文件夹后发送原任务。';
+
+function needsFolderReattachment(user, messages = []) {
+  return Boolean(user?.folderAttachments?.length || (user?.attachmentClarification === 'reference'
+    && messages.find(item => item.id === user.replyTo?.messageId)?.folderAttachments?.length));
+}
+
 function prepareTurnReplay(chat, action) {
   const index = assertReplayTarget(chat, action);
   const user = structuredClone(chat.messages[index]);
+  if (needsFolderReattachment(user, chat.messages)) throw Error(FOLDER_REPLAY_MESSAGE);
   if (action.type === 'edit-message') {
     user.content = action.text;
     delete user.mode;
@@ -80,4 +88,4 @@ function cloneHistoricalMessages(messages, chatId) {
   });
 }
 
-module.exports = { turnStamp, turnActions, assertReplayTarget, prepareTurnReplay, isForkableAnswer, cloneHistoricalMessages };
+module.exports = { turnStamp, turnActions, assertReplayTarget, prepareTurnReplay, needsFolderReattachment, FOLDER_REPLAY_MESSAGE, isForkableAnswer, cloneHistoricalMessages };

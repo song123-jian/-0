@@ -513,27 +513,31 @@ async function run() {
     await click('.composer-files-popover button[title="fixture-folder-only"]');
     await until('document.querySelector(".composer-folder-path")?.textContent.endsWith("fixture-folder-only")', 'Requested folder');
     await click('.composer-files-popover button[title^="附加此文件夹"]');
-    await until('Boolean(document.querySelector(".composer-attachment-disclosure"))', 'Directory enters draft');
+    await until('Boolean(document.querySelector(".composer-attachment-list"))', 'Directory enters draft');
     await click(switcher);
     assert.equal(await evaluate('Boolean(document.querySelector("#workspace-switcher button[aria-current=true]"))'), true);
     await switchTo('普通对话');
     await wait(async () => (await scope()).project === '', 'Projectless scope');
-    await until('!document.querySelector(".composer-attachment-disclosure,#workspace-switcher")', 'Workspace switch completes and no directory leaks into projectless draft');
+    await until('!document.querySelector(".composer-attachment-list,#workspace-switcher")', 'Workspace switch completes and no directory leaks into projectless draft');
     await click(switcher);
     const name = await evaluate('window.scodex.getAppState().then(s=>s.projects.find(p=>p.id===' + json(projectId) + ').name)');
     await switchTo(name);
     await wait(async () => (await scope()).chat === initial.id, 'Exact project chat restored');
     await until('!document.querySelector("#workspace-switcher")', 'Restored project switch completes');
     assert.equal(await evaluate('document.querySelector(' + json(input) + ').value'), draft);
-    assert.ok(await evaluate('document.querySelector(".composer-attachment-disclosure > summary")?.textContent.includes("fixture-folder-only")'));
+    assert.ok(await evaluate('document.querySelector(".composer-attachment-list .chat-file-card strong")?.textContent.includes("fixture-folder-only")'));
     assert.equal(report.requests.length, count);
     return { recoveredDraft: true, recoveredAttachment: true, newModelRequests: 0 };
   });
-  await check('目录清单可单独发送，不读取文件正文', async () => {
+  await check('目录单独发送在本地澄清，明确任务后只核对目录清单', async () => {
+    const before = report.requests.length;
     await sendInput('', '[aria-label="发送消息"]');
-    await until('document.querySelector(".message-progress[data-state=complete]") && document.querySelector(".assistant-message")?.innerText.includes("已收到目录清单，未收到文件正文")', 'Context-only model reply');
+    await until('[...document.querySelectorAll(".assistant-message")].at(-1)?.innerText.includes("希望我用这些资料完成什么任务")', 'Local attachment clarification');
+    assert.equal(report.requests.length, before);
+    await sendInput('只读核对文件夹当前层级，只报告有哪些文件名。', '[aria-label="发送消息"]');
+    await until('[...document.querySelectorAll(".assistant-message")].at(-1)?.innerText.includes("已收到目录清单，未收到文件正文")', 'Explicit folder request');
     assert.equal(report.requests.filter(item => item.stage === 'folder-only').length, 1);
-    assert.equal(await evaluate('Boolean(document.querySelector(".composer-attachment-disclosure"))'), false);
+    assert.equal(await evaluate('Boolean(document.querySelector(".composer-attachment-list"))'), false);
     return { verifiedModelReceivesListing: true, fileBodyNotSent: true };
   });
   await check('项目新聊天展示本项目目录与计算器，目录浏览不发送消息', async () => {

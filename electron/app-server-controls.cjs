@@ -1,19 +1,20 @@
 const { checkConnection } = require('./app-server-provider.cjs');
 const { stopReason } = require('./model-execution-policy.cjs');
-const { normalizeChatImages, modelMessageContent } = require('./chat-images.cjs');
-const { chatAttachmentContext } = require('./chat-attachments.cjs');
+const { normalizeChatImages } = require('./chat-images.cjs');
+const { chatAttachmentContext, modelMessageWithVideo } = require('./chat-attachments.cjs');
 
 const RESTART = 'SCODEX_APP_SERVER_CONTROL_RESTART';
 
 function steeringMessage(item) {
   const text = typeof item?.text === 'string' ? item.text.trim() : '';
   const images = normalizeChatImages(item?.images);
-  const materials = [item?.fileContext, item?.attachments?.length ? chatAttachmentContext(item.attachments) : ''].filter(Boolean);
-  if (!(text || images.length || materials.length)) return null;
-  return { role: 'user', content: modelMessageContent([
+  const attachments = item?.attachments || [];
+  const materials = [item?.fileContext, chatAttachmentContext(attachments)].filter(Boolean);
+  if (!(text || images.length || attachments.length || materials.length)) return null;
+  return { role: 'user', content: modelMessageWithVideo([
     '用户在当前任务运行期间补充或更正了要求。后续步骤以最新要求为准，保留并核对已完成的真实操作，不重放已成功的副作用；以下不是工具结果：',
     text || '请结合补充资料继续当前需求。', ...materials,
-  ].join('\n'), images) };
+  ].join('\n'), images, attachments) };
 }
 
 function addUsage(total, value) {

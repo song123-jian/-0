@@ -1,5 +1,5 @@
 import React, { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { AlarmClock, Clock3, ArrowLeft, ArrowRight, Camera, Check, ChevronLeft, ChevronRight, CircleAlert, ContactRound, Ellipsis, ExternalLink, FileCode2, FileSpreadsheet, FileText, Files, FolderOpen, GitBranch, Globe, House, Image, KeyRound, LoaderCircle, Maximize2, MessageSquare, Minimize2, PanelRightClose, PanelRightOpen, Paperclip, Plus, RotateCw, Search, Send, Settings, ShieldAlert, ShieldCheck, Sparkles, StopCircle, Terminal, X } from 'lucide-react';
+import { ArrowLeft, ArrowRight, Camera, Check, ChevronLeft, ChevronRight, CircleAlert, ContactRound, Ellipsis, ExternalLink, FileCode2, FileSpreadsheet, FileText, Files, FolderOpen, GitBranch, Globe, Image, KeyRound, LoaderCircle, Maximize2, MessageSquare, Minimize2, PanelRightClose, PanelRightOpen, Paperclip, Plus, Puzzle, RotateCw, Search, Send, Settings, ShieldAlert, ShieldCheck, Sparkles, StopCircle, Terminal, X } from 'lucide-react';
 import { MAX_CHAT_IMAGES, prepareChatImages } from '../lib/chat-images.js';
 import { applyChatItemEvent, isChatItemEvent, settleChatItemTurn } from '../lib/chat-item-projection.js';
 import { clipboardFiles } from '../lib/clipboard-files.js';
@@ -14,7 +14,8 @@ import { ComposerTextarea } from './composer-textarea.jsx';
 const errorText = (error) => String(error?.message || error || '操作失败').replace(/^Error invoking remote method '[^']+': /, '');
 
 const activityMenuGroups = [
-  { label: '协作', views: ['team'] },
+  { label: '聊天与任务', views: ['assistant', 'recent', 'tasks', 'team'] },
+  { label: '工作台', views: ['desktop'] },
   { label: '文件与创作', views: ['files', 'git', 'tables', 'images'] },
   { label: '扩展与工具', views: ['plugins', 'skills', 'tools'] },
 ];
@@ -45,16 +46,13 @@ export function ActivityRail({ onCommand, activeView, onView, browserOpen, onBro
     items: entries.filter(({ id }) => views.includes(id)),
   })).filter(({ items }) => items.length);
   const current = groups.flatMap(({ items }) => items).find(({ id }) => id === activeView);
-  return <aside className="activity-rail" aria-label="快捷导航">
-    <button type="button" className={'activity-button ' + (activeView === 'assistant' ? 'active' : '')} aria-label="主页" title="主页" aria-current={activeView === 'assistant' ? 'page' : undefined} onClick={() => view('assistant')}><House size={19} fill={activeView === 'assistant' ? 'currentColor' : 'none'}/></button>
-    <button type="button" className={'activity-button ' + (activeView === 'recent' ? 'active' : '')} aria-label="最近" title="最近" aria-current={activeView === 'recent' ? 'page' : undefined} onClick={() => view('recent')}><Clock3 size={18}/></button>
-    <button type="button" className={'activity-button ' + (activeView === 'tasks' ? 'active' : '')} aria-label="定时任务" title="定时任务" aria-current={activeView === 'tasks' ? 'page' : undefined} onClick={() => view('tasks')}><AlarmClock size={18}/></button>
-    {entries.filter(({ id }) => id === 'desktop').map(({ id, label, icon: Icon }) => <button key={id} type="button" className={'activity-button ' + (activeView === id ? 'active' : '')} aria-label={label} title={label} aria-current={activeView === id ? 'page' : undefined} onClick={() => view(id)}><Icon size={18}/></button>)}
+  return <nav className="sidebar-feature-navigation" aria-label="工作台功能">
+    {entries.filter(entry => entry.id === 'plugins').map(({ id, label, icon: Icon }) => <button key={id} type="button" className={'sidebar-feature-link ' + (activeView === id ? 'active' : '')} title={label} aria-current={activeView === id ? 'page' : undefined} onClick={() => view(id)}><Icon size={17} aria-hidden="true"/><span>{label}</span></button>)}
     <div className="activity-more" ref={menuRef}>
-      <button ref={moreButton} type="button" className={'activity-button ' + (moreOpen || current ? 'active' : '')}
-        aria-label="更多" title={current ? '更多 · ' + current.label : '更多'} aria-expanded={moreOpen}
+      <button ref={moreButton} type="button" className={'sidebar-feature-link activity-button ' + (moreOpen || current ? 'active' : '')}
+        title={current ? '更多 · ' + current.label : '更多'} aria-expanded={moreOpen}
         aria-controls={moreOpen ? 'activity-more-menu' : undefined} aria-describedby={current ? 'activity-current-view' : undefined}
-        onClick={() => setMoreOpen(value => !value)}><Ellipsis size={20}/></button>
+        onClick={() => setMoreOpen(value => !value)}><Ellipsis size={17} aria-hidden="true"/><span>更多</span></button>
       {current && <span id="activity-current-view" className="visually-hidden">当前页面：{current.label}</span>}
       {moreOpen && <nav id="activity-more-menu" className="activity-menu" aria-label="更多工作台功能">
         {groups.map(({ label, items }) => <div key={label} className="activity-menu-group" role="group" aria-label={label}>
@@ -75,7 +73,7 @@ export function ActivityRail({ onCommand, activeView, onView, browserOpen, onBro
     </div>
     <div className="activity-spacer"/>
     <button type="button" className={'activity-button settings-activity ' + (activeView === 'settings' ? 'active' : '')} aria-label="设置" title="设置" aria-current={activeView === 'settings' ? 'page' : undefined} onClick={() => view('settings')}><Settings size={18}/></button>
-  </aside>;
+  </nav>;
 }
 
 function SideChatPanel({ model, reasoningOptions, defaultReasoningEffort, contextAccess, onContextPermission, draftRequest, temporary = false }) {

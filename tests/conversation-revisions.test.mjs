@@ -172,3 +172,13 @@ test('legacy archives round-trip via JSON and gzip, with no eager rewrite or rep
   assert.deepEqual(await storage.readConversationLibrary(root, { compressed: true }), loaded);
   assert.deepEqual(storage.mergeConversationLibraries(loaded, loaded), loaded);
 });
+
+
+test('a failed turn with a folder cannot retry without attaching its directory again', () => {
+  const chat = { id: 'folder-replay', messages: [
+    { id: 'u-folder', role: 'user', content: '只读检查目录', folderAttachments: [{ name: 'fixture' }] },
+    { id: 'a-folder', role: 'assistant', content: '局部结果', cancelled: true },
+  ] };
+  assert.throws(() => prepareTurnReplay(chat, { type: 'retry-message', messageId: 'a-folder', stamp: turnStamp(chat) }), /重新添加文件夹/);
+  assert.throws(() => prepareTurnReplay(chat, { type: 'edit-message', messageId: 'u-folder', stamp: turnStamp(chat), text: '继续核对' }), /重新添加文件夹/);
+});

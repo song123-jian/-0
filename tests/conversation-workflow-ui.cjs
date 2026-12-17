@@ -1,4 +1,4 @@
-// Exercise the packaged Electron app. Only the model endpoint uses a loopback fixture.
+// Exercise the Electron app. Only the model endpoint uses a loopback fixture.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -7,19 +7,22 @@ const crypto = require('node:crypto');
 const http = require('node:http');
 const { spawn } = require('node:child_process');
 const { connect, wait, freePort } = require('./agent-workflow-ui.cjs');
+const { readOffice } = require('../electron/office-artifacts.cjs');
 const scope = process.env.SCODEX_WORKFLOW_SCOPE || 'full';
 const editorSettings = scope === 'editor-settings';
 const composerLayout = scope === 'composer-layout';
+const planOffice = scope === 'plan-office';
+const source = process.env.SCODEX_WORKFLOW_SOURCE === '1';
 const root = path.resolve(__dirname, '..'), version = process.env.SCODEX_WORKFLOW_VERSION || require('../package.json').version;
-if (!['full', 'remaining', 'final', 'layout', 'storage', 'recovery', 'editor-settings', 'follow-up', 'composer-layout'].includes(scope)) throw Error('Unknown workflow verification scope');
-const executable = path.resolve(process.env.SCODEX_WORKFLOW_EXE || path.join(root, `release/Scodex-Workbench-${version}/win-unpacked/Scodex工作台.exe`));
+if (!['full', 'remaining', 'final', 'layout', 'storage', 'recovery', 'editor-settings', 'follow-up', 'composer-layout', 'plan-office'].includes(scope)) throw Error('Unknown workflow verification scope');
+const executable = path.resolve(process.env.SCODEX_WORKFLOW_EXE || (source ? require('electron') : path.join(root, `release/Scodex-Workbench-${version}/win-unpacked/Scodex工作台.exe`)));
 const output = path.resolve(process.env.SCODEX_WORKFLOW_OUTPUT || path.join(root, `release/workflow-session-${version}/candidate-ui`));
 const tempRoot = os.tmpdir();
 const fixture = path.join(tempRoot, 'scodex-workflow-' + crypto.randomUUID());
 const profile = path.join(fixture, 'profile'), home = path.join(fixture, 'home'), workspace = path.join(fixture, 'project');
 const secondWorkspace = path.join(fixture, 'second-project');
 const json = JSON.stringify, promptSelector = '[aria-label="输入工作内容"]';
-const report = { status: editorSettings ? '未测试' : 'running', version, scope, executable, fixture, checks: [], requests: [], limitations: ['Only the model service and credentials are substituted. Actual EXE, renderer, IPC, persistence and workspace file operations are used. Public services and native file dialogs are not covered.'] };
+const report = { status: editorSettings ? '未测试' : 'running', version, scope, source, executable, fixture, checks: [], requests: [], limitations: ['The model service and credentials use a loopback fixture. Actual Electron renderer, IPC, persistence and file operations are used. Public services and native file dialogs are not covered.'] };
 if (!editorSettings) report.limitations.push('Restart deliberately terminates only the test-owned process after checking persisted state.');
 const holds = new Map(), heldOnce = new Set(), queueRetryFailures = new Set(), queueCancellationHolds = new Set(); let app, socket, page, server, config, stage = 'setup';
 const exited = () => Boolean(app && (app.exitCode !== null || app.signalCode !== null));
@@ -56,8 +59,8 @@ async function pauseForAnswer(token) {
 const skipQuestion = () => textButton('.input-question-actions button', '跳过提问');
 async function launch(expectedWorkspace = workspace) {
   const port = await freePort();
-  app = spawn(executable, ['--remote-debugging-port=' + port, '--user-data-dir=' + profile, '--disable-gpu'], { cwd: path.dirname(executable), windowsHide: true, stdio: 'ignore', env: { ...process.env, SCODEX_HOME: home, SCODEX_REFERENCE_HOME: path.join(fixture, 'reference'), SCODEX_REFERENCE_AGENTS_HOME: path.join(fixture, 'agents') } });
-  const target = await wait(async () => { if (exited()) throw Error('EXE exited'); return (await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())).find(item => item.type === 'page' && item.url.startsWith('file:')); }, 'Packaged program startup', 45000);
+  app = spawn(executable, [...(source ? [root] : []), '--remote-debugging-port=' + port, '--user-data-dir=' + profile, '--disable-gpu'], { cwd: path.dirname(executable), windowsHide: true, stdio: 'ignore', env: { ...process.env, SCODEX_HOME: home, SCODEX_REFERENCE_HOME: path.join(fixture, 'reference'), SCODEX_REFERENCE_AGENTS_HOME: path.join(fixture, 'agents') } });
+  const target = await wait(async () => { if (exited()) throw Error('Electron exited'); return (await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())).find(item => item.type === 'page' && item.url.startsWith(source ? 'http://127.0.0.1:4178' : 'file:')); }, 'Electron startup', 45000);
   socket = new WebSocket(target.webSocketDebuggerUrl); await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); }); page = connect(socket);
   await wait(() => page.evaluate(`Boolean(document.querySelector(${json(promptSelector)}))`), 'Renderer ready');
   const identity = await page.evaluate('window.scodex.getAppState().then(s=>({version:s.version,userDataPath:s.userDataPath,workspaceRoot:s.workspaceRoot}))');
@@ -73,12 +76,18 @@ async function interruptTestProcess() {
 }
 async function setup() {
   await fs.mkdir(output, { recursive: !editorSettings }); for (const dir of [profile, home, workspace, ...(editorSettings ? [secondWorkspace] : [])]) await fs.mkdir(dir, { recursive: true });
-  await fs.writeFile(path.join(home, 'codex-settings.json'), json({ sandboxMode: 'danger-full-access', approvalPolicy: 'never', networkAccess: true, networkDomains: ['127.0.0.1'], workspaceDependencies: false, availableReasoningEfforts: composerLayout ? ['low', 'max'] : ['low'], defaultReasoningEffort: composerLayout ? 'max' : 'low' }));
+  await fs.writeFile(path.join(home, 'codex-settings.json'), json({ sandboxMode: 'danger-full-access', approvalPolicy: planOffice ? 'on-request' : 'never', networkAccess: true, networkDomains: ['127.0.0.1'], workspaceDependencies: false, availableReasoningEfforts: composerLayout ? ['low', 'max'] : ['low'], defaultReasoningEffort: composerLayout ? 'max' : 'low' }));
   const projects = [{ id: 'workflow-project', path: workspace, name: '工作流验收' }];
   if (editorSettings) projects.push({ id: 'workflow-project-two', path: secondWorkspace, name: '第二项目' });
   await fs.writeFile(path.join(profile, 'settings.json'), json({ workspaceRoot: workspace, projects, activeProjectId: 'workflow-project', preferences: { contextAccess: 'manual', browserPanelOpen: false, trayEnabled: false, closeConfirmation: 'never', ...(scope === 'layout' ? { fontSize: 20 } : {}) } }));
   const now = new Date().toISOString();
   const chats = ['queue-chat', 'other-chat', 'plan-chat', 'scope-chat'].map(id => ({ id, projectId: 'workflow-project', title: id, createdAt: now, updatedAt: now, mode: 'answer', draft: '', messages: [], ...(id === 'scope-chat' ? { queuedMessages: [{ id: 'scope-queue', text: '不应跨项目发送', model: 'workflow-main', modelMode: 'main', mode: 'answer', scopeProjectId: 'another-project', workspaceRoot: workspace, createdAt: now }] } : {}) }));
+  if (planOffice) {
+    await fs.writeFile(path.join(workspace, '盘点资料.md'), '复核编号 ZX-317，仓库实点 37 件。\n', { flag: 'wx' });
+    for (const variant of ['WRITE', 'DENY', 'EXISTS', 'STOP']) {
+      chats.push({ id: 'docx-' + variant, projectId: 'workflow-project', title: 'DOCX ' + variant, createdAt: now, updatedAt: now, mode: 'answer', draft: '', messages: [] });
+    }
+  }
   if (editorSettings) chats.push({ id: 'editor-second-chat', projectId: 'workflow-project-two', title: '第二项目上下文', createdAt: now, updatedAt: now, mode: 'answer', draft: '', messages: [
     { id: 'second-user', role: 'user', content: '第二项目历史', createdAt: now },
     { id: 'second-reply', role: 'assistant', content: '第二项目已有内容', createdAt: now, contextUsage: { sentTokens: 1200, capacityTokens: 64000 }, contextCheckpoint: { throughId: 'second-user', sourceHash: 'a'.repeat(64), summary: '第二项目已有摘要', createdAt: now } },
@@ -102,6 +111,7 @@ async function setup() {
       const names = (body.tools || []).map(item => item.function.name);
       report.requests.push({ prompt, model: body.model, tools: names, history: body.messages.slice(0, latest).filter(item => ['user', 'assistant'].includes(item.role)).map(item => ({ role: item.role, content: item.content })) });
       if (req.headers.authorization !== 'Bearer workflow-fixture') throw Error('Wrong fixture credential');
+      if (planOffice) return officeModel(res, { body, prompt, results, names });
       if (prompt.includes('HOLD:')) { const token = prompt.match(/HOLD:[A-Z]+/)[0]; if (!heldOnce.has(token)) { heldOnce.add(token); holds.set(token, res); res.on('close', () => { if (holds.get(token) === res) holds.delete(token); }); return; } }
       if (prompt === '派发后错误恢复' && !queueRetryFailures.has(prompt)) { queueRetryFailures.add(prompt); res.writeHead(401, { 'content-type': 'application/json' }); res.end(json({ error: { message: 'Controlled queued dispatch failure' } })); return; }
       if (prompt === '派发后取消恢复' && !queueCancellationHolds.has(prompt)) { queueCancellationHolds.add(prompt); holds.set('QUEUE-CANCEL-ITEM', res); res.on('close', () => { if (holds.get('QUEUE-CANCEL-ITEM') === res) holds.delete('QUEUE-CANCEL-ITEM'); }); return; }
@@ -118,6 +128,118 @@ async function setup() {
   if (composerLayout) await fs.writeFile(path.join(profile, 'model-capabilities.json'), json({
     [json([base, config.model])]: { supported: true, efforts: ['low', 'max'], complete: true, source: 'metadata' },
   }), { flag: 'wx' });
+}
+
+const officeCalls = [];
+function officeModel(res, { body, prompt, results, names }) {
+  const variant = json(body.messages).match(/\[DOCX-(WRITE|DENY|EXISTS|STOP)\]/u)?.[1];
+  assert.ok(variant, prompt);
+  const file = '盘点-' + variant + '.docx';
+  if (['DENY', 'EXISTS'].includes(variant) && prompt.startsWith('当前用户要求实际实施')) {
+    return finishModel(res, { content: '写入未完成，原文件未改变。' });
+  }
+  const resuming = /从已停止的位置继续|接续同一任务的中断点/u.test(prompt);
+  if (!prompt.includes('按上面的计划执行') && !resuming) {
+    assert.equal(names.includes('artifact_write'), false, 'Plan must be read-only');
+    assert.match(json(body.messages), /ZX-317/u, 'The model receives the actual attached source');
+    return finishModel(res, { content: `计划：\n1. 核对盘点资料。\n2. 写入 ${file}。\n3. 回读正文和路径。` });
+  }
+  const callOffice = (name, args) => {
+    assert.ok(names.includes(name), name + ' is available to the confirmed office plan');
+    officeCalls.push({ variant, name });
+    return finishModel(res, tool(name, { path: file, ...args }));
+  };
+  if (resuming) {
+    if (!results.some(result => /ZX-317/u.test(json(result)))) return callOffice('artifact_read');
+    return finishModel(res, { content: '已继续核对既有盘点文档。' });
+  }
+  if (!results.length) return callOffice('artifact_write', { expected_hash: 'new', spec: { title: '仓库盘点', sections: [{ heading: '复核', paragraphs: ['复核编号 ZX-317，仓库实点 37 件。'] }] } });
+  if (['DENY', 'EXISTS'].includes(variant)) {
+    assert.equal(results[0].ok, false);
+    return finishModel(res, { content: '写入未完成，原文件未改变。' });
+  }
+  assert.equal(results[0].ok, true);
+  if (results.length === 1) return callOffice('artifact_read');
+  assert.match(json(results.at(-1)), /ZX-317/u);
+  if (variant === 'STOP') {
+    holds.set('DOCX-STOP', res);
+    res.on('close', () => holds.delete('DOCX-STOP'));
+    return;
+  }
+  return finishModel(res, { content: `已保存并核对 ${file}。` });
+}
+
+async function checkOfficePlan() {
+  const sourceFile = path.join(workspace, '盘点资料.md');
+  const planSelector = '[aria-label="按此计划执行"]';
+  const makePlan = async variant => {
+    await switchChat('docx-' + variant);
+    await button('添加工具和上下文'); await textButton('.composer-menu-item', '计划模式');
+    const { root: dom } = await page.command('DOM.getDocument');
+    const { nodeId } = await page.command('DOM.querySelector', { nodeId: dom.nodeId, selector: '[aria-label="选择聊天附件"]' });
+    await page.command('DOM.setFileInputFiles', { nodeId, files: [sourceFile] });
+    await wait(() => page.evaluate('document.querySelector(".composer-attachment-list")?.textContent.includes("盘点资料.md")'), 'Source attached');
+    const file = '盘点-' + variant + '.docx';
+    await submit(`先规划根据附件生成办公文档 ${file} [DOCX-${variant}]`); await settled();
+    const review = await wait(() => page.evaluate('document.querySelector(".plan-review")?.innerText'), 'Read-only plan and output summary');
+    for (const value of [workspace, file, '盘点资料.md']) assert.ok(review.includes(value), review);
+    return path.join(workspace, file);
+  };
+  const approve = async (file, allowed) => {
+    await wait(() => page.evaluate('document.querySelector(".agent-approval .agent-operation-path")?.textContent.trim()')
+      .then(value => value === file), 'Approval displays the destination');
+    if (allowed) await click('.agent-approval-actions .primary-button');
+    else await textButton('.agent-approval-actions button', '拒绝');
+  };
+  const absent = file => assert.rejects(fs.access(file), { code: 'ENOENT' });
+  const verify = async file => {
+    const bytes = await fs.readFile(file);
+    assert.match((await readOffice(bytes, file)).text, /ZX-317.*37 件/u);
+    return crypto.createHash('sha256').update(bytes).digest('hex');
+  };
+  const preview = async file => {
+    await button('查看任务结果');
+    await click('[aria-label="任务产物"] button[title="' + path.basename(file) + '"]');
+    await textButton('[aria-label="产物预览"] .task-result-actions button', '预览文档');
+    const html = await wait(() => page.evaluate('document.querySelector(".document-preview-dialog[open] iframe")?.srcdoc'), 'Document preview');
+    assert.match(html, /ZX-317.*37 件/u);
+    await button('关闭文档预览');
+  };
+  await check('attached source to confirmed DOCX, double click and reopen', async () => {
+    const file = await makePlan('WRITE'); await absent(file);
+    await page.evaluate('(() => {const e = document.querySelector(' + json(planSelector) + '); e.click(); e.click();})()');
+    await approve(file, true); await settled();
+    await wait(async () => (await saved('docx-WRITE'))?.messages.at(-1)?.content?.includes('已保存并核对'), 'Verified document persisted');
+    const sha256 = await verify(file);
+    await preview(file); await quit(); await launch(); await switchChat('docx-WRITE'); await preview(file);
+    assert.equal(await verify(file), sha256);
+    assert.equal(officeCalls.filter(call => call.variant === 'WRITE' && call.name === 'artifact_write').length, 1);
+    return { path: file, sha256 };
+  });
+  await check('denied DOCX approval leaves the target untouched', async () => {
+    const file = await makePlan('DENY');
+    await click(planSelector); await approve(file, false); await settled(); await absent(file);
+  });
+  await check('new-only DOCX write preserves an existing target', async () => {
+    const file = await makePlan('EXISTS');
+    await fs.writeFile(file, '已有文件', { flag: 'wx' });
+    await click(planSelector); await settled();
+    await wait(async () => (await saved('docx-EXISTS'))?.messages.at(-1)?.content?.includes('写入未完成'), 'Conflict persisted');
+    assert.equal(await fs.readFile(file, 'utf8'), '已有文件');
+  });
+  await check('stopped verified DOCX resumes without rewriting it', async () => {
+    const file = await makePlan('STOP');
+    await click(planSelector); await approve(file, true); await waitHold('DOCX-STOP');
+    const sha256 = await verify(file);
+    await button('停止生成'); await settled();
+    await wait(async () => (await saved('docx-STOP'))?.messages.at(-1)?.cancelled, 'Stopped run persisted');
+    await quit(); await launch(); await switchChat('docx-STOP');
+    await button('接续已停止的任务'); await settled();
+    await wait(async () => (await saved('docx-STOP'))?.messages.at(-1)?.content?.includes('已继续核对'), 'Resumed result persisted');
+    assert.equal(await verify(file), sha256);
+    assert.equal(officeCalls.filter(call => call.variant === 'STOP' && call.name === 'artifact_write').length, 1);
+  });
+  report.officeCalls = officeCalls;
 }
 async function checkEditorSettings() {
   const followUp = '[aria-label="跟进处理方式"]';
@@ -291,6 +413,12 @@ async function main() {
   try {
     await setup(); await check('packaged-exe-and-isolated-profile', launch);
     await page.evaluate('window.scodex.saveModelConnection(' + json(config) + ')'); await quit(); await launch();
+    if (planOffice) {
+      await checkOfficePlan();
+      if (report.fixtureError) throw Error(report.fixtureError);
+      report.status = 'passed';
+      return;
+    }
     if (editorSettings) {
       await checkEditorSettings();
       const hash = async file => crypto.createHash('sha256').update(await fs.readFile(file)).digest('hex');

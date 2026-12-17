@@ -24,10 +24,10 @@ module.exports = async ({ cdp, socket, clickByText, replaceFocusedText, waitFor,
   };
   const closed = () => waitFor(() => cdp.evaluate('!document.querySelector(".composer-popover")'), 'menu closed');
   const removeContext = async (value) => {
-    await cdp.evaluate(`(() => { const disclosure=document.querySelector('.composer-attachment-disclosure'); if(!disclosure) return false; disclosure.open=true; const card=[...disclosure.querySelectorAll('.chat-file-card')].find(item=>item.querySelector('strong')?.textContent.includes(${JSON.stringify(value)})); const button=card?.querySelector('button[aria-label^="移除附件"]'); if(!button) return false; button.click(); return true; })()`);
-    await waitFor(() => cdp.evaluate(`![...document.querySelectorAll('.composer-attachment-disclosure .chat-file-card strong')].some(item => item.textContent.includes(${JSON.stringify(value)}))`), 'context removed ' + value);
+    await cdp.evaluate(`(() => { const disclosure=document.querySelector('.composer-attachment-list'); if(!disclosure) return false; const card=[...disclosure.querySelectorAll('.chat-file-card')].find(item=>item.querySelector('strong')?.textContent.includes(${JSON.stringify(value)})); const button=card?.querySelector('button[aria-label^="移除"]'); if(!button) return false; button.click(); return true; })()`);
+    await waitFor(() => cdp.evaluate(`![...document.querySelectorAll('.composer-attachment-list .chat-file-card strong')].some(item => item.textContent.includes(${JSON.stringify(value)}))`), 'context removed ' + value);
   };
-  const expectContext = (value) => waitFor(() => cdp.evaluate(`Boolean([...document.querySelectorAll('.composer-attachment-disclosure .chat-file-card strong')].find(item => item.textContent.includes(${JSON.stringify(value)})))`), 'selected context ' + value);
+  const expectContext = (value) => waitFor(() => cdp.evaluate(`Boolean([...document.querySelectorAll('.composer-attachment-list .chat-file-card strong')].find(item => item.textContent.includes(${JSON.stringify(value)})))`), 'selected context ' + value);
   const captureDraft = async () => {
     await open(); await clickByText(cdp, '.composer-menu-item', '附加 Scodex 工作台'); await closed();
     const captured = await waitFor(() => cdp.evaluate(`(() => {
@@ -216,7 +216,7 @@ module.exports = async ({ cdp, socket, clickByText, replaceFocusedText, waitFor,
   await captureDraft();
 
   await click('更改权限'); await clickByText(cdp, '.permission-option', '仅对话'); await closed();
-  await waitFor(() => cdp.evaluate("!document.querySelector('.composer-attachment-disclosure,.composer-image-preview-list,.composer-skill-target') && Boolean(document.querySelector('.composer-permission.restricted'))"), 'chat-only clears local selections');
+  await waitFor(() => cdp.evaluate("!document.querySelector('.composer-attachment-list,.composer-image-preview-list,.composer-skill-target') && Boolean(document.querySelector('.composer-permission.restricted'))"), 'chat-only clears local selections');
   await waitFor(async () => JSON.parse(await fs.readFile(path.join(profileRoot, 'settings.json'), 'utf8')).preferences.contextAccess === 'chat-only', 'permission persisted');
   const denied = await cdp.evaluate("window.scodex.sendMessage({prompt:'Permission guard test; do not send',fileContext:'blocked local content'}).then(()=>'',error=>error.message)");
   assert.match(denied, /仅对话/, 'Main-process guard rejects context before requesting the remote model');

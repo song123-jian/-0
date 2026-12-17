@@ -530,7 +530,7 @@ async function main() {
       await click('.task-result-feedback button', '返回对话');
       await wait(() => cdp.evaluate(`document.activeElement === document.querySelector(${json(composer)})`), 'Return focus to chat');
       assert.equal(await cdp.evaluate(`document.querySelector(${json(composer)}).value`), reusePrompt);
-      assert.match(await text(draftFiles + ' summary'), /2 项/);
+      assert.deepEqual(await cdp.evaluate(`[...document.querySelectorAll(${json(draftFiles + ' .chat-file-card strong')})].map(e => e.textContent).sort()`), [files.md, files.docx].sort());
       assert.equal(chatRequests, requestsBefore);
       assert.equal((await state()).library.conversations.find(chat => chat.id === primary).messages.length, messagesBefore);
       await selectChat(empty);

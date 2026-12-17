@@ -263,27 +263,19 @@ async function main() {
     }
     await attachFile('[aria-label="选择聊天附件"]',path.join(workspace,'note-D.txt'));
     await attachFile('[aria-label="选择聊天图片"]',path.join(workspace,'picture-D.png'));
-    await wait(()=>cdp.evaluate('Boolean(document.querySelector(".composer-attachment-disclosure"))&&document.querySelectorAll(".chat-image-preview").length===1&&document.querySelectorAll(".composer-attachment-list .chat-file-card").length===1'),'Attachment previews');
-    const draftAttachmentState=()=>cdp.evaluate('(()=>{const details=document.querySelector(".composer-attachment-disclosure"),summary=details?.querySelector("summary"),rect=summary?.getBoundingClientRect();return details?{open:details.open,label:summary.getAttribute("aria-label"),visibleFiles:[...details.querySelectorAll(".chat-file-card")].filter(e=>e.getClientRects().length).length,visibleImages:[...details.querySelectorAll(".chat-image-preview")].filter(e=>e.getClientRects().length).length,bounds:{left:rect.left,right:rect.right,viewport:innerWidth,fontSize:parseFloat(getComputedStyle(summary.querySelector(".message-attachment-name")).fontSize)}}:null})()');
-    const draftCollapsed=await draftAttachmentState();assert.equal(draftCollapsed.open,false);assert.equal(draftCollapsed.visibleFiles,0);assert.equal(draftCollapsed.visibleImages,0);assert.match(draftCollapsed.label,/2 项/);assert.ok(draftCollapsed.bounds.left>=0&&draftCollapsed.bounds.right<=draftCollapsed.bounds.viewport);assert.ok(draftCollapsed.bounds.fontSize>=14);
+    await wait(()=>cdp.evaluate('Boolean(document.querySelector(".composer-attachment-list"))&&document.querySelectorAll(".chat-image-preview").length===1&&document.querySelectorAll(".composer-attachment-list .chat-file-card").length===1'),'Attachment previews');
+    const draftAttachmentState=()=>cdp.evaluate('(()=>{const group=document.querySelector(".composer-attachment-list"),rect=group?.getBoundingClientRect();return group?{files:[...group.querySelectorAll(".chat-file-card strong")].filter(e=>e.getClientRects().length).map(e=>e.textContent),images:[...group.querySelectorAll(".chat-image-preview img")].filter(e=>e.getClientRects().length).map(e=>e.alt),bounds:{left:rect.left,right:rect.right,viewport:innerWidth}}:null})()');
+    const draftCards=await draftAttachmentState();assert.deepEqual(draftCards.files,['note-D.txt']);assert.deepEqual(draftCards.images,['picture-D.png']);assert.ok(draftCards.bounds.left>=0&&draftCards.bounds.right<=draftCards.bounds.viewport);
     await wait(()=>cdp.evaluate('!document.querySelector(".toast")'),'Draft attachment screenshot unobstructed');
-    const draftCollapsedScreenshot=path.join(output,'draft-attachments-collapsed.png');await fs.writeFile(draftCollapsedScreenshot,Buffer.from((await cdp.command('Page.captureScreenshot',{format:'png'})).data,'base64'));
-    await cdp.evaluate('document.querySelector(".composer-attachment-disclosure summary").click()');
-    const draftExpanded=await draftAttachmentState();assert.equal(draftExpanded.open,true);assert.equal(draftExpanded.visibleFiles,1);assert.equal(draftExpanded.visibleImages,1);
-    const draftExpandedScreenshot=path.join(output,'draft-attachments-expanded.png');await fs.writeFile(draftExpandedScreenshot,Buffer.from((await cdp.command('Page.captureScreenshot',{format:'png'})).data,'base64'));
-    await cdp.evaluate(`(()=>{const button=[...document.querySelectorAll('.composer-attachment-disclosure button')].find(e=>e.getAttribute('aria-label')===${json('移除附件 note-D.txt')});if(!button)throw Error('Remove attachment button missing');button.click()})()`);
+    await cdp.evaluate(`(()=>{const button=[...document.querySelectorAll('.composer-attachment-list button')].find(e=>e.getAttribute('aria-label')===${json('移除附件 note-D.txt')});if(!button)throw Error('Remove attachment button missing');button.click()})()`);
     await wait(()=>cdp.evaluate('document.querySelectorAll(".composer-attachment-list .chat-file-card").length===0'),'Remove draft attachment');
     await attachFile('[aria-label="选择聊天附件"]',path.join(workspace,'note-D.txt'));
     await wait(()=>cdp.evaluate('document.querySelectorAll(".composer-attachment-list .chat-file-card").length===1'),'Restore draft attachment');
-    await cdp.evaluate('document.querySelector(".composer-attachment-disclosure summary").click()');
-    assert.equal((await draftAttachmentState()).open,false);
     await click('添加工具和上下文');await wait(()=>cdp.evaluate('Boolean(document.querySelector(".composer-popover"))'),'Workbench context menu');
     await cdp.evaluate(`(()=>{const item=[...document.querySelectorAll('.composer-menu-item')].find(e=>e.textContent.includes('附加 Scodex 工作台'));if(!item)throw Error('Workbench context action missing');item.click()})()`);
-    await wait(()=>cdp.evaluate('document.querySelector(".composer-attachment-disclosure summary")?.getAttribute("aria-label").includes("3 项")'),'Workbench context preview');
-    const withWorkbenchContext=await draftAttachmentState();assert.equal(withWorkbenchContext.open,false);assert.equal(withWorkbenchContext.visibleFiles,0);assert.equal(withWorkbenchContext.visibleImages,0);
-    await cdp.evaluate('document.querySelector(".composer-attachment-disclosure summary").click()');
-    const expandedWorkbenchContext=await draftAttachmentState();assert.equal(expandedWorkbenchContext.visibleFiles,2);assert.equal(expandedWorkbenchContext.visibleImages,1);
-    await cdp.evaluate(`(()=>{const button=[...document.querySelectorAll('.composer-attachment-disclosure button')].find(e=>e.getAttribute('aria-label')===${json('移除附件 Scodex 工作台')});if(!button)throw Error('Remove context button missing');button.click()})()`);
+    await wait(()=>cdp.evaluate('document.querySelectorAll(".composer-attachment-list .chat-file-card").length===2'),'Workbench context preview');
+    assert.deepEqual((await draftAttachmentState()).files,['note-D.txt','Scodex 工作台']);
+    await cdp.evaluate(`(()=>{const button=[...document.querySelectorAll('.composer-attachment-list button')].find(e=>e.getAttribute('aria-label')===${json('移除附件 Scodex 工作台')});if(!button)throw Error('Remove context button missing');button.click()})()`);
     await wait(()=>cdp.evaluate('document.querySelectorAll(".composer-attachment-list .chat-file-card").length===1'),'Remove workbench context');
     await click('添加工具和上下文');await wait(()=>cdp.evaluate('Boolean(document.querySelector(".composer-popover"))'),'Skill menu');
     await textClick('.composer-menu-item','并行验收技能只属于此聊天的技能');
@@ -291,7 +283,7 @@ async function main() {
     const other=await createChat();assert.equal(await cdp.evaluate('document.querySelectorAll(".chat-image-preview,.composer-attachment-list .chat-file-card").length'),0);
     await insert('[aria-label="输入工作内容"]','其他聊天草稿');
     await goChat(d);assert.equal(await cdp.evaluate('document.querySelector("[aria-label=输入工作内容]").value'),'DRAFT-'+token);
-    assert.equal(await cdp.evaluate('document.querySelector(".composer-attachment-disclosure")?.open'),false);
+    assert.deepEqual((await draftAttachmentState()).files,['note-D.txt']);
     assert.equal(await cdp.evaluate('document.querySelectorAll(".chat-image-preview").length'),1);
     assert.equal(await cdp.evaluate('document.querySelectorAll(".composer-attachment-list .chat-file-card").length'),1);
     await click('添加工具和上下文');
@@ -300,15 +292,11 @@ async function main() {
     await click('添加工具和上下文');await click('发送消息');const answer=await finish();assert.match(answer,/仅D附件已收到/);
     const saved=await savedChat(d,c=>c.messages.at(-1)?.content.includes('仅D附件已收到'));
     assert.equal(saved.messages[0].images.length,1);assert.equal(saved.messages[0].attachments.length,1);assert.equal(saved.messages[0].mode,'plan');assert.match(saved.messages[0].skillName,/并行验收/);
-    const disclosure=()=>cdp.evaluate(`(()=>{const message=[...document.querySelectorAll('[data-message-id]')].find(e=>e.dataset.messageId===${json(saved.messages[0].id)});const details=message?.querySelector('.message-attachment-disclosure');const summary=details?.querySelector('summary'),rect=summary?.getBoundingClientRect();return details?{open:details.open,label:summary.getAttribute('aria-label'),files:[...details.querySelectorAll('.chat-file-card strong')].map(e=>e.textContent),fileStatus:details.querySelector('.chat-file-card small')?.textContent,visibleFiles:[...details.querySelectorAll('.chat-file-card')].filter(e=>e.getClientRects().length).length,images:[...details.querySelectorAll('.message-image-list img')].map(e=>e.alt),visibleImages:[...details.querySelectorAll('.message-image-list img')].filter(e=>e.getClientRects().length).length,bounds:{left:rect.left,right:rect.right,viewport:innerWidth,documentWidth:document.documentElement.scrollWidth,fontSize:parseFloat(getComputedStyle(summary.querySelector('.message-attachment-name')).fontSize)}}:null})()`);
-    const collapsed=await disclosure();assert.equal(collapsed.open,false);assert.equal(collapsed.visibleFiles,0);assert.equal(collapsed.visibleImages,0);assert.match(collapsed.label,/2 项/);assert.ok(collapsed.bounds.left>=0&&collapsed.bounds.right<=collapsed.bounds.viewport&&collapsed.bounds.documentWidth<=collapsed.bounds.viewport);assert.ok(collapsed.bounds.fontSize>=14);
+    const sentAttachments=await cdp.evaluate(`(()=>{const message=[...document.querySelectorAll('[data-message-id]')].find(e=>e.dataset.messageId===${json(saved.messages[0].id)});const group=message?.querySelector('.message-attachment-list'),rect=group?.getBoundingClientRect();return group?{files:[...group.querySelectorAll('.message-attachment-tag')].filter(e=>e.getClientRects().length).map(e=>({name:e.textContent,status:e.title})),images:[...group.querySelectorAll('.message-image-list img')].filter(e=>e.getClientRects().length).map(e=>e.alt),bounds:{left:rect.left,right:rect.right,viewport:innerWidth,documentWidth:document.documentElement.scrollWidth}}:null})()`);
+    assert.deepEqual(sentAttachments.files.map(file=>file.name),['note-D.txt']);assert.match(sentAttachments.files[0].status,/正文已解析/);assert.deepEqual(sentAttachments.images,['picture-D.png']);assert.ok(sentAttachments.bounds.left>=0&&sentAttachments.bounds.right<=sentAttachments.bounds.viewport&&sentAttachments.bounds.documentWidth<=sentAttachments.bounds.viewport);
     await wait(()=>cdp.evaluate('!document.querySelector(".toast")'),'Attachment screenshot unobstructed');
-    const collapsedScreenshot=path.join(output,'message-attachments-collapsed.png');await fs.writeFile(collapsedScreenshot,Buffer.from((await cdp.command('Page.captureScreenshot',{format:'png'})).data,'base64'));
-    await cdp.evaluate(`(()=>{const message=[...document.querySelectorAll('[data-message-id]')].find(e=>e.dataset.messageId===${json(saved.messages[0].id)});message.querySelector('.message-attachment-disclosure summary').click()})()`);
-    const expanded=await disclosure();assert.equal(expanded.open,true);assert.deepEqual(expanded.files,['note-D.txt']);assert.match(expanded.fileStatus,/正文已解析/);assert.equal(expanded.visibleFiles,1);assert.deepEqual(expanded.images,['picture-D.png']);assert.equal(expanded.visibleImages,1);
-    const expandedScreenshot=path.join(output,'message-attachments-expanded.png');await fs.writeFile(expandedScreenshot,Buffer.from((await cdp.command('Page.captureScreenshot',{format:'png'})).data,'base64'));
     await goChat(other);assert.equal(await cdp.evaluate('document.querySelector("[aria-label=输入工作内容]").value'),'其他聊天草稿');
-    report.chatIds.draft=d;return {d,other,images:1,attachments:1,draftAttachments:{collapsedByDefault:true,clickExpands:true,removeAndRestore:true,workbenchContextCollapsedExpandedRemoved:true,chatSwitchResetsToCollapsed:true,bounds:draftCollapsed.bounds,collapsedScreenshot:draftCollapsedScreenshot,expandedScreenshot:draftExpandedScreenshot},attachmentDetails:{collapsedByDefault:true,clickExpands:true,restartCheckPending:true,bounds:collapsed.bounds,collapsedScreenshot,expandedScreenshot},mode:saved.messages[0].mode,skill:saved.messages[0].skillName};
+    report.chatIds.draft=d;return {d,other,images:1,attachments:1,draftCards,attachmentsVisible:sentAttachments,removeAndRestore:true,workbenchContextRemoved:true,mode:saved.messages[0].mode,skill:saved.messages[0].skillName};
   });
   await runCheck('background-errors-and-global-guards',async()=>{
     const hold=await createChat();const tag='STREAM-GUARD-'+token;await submit(tag);await wait(()=>streams.has(tag),'Guard stream');
@@ -390,7 +378,7 @@ async function main() {
       const saved=after.library.conversations.find(c=>c.id===ids);assert.ok(saved,'Stored '+ids);assert.equal(saved.messages.some(m=>m.approval||m.pending),false);
     }
     const current=after.library.conversations.find(c=>c.id===report.chatIds.draft);if(current){assert.equal(current.messages[0].images.length,1);assert.equal(current.messages[0].attachments.length,1);}
-    if(report.chatIds.draft){await goChat(report.chatIds.draft);const disclosure=await cdp.evaluate('(()=>{const details=document.querySelector(".message-attachment-disclosure");return details?{open:details.open,files:details.querySelectorAll(".chat-file-card").length,images:details.querySelectorAll(".message-image-list img").length}:null})()');assert.deepEqual(disclosure,{open:false,files:1,images:1});}
+    if(report.chatIds.draft){await goChat(report.chatIds.draft);const restored=await cdp.evaluate('(()=>{const group=document.querySelector(".message-attachment-list");return group?{files:[...group.querySelectorAll(".message-attachment-tag")].filter(e=>e.getClientRects().length).length,images:[...group.querySelectorAll(".message-image-list img")].filter(e=>e.getClientRects().length).length}:null})()');assert.deepEqual(restored,{files:1,images:1});}
     const disk=JSON.parse(await fs.readFile(path.join(profile,'conversations.json'),'utf8'));assert.equal(disk.conversations.length,after.library.conversations.length);
     return {before:before.library.conversations.length,after:after.library.conversations.length,noActiveRequests:true};
   });

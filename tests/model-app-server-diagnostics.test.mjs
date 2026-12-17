@@ -23,11 +23,21 @@ const bad = (status, message) => Response.json({ error: { message } }, { status 
 async function fixture(t, service) {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-diagnostics-test-'));
   const capabilityFile = path.join(directory, 'capabilities.json');
-  t.after(async () => { await fs.rm(capabilityFile, { force: true }); await fs.rmdir(directory); });
+  const connectionFile = path.join(directory, 'connection.json');
+  t.after(async () => {
+    await fs.rm(capabilityFile, { force: true });
+    await fs.rm(connectionFile, { force: true });
+    await fs.rmdir(directory);
+  });
   const runs = [], requests = [];
   const capabilities = createModelCapabilityStore(capabilityFile);
-  const connection = createModelConnection(path.join(directory, 'connection.json'), {
+  const connection = createModelConnection(connectionFile, {
     capabilities,
+    encryption: {
+      isEncryptionAvailable: () => true,
+      encryptString: value => Buffer.from(value),
+      decryptString: value => value.toString(),
+    },
     runConnectionTask: options => {
       runs.push({ messages: options.messages, rounds: options.maxRounds, tools: options.tools ?? [] });
       return runAppServerTask({ ...options, executable });
@@ -89,7 +99,8 @@ test('preview benchmark uses three App Server turns and reports only complete no
       stream.close();
     } }), { headers: { 'Content-Type': 'text/event-stream' } });
   });
-  const result = await connection.benchmark({ ...config, address, reasoningEffort: 'low' });
+  await connection.save({ ...config, name: 'Benchmark fixture' });
+  const result = await connection.benchmark({ address, baseUrl: address, model, reasoningEffort: 'low' });
   assert.equal(runs.length, 3);
   assert.equal(requests.length, 3);
   assert.ok(requests.every(({ fallback, body }) => !fallback && body.temperature === undefined && body.reasoning_effort === 'low' && body.tools === undefined));

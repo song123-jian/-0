@@ -39,11 +39,11 @@ function address(value) {
   if (row > MAX_ROWS || col > MAX_COLS) throw new Error('表格工具范围上限为20000行、256列。');
   return { row, col, text: m[1].toUpperCase() + row };
 }
-function range(value = 'A1:J20') {
+function range(value = 'A1:J20', maxCells = 2000) {
   if (typeof value !== 'string') throw new Error('读取范围无效。');
   const parts = value.split(':'); if (parts.length > 2) throw new Error('读取范围无效。');
   const a = address(parts[0]), b = address(parts[1] || parts[0]);
-  if (a.row > b.row || a.col > b.col || (b.row - a.row + 1) * (b.col - a.col + 1) > 2000) throw new Error('读取范围须正向且不超过2000格。');
+  if (a.row > b.row || a.col > b.col || (b.row - a.row + 1) * (b.col - a.col + 1) > maxCells) throw new Error('读取范围须正向且不超过' + maxCells + '格。');
   return { a, b };
 }
 function sheetName(value) {
@@ -125,6 +125,28 @@ function dimensions(workbook) {
     if (sheet.rowCount > MAX_ROWS || sheet.columnCount > MAX_COLS || total > MAX_CELLS) throw new Error('工作簿超出20000行／256列／合计20万格的处理上限。');
   }
 }
+async function loadSpreadsheet(file) {
+  const kind = path.extname(file).toLowerCase();
+  if (!['.xlsx', '.csv', '.tsv'].includes(kind)) throw new Error('表格工具只支持 .xlsx、.csv 和 .tsv。');
+  const info = await fs.stat(file);
+  if (!info.isFile() || info.size > MAX_BYTES) throw new Error('表格文件必须为8MB以内的普通文件。');
+  const bytes = await fs.readFile(file);
+  if (bytes.length > MAX_BYTES) throw new Error('文件在读取期间超过大小限制。');
+  const workbook = new ExcelJS.Workbook();
+  let blocked = '';
+  if (kind === '.xlsx') {
+    blocked = await inspectZip(bytes);
+    await workbook.xlsx.load(bytes);
+  } else {
+    const { parseCsv } = await import('./csv.mjs');
+    const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+    if (text.includes('\0')) throw new Error('CSV／TSV 必须为 UTF-8 文本。');
+    const rows = parseCsv(text, kind === '.tsv' ? '\t' : ',');
+    workbook.addWorksheet('Sheet1').addRows(rows);
+  }
+  dimensions(workbook);
+  return { bytes, hash: hash(bytes), workbook, kind, blocked };
+}
 function cellData(cell) {
   const value = cell.value;
   const result = { address: cell.address, value: value ?? null };
@@ -150,23 +172,6 @@ function createSpreadsheetTools({ projectFiles, readOnly = false, guard = async 
     await guard(); if (signal?.aborted) throw new Error('任务已停止。');
     if (writing && (readOnly || !require('./permission-policy.cjs').toolPolicyAllowed(policy(), fullAccess()))) throw new Error('当前权限不允许表格修改；规划只读。');
   };
-  async function load(item) {
-    const kind = path.extname(item.target).toLowerCase();
-    if (!['.xlsx', '.csv', '.tsv'].includes(kind)) throw new Error('表格工具只支持 .xlsx、.csv 和 .tsv。');
-    const info = await fs.stat(item.target); if (!info.isFile() || info.size > MAX_BYTES) throw new Error('表格文件必须为8MB以内的普通文件。');
-    const bytes = await fs.readFile(item.target); if (bytes.length > MAX_BYTES) throw new Error('文件在读取期间超过大小限制。');
-    const workbook = new ExcelJS.Workbook(); let blocked = '';
-    if (kind === '.xlsx') { blocked = await inspectZip(bytes); await workbook.xlsx.load(bytes); }
-    else {
-      const { parseCsv } = await import('./csv.mjs');
-      const text = new TextDecoder('utf-8', { fatal: true }).decode(bytes);
-      if (text.includes('\0')) throw new Error('CSV／TSV 必须为 UTF-8 文本。');
-      const rows = parseCsv(text, kind === '.tsv' ? '\t' : ','); const sheet = workbook.addWorksheet('Sheet1');
-      sheet.addRows(rows);
-    }
-    dimensions(workbook);
-    return { bytes, hash: hash(bytes), workbook, kind, blocked };
-  }
   return {
     definitions: DEFINITIONS.filter((d) => d.function.name === 'spreadsheet_read' || !readOnly && require('./permission-policy.cjs').toolPolicyAllowed(policy(), fullAccess())),
     async execute(name, args, context = {}) {
@@ -176,7 +181,7 @@ function createSpreadsheetTools({ projectFiles, readOnly = false, guard = async 
       await check(context.signal, writing);
       if (writing && isDirty(item.target)) throw new Error('此表格有未保存修改，请先保存或取消编辑。');
       let original;
-      try { original = await load(item); } catch (e) { if (e.code !== 'ENOENT' || !writing || args.expected_hash !== 'new') throw e; }
+      try { original = await loadSpreadsheet(item.target); } catch (e) { if (e.code !== 'ENOENT' || !writing || args.expected_hash !== 'new') throw e; }
       if (!writing) {
         observed.set(item.target, original.hash);
         const sheet = args.sheet ? original.workbook.getWorksheet(args.sheet) : original.workbook.worksheets[0];
@@ -269,4 +274,4 @@ function createSpreadsheetTools({ projectFiles, readOnly = false, guard = async 
     },
   };
 }
-module.exports = { createSpreadsheetTools, DEFINITIONS, validate, inspectZip, address, range };
+module.exports = { createSpreadsheetTools, DEFINITIONS, validate, inspectZip, address, range, loadSpreadsheet, MAX_CELLS };

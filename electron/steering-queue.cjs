@@ -1,5 +1,5 @@
 const { normalizeChatImages } = require('./chat-images.cjs');
-const { normalizeAttachmentRecords } = require('./chat-attachments.cjs');
+const { normalizeAttachmentRecords, assertChatVideoImageLimit } = require('./chat-attachments.cjs');
 const { normalizeFileContextMeta } = require('./file-context.cjs');
 
 const MAX_PENDING = 20;
@@ -17,6 +17,7 @@ function createSteeringQueue() {
       const text = typeof input.text === 'string' ? input.text.trim() : '';
       const images = normalizeChatImages(input.images);
       const attachments = normalizeAttachmentRecords(input.attachments);
+      assertChatVideoImageLimit(images, attachments);
       const fileContext = typeof input.fileContext === 'string' ? input.fileContext : '';
       const fileContextMeta = normalizeFileContextMeta(input.fileContextMeta, fileContext);
       if (fileContext.length > 1_048_576 || fileContext.includes('\0')) throw Error('附加的文件上下文过长或无效。');

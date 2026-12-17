@@ -59,7 +59,7 @@ test('overlapping ticks and manual execution do not duplicate a due task', async
   }
 });
 
-test('manual run racing a due tick executes once and the next tick advances the schedule', async () => {
+test('manual execution claims the due occurrence once, including a tick after reopening', async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-manual-lock-'));
   let release;
   let started;
@@ -80,7 +80,13 @@ test('manual run racing a due tick executes once and the next tick advances the 
     await begun;
     await service.tick();
     release();
-    await manual;
+    const run = await manual;
+    assert.equal(run.scheduledAt, currentTime.toISOString());
+    assert.equal(service.snapshot().tasks[0].nextRunAt, '2026-10-24T01:00:00.000Z');
+    await service.tick();
+    const reopened = createScheduledTaskService(path.join(directory, 'tasks.json'), () => assert.fail('due occurrence replayed'),
+      { now: () => currentTime });
+    assert.deepEqual((await reopened.tick()).runs, [run]);
     assert.equal(calls, 1);
   } finally {
     release();

@@ -1,3 +1,4 @@
+const { hasVideoAttachments, DEFAULT_VIDEO_PROMPT } = require('./chat-video-format.cjs');
 const CONTINUE_PROMPT = /^继续(?:任务|执行)?[。.!！]?$/u;
 const WORK_MODES = new Set(['answer', 'plan', 'code', 'office']);
 const interruptedAssistant = item => item?.role === 'assistant' && (item.cancelled === true || item.resumable === true);
@@ -158,8 +159,8 @@ function continuationSource(prompt, messages, resumeMessageId) {
   const sourceIndex = messages.findLastIndex((item, index) => index < messages.length - 1 && item?.role === 'user'
     && !item.steering && !item.contextAction && !CONTINUE_PROMPT.test(String(item.content || '').trim()));
   const source = messages[sourceIndex];
-  const task = String(source?.content || '').trim() || (source?.images?.length ? '请描述这些图片。'
-    : source?.attachments?.length || source?.fileContext ? '请查看这些附件。' : '');
+  const task = String(source?.content || '').trim() || (hasVideoAttachments(source?.attachments) ? DEFAULT_VIDEO_PROMPT
+    : source?.images?.length ? '请描述这些图片。' : source?.attachments?.length || source?.fileContext ? '请查看这些附件。' : '');
   const implementationRequest = isImplementationRequest(task);
   if (!task || permissionHandoffContinuation && !implementationRequest) return null;
   const mode = permissionHandoffContinuation ? (source.mode === 'office' ? 'office' : 'code')

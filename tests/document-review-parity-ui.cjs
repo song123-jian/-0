@@ -93,7 +93,7 @@ async function main() {
     const { nodeId } = await cdp('DOM.querySelector', { nodeId: root.nodeId, selector: 'input[aria-label="选择聊天附件"]' });
     assert.ok(nodeId);
     await cdp('DOM.setFileInputFiles', { nodeId, files: [copy] });
-    await wait(() => evaluate('document.querySelector(".composer-attachment-disclosure")?.textContent.includes("正文已解析")'), 'Parsed attachment');
+    await wait(() => evaluate('document.querySelector(".composer-attachment-list")?.textContent.includes("正文已解析")'), 'Parsed attachment');
     await evaluate(`(() => { const el = document.querySelector(${json(composer)});
       Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(el, '需要润色或者增强好的建议么？');
       el.dispatchEvent(new Event('input', {bubbles:true})); })()`);
@@ -112,8 +112,8 @@ async function main() {
       assert.doesNotMatch(attachment.content, new RegExp(needle));
     }
     report.checks.push({ name: 'attachment-boundary-and-read-only', occurrences, requestBytes: Buffer.byteLength(json(posts[0])) });
-    const card = await evaluate(`(() => { const el = document.querySelector('.user-message .message-attachment-disclosure');
-      el.open = true; return el.querySelector('.chat-file-card')?.textContent; })()`);
+    const card = await evaluate(`(() => { const el = document.querySelector('.user-message .message-attachment-tag');
+      return el?.getClientRects().length ? el.title : null; })()`);
     assert.match(card, /AGENTS - copy\.md/);
     assert.match(card, /正文已解析/);
     await wait(async () => {

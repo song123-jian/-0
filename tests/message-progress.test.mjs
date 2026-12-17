@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
-import { formatMessageClock, messageContentParts, messageDisplayEntries, messageProgressState, messageTranscript, operationSummary, rebaseOperationOffsets, recordMessageOperation, settledTiming } from '../src/lib/message-presentation.js';
+import { formatMessageClock, messageContentParts, messageDisplayEntries, messageProgressLabel, messageProgressState, messageTranscript, operationSummary, rebaseOperationOffsets, recordMessageOperation, settledTiming } from '../src/lib/message-presentation.js';
 
 test('silent model phases and operation summaries name observed activity without misleading status', () => {
   const model = { id: 'candidate', name: 'independent_model', title: '模型2 · 生成候选', status: 'succeeded' };
@@ -206,4 +206,23 @@ test('transcript shows preparation and opens compaction details without duplicat
   assert.equal(operationDetail(failure), '未生成新摘要。已保留原聊天和已有摘要。');
   const read = { name: 'read_file', status: 'failed', detail: 'C:/项目 资料/说明.md', path: 'C:\\项目 资料\\说明.md' };
   assert.equal(operationDetail(read), '');
+});
+
+
+test('stopping leaves streamed text, completed operations and elapsed time in the transcript', async () => {
+  const { settleChatItemTurn } = await import('../src/lib/chat-item-projection.js');
+  const finishedAt = '2026-12-17T18:00:00.000Z';
+  const source = { id: 'cancelled', pending: true, content: '已收到的一段回复', startedAt: Date.parse(finishedAt) - 1200,
+    operations: [{ id: 'done', status: 'succeeded', contentOffset: 5 }, { id: 'open', status: 'running', contentOffset: 8 }] };
+  const snapshot = settleChatItemTurn(source, { outcome: 'cancelled', finishedAt, elapsedMs: 1200 });
+  assert.equal(snapshot.content, source.content);
+  assert.equal(snapshot.elapsedMs, 1200);
+  assert.equal(snapshot.finishedAt, finishedAt);
+  assert.equal(snapshot.pending, false);
+  assert.equal(snapshot.cancelled, true);
+  assert.equal(messageProgressLabel(snapshot), '你已停止，已用时');
+  assert.equal(messageProgressLabel({ cancelled: true, stoppedAfter: 6 }), '你已停止，已用时');
+  assert.equal(messageProgressLabel({ cancelled: true }), '你已停止');
+  assert.equal(messageProgressLabel({ cancelled: true, stoppedAfter: null }), '你已停止');
+  assert.deepEqual(snapshot.operations, [source.operations[0], { ...source.operations[1], status: 'cancelled', endedAt: finishedAt }]);
 });

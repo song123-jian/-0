@@ -7,7 +7,8 @@ const { createHash, randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { connect, wait, freePort } = require('./agent-workflow-ui.cjs');
 
-const executable = path.resolve(process.env.SCODEX_DRAFT_EXE || path.join(__dirname, '../../App/Scodex\u5de5\u4f5c\u53f0.exe'));
+const source = process.env.SCODEX_DRAFT_SOURCE === '1';
+const executable = path.resolve(process.env.SCODEX_DRAFT_EXE || (source ? require('electron') : path.join(__dirname, '../../App/Scodex\u5de5\u4f5c\u53f0.exe')));
 const evidence = path.resolve(process.argv[2] || path.join(os.tmpdir(), 'scodex-chat-draft-evidence-' + randomUUID()));
 const json = JSON.stringify;
 const input = '[aria-label="\u8f93\u5165\u5de5\u4f5c\u5185\u5bb9"]';
@@ -84,19 +85,21 @@ async function main() {
   async function launch() {
     const port = await freePort();
     const env = Object.fromEntries(Object.entries(process.env).filter(([key]) => !/(?:^CODEX_|^SCODEX_|TOKEN|SECRET|PASSWORD|CREDENTIAL|API_KEY|ACCESS_KEY|PRIVATE_KEY)/i.test(key)));
-    child = spawn(executable, ['--remote-debugging-port=' + port, '--user-data-dir=' + profile, '--disable-gpu'], {
+    child = spawn(executable, [...(source ? [path.join(__dirname, '..')] : []), '--remote-debugging-port=' + port, '--user-data-dir=' + profile, '--disable-gpu'], {
       cwd: path.dirname(executable), env: { ...env, SCODEX_HOME: home, SCODEX_REFERENCE_HOME: path.join(temp, 'reference'), SCODEX_REFERENCE_AGENTS_HOME: path.join(temp, 'rules') },
       windowsHide: true, stdio: ['ignore', 'ignore', 'pipe'],
     });
     let stderr = ''; child.stderr.on('data', chunk => { stderr = (stderr + chunk).slice(-2300); });
     const target = await wait(async () => {
       if (child.exitCode !== null) throw Error('App exited: ' + stderr);
-      return (await fetch(`http://127.0.0.1:${port}/json/list`).then(response => response.json())).find(item => item.type === 'page' && item.url.startsWith('file:'));
+      return (await fetch(`http://127.0.0.1:${port}/json/list`).then(response => response.json()))
+        .find(item => item.type === 'page' && item.url.startsWith(source ? 'http://127.0.0.1:4178' : 'file:'));
     }, 'Desktop renderer', 30000);
     socket = new WebSocket(target.webSocketDebuggerUrl);
     await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); });
     client = connect(socket);
     await wait(() => client.evaluate(`Boolean(window.scodex && document.querySelector(${json(input)}) && !document.querySelector(${json(fresh)}).disabled)`), 'History ready');
+    await client.command('Emulation.setFocusEmulationEnabled', { enabled: true });
   }
 
   async function quit() {
@@ -118,7 +121,8 @@ async function main() {
     await launch();
     report.version = await client.evaluate('window.scodex.getAppState().then(s => s.version)');
     report.executableSha256 = await digest(executable);
-    report.asarSha256 = await digest(path.join(path.dirname(executable), 'resources', 'app.asar'));
+    if (source) report.rendererSha256 = await digest(path.join(__dirname, '..', 'dist', 'index.html'));
+    else report.asarSha256 = await digest(path.join(path.dirname(executable), 'resources', 'app.asar'));
     const before = await counts();
     assert.deepEqual(before, { project: 1, recent: 1 });
     await click(fresh);
@@ -131,7 +135,7 @@ async function main() {
     assert.deepEqual(report.newChat.storedIds, ['seed-chat']);
     check('Opening New Chat leaves both sidebars and the history file unchanged');
 
-    assert.equal(report.version, process.env.SCODEX_DRAFT_VERSION || '1.3.116');
+    assert.equal(report.version, process.env.SCODEX_DRAFT_VERSION || (source ? require('../package.json').version : '1.3.116'));
     await viewport(1280, 927);
     assert.equal(await text('.draft-home h1'), '我们应该在Alpha中做些什么？');
     assert.equal(await client.evaluate(`document.querySelector(${json(input)}).placeholder`), '输入消息');
@@ -166,6 +170,14 @@ async function main() {
     await tooltip('.draft-project-tooltip', '更改此聊天的项目');
     await screenshot('change-project-tooltip.png');
     check('Work location is local-only; project search and keyboard selection retain the draft and workspace');
+
+    await fill(input, 'Beta 草稿');
+    await click(projectChip); await button(`${projectMenu} button`, 'Alpha');
+    assert.equal(await value(input), 'still composing');
+    await click(projectChip); await button(`${projectMenu} button`, 'Beta');
+    assert.equal(await value(input), 'Beta 草稿');
+    await fill(input, 'still composing');
+    check('Switching between existing projects restores each project draft');
 
     const clearPoint = await hover('.draft-clear-project');
     await tooltip('.draft-clear-tooltip', '不在项目中工作');
@@ -222,10 +234,50 @@ async function main() {
     assert.deepEqual((await saved()).conversations.map(chat => chat.id), ['seed-chat']);
     check('Create Project modal validates source paths, supports cancellation and binds the created project without creating a chat');
 
+    const registered = (await state()).projects;
+    await click(projectChip); await button(`${projectMenu} button`, '新建项目');
+    await fill('[aria-label="项目名称"]', 'Duplicate Gamma');
+    await click('.project-source-location > button');
+    await button('.project-source-options button', '输入文件夹路径');
+    await fill('[aria-label="项目文件夹"]', gamma);
+    await button('.project-editor-actions button', '创建项目');
+    await wait(() => client.evaluate('!document.querySelector("dialog.project-create-dialog[open]")'), 'Existing project selected');
+    assert.deepEqual((await state()).projects, registered);
+    assert.equal(await text(projectChip), 'Gamma');
+    assert.equal(await value(input), 'still composing');
+    check('Registering an existing folder retains the same project and draft');
+
     await click('[aria-label="新建对话"]');
     assert.equal(await text(projectChip), '选择项目');
     await key('n', 'KeyN', 78, 2); await visible(projectChip);
-    await fill(input, '/plan'); await click(send); await visible('.composer-plan-status [aria-label="退出计划模式"]');
+    for (const filePath of ['/alpha/beta', 'E:\\项目\\材料.docx']) {
+      await fill(input, filePath);
+      assert.equal(await client.evaluate('Boolean(document.querySelector(".composer-command-list"))'), false);
+      assert.equal(await value(input), filePath);
+    }
+    await client.command('Input.dispatchMouseEvent', { type: 'mouseMoved', x: 4, y: 4 });
+    await client.command('Page.bringToFront');
+    await fill(input, '/'); await visible('.composer-command-list');
+    await client.evaluate(`window.__slashKeys = []; document.addEventListener('keydown', event => {
+      const item = { key: event.key, code: event.keyCode, composing: event.isComposing, target: event.target.getAttribute('aria-label') };
+      queueMicrotask(() => window.__slashKeys.push({ ...item, prevented: event.defaultPrevented }));
+    }, true);`);
+    await key('ArrowDown', 'ArrowDown', 40);
+    try {
+      await wait(async () => (await text('.composer-command-list [aria-selected=true] span')) === '/model', 'Arrow keys select the next slash command');
+    } catch (error) {
+      report.slashKeys = await client.evaluate('window.__slashKeys');
+      throw error;
+    }
+    await key('Escape', 'Escape', 27);
+    assert.equal(await client.evaluate('Boolean(document.querySelector(".composer-command-list"))'), false);
+    await fill(input, '/plan'); await visible('.composer-command-list');
+    await client.command('Input.imeSetComposition', { text: '中文', selectionStart: 2, selectionEnd: 2 });
+    await wait(() => client.evaluate('!document.querySelector(".composer-command-list")'), 'Slash menu hides during IME composition');
+    await client.command('Input.insertText', { text: '中文' });
+    assert.match(await value(input), /中文/u);
+    await fill(input, '/plan'); await visible('.composer-command-list');
+    await key('Enter', 'Enter', 13); await visible('.composer-plan-status [aria-label="退出计划模式"]');
     assert.deepEqual((await saved()).conversations.map(chat => chat.id), ['seed-chat']);
     const unsent = '隔离草稿重开核对';
     await wait(async () => (await text('.history-save-state')) === '已保存到本机', 'Existing history autosave settles');
@@ -244,6 +296,35 @@ async function main() {
     await click(projectChip);
     await button(`${projectMenu} button`, 'Alpha');
     await wait(async () => (await text(projectChip)) === 'Alpha', 'Draft uses the active workspace');
+    const addMenu = '[aria-label="添加工具和上下文"]';
+    const openSketch = async () => {
+      await click(addMenu); await button('.composer-menu-item .composer-item-copy > span', '绘图');
+      await visible('[aria-label="草图画布"]');
+    };
+    await fill(input, '打开画板时保留此草稿');
+    await openSketch(); await click('[aria-label="关闭绘图"]');
+    await wait(() => client.evaluate(`document.activeElement === document.querySelector(${json(input)})`), 'Focus restored after closing drawing');
+    assert.equal(await value(input), '打开画板时保留此草稿');
+    await openSketch(); await click('[aria-label="批注颜色 #2878C7"]');
+    await client.evaluate(`(() => {const e=document.querySelector('[aria-label="画笔粗细"]'); e.value='14'; e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
+    const addDrawing = '.browser-screenshot-editor .primary-button';
+    assert.equal(await client.evaluate(`document.querySelector(${json(addDrawing)}).disabled`), true);
+    const draw = async () => {
+      const p = await hover('[aria-label="草图画布"]');
+      await client.command('Input.dispatchMouseEvent', { ...p, type: 'mousePressed', button: 'left', clickCount: 1 });
+      await client.command('Input.dispatchMouseEvent', { x: p.x + 25, y: p.y + 15, type: 'mouseMoved', button: 'left', buttons: 1 });
+      await client.command('Input.dispatchMouseEvent', { x: p.x + 25, y: p.y + 15, type: 'mouseReleased', button: 'left', clickCount: 1 });
+    };
+    await draw(); await click('[aria-label="撤销上一笔"]');
+    assert.equal(await client.evaluate(`document.querySelector(${json(addDrawing)}).disabled`), true);
+    await draw(); await click(addDrawing);
+    await wait(() => client.evaluate(`document.querySelector('img[alt="草图.png"]')?.src.startsWith('data:image/png;')`), 'Drawing attached as a PNG');
+    const removeDrawing = '[aria-label="移除图片 草图.png"]';
+    await click(projectChip); await button(`${projectMenu} button`, 'Beta');
+    assert.equal(await client.evaluate(`Boolean(document.querySelector(${json(removeDrawing)}))`), false);
+    await click(projectChip); await button(`${projectMenu} button`, 'Alpha');
+    await visible(removeDrawing); await click(removeDrawing); await fill(input, '');
+    check('Drawing cancel restores focus and content; PNG and undo work and the attachment belongs to its project');
     await click('[aria-label="添加工具和上下文"]');
     await click('button[title="附加 Scodex 工作台 · 当前窗口截图"]');
     const removeSnapshot = '.composer-image-preview-list button[aria-label^="移除图片 "]';
@@ -253,8 +334,8 @@ async function main() {
     await click('[aria-label="添加工具和上下文"]');
     await fill('#composer-search', 'Seed message');
     await click('[aria-label="引用聊天片段 Seed chat"]');
-    await visible('.composer-attachment-disclosure');
-    assert.equal(await text('.composer-attachment-disclosure .message-attachment-name'), 'Seed chat');
+    await visible('.composer-attachment-list');
+    assert.equal(await text('.composer-attachment-list .chat-file-card strong'), 'Seed chat');
     assert.deepEqual((await saved()).conversations.map(chat => chat.id), ['seed-chat']);
     check('The workbench capture and citation of the previously active chat attach to this draft without creating history');
 
@@ -272,15 +353,8 @@ async function main() {
         const { messages, tools } = JSON.parse(body);
         const index = messages.findLastIndex(item => item.role === 'user');
         const content = json(messages[index]?.content);
-        const id = /PROJECT_SCOPE|ORDINARY_SCOPE/.exec(content)?.[0] || (content.includes('请查看附加资料') ? 'ATTACHMENT_ONLY' : '');
+        const id = /PROJECT_SCOPE|ORDINARY_SCOPE/.exec(content)?.[0];
         assert.ok(id, 'Unexpected prompt');
-        if (id === 'ATTACHMENT_ONLY') {
-          const attachmentContext = json(messages[index - 1]?.content) || '';
-          assert.match(attachmentContext, /first-attachment\.txt/);
-          assert.match(attachmentContext, /ATTACHMENT_ONLY/);
-          requests.set(id, (requests.get(id) || 0) + 1);
-          return respond(res, { content:'DONE_' + id }, 'stop');
-        }
         const toolResult = messages.slice(index + 1).find(item => item.role === 'tool');
         if (!toolResult) {
           requests.set(id, (requests.get(id) || 0) + 1);
@@ -326,15 +400,21 @@ async function main() {
     assert.ok(fileInput.nodeId);
     await client.command('DOM.setFileInputFiles', { nodeId:fileInput.nodeId, files:[attached] });
     await click(send);
-    const attachmentChat = await queryResult('ATTACHMENT_ONLY');
+    const attachmentChat = await wait(async () => {
+      if (fixtureError) throw fixtureError;
+      const lib = await saved();
+      return lib.conversations.find(chat => chat.id === lib.activeId && chat.messages.some(message =>
+        message.role === 'assistant' && !message.pending && !message.error &&
+        message.content === '希望我用这些资料完成什么任务？'));
+    }, 'Saved local attachment clarification');
     assert.equal(attachmentChat.messages[0].attachments[0].name, 'first-attachment.txt');
     assert.equal(attachmentChat.title, 'first-attachment.txt');
-    assert.equal(requests.get('ATTACHMENT_ONLY'), 1);
+    assert.equal(requests.size, 2);
     assert.equal(attachmentChat.messages.filter(message => message.role === 'user').length, 1);
     const sentIds = [attachmentChat.id, ordinaryChat.id, projectChat.id, 'seed-chat'];
     await quit(); await launch();
     assert.deepEqual((await saved()).conversations.map(chat => chat.id), sentIds);
-    check('Attachment-only first send creates one record; restart retains only submitted and legacy chats');
+    check('Attachment-only first send saves one chat and clarifies locally; restart retains submitted and legacy chats');
     report.status = 'passed';
   } catch (error) {
     report.status = 'failed'; report.error = error.stack; report.fixtureError = fixtureError?.message;

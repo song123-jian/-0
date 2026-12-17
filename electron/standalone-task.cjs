@@ -48,7 +48,7 @@ async function runStandaloneTask({ executionRoute, compactOnly, onNativeCompacti
       activeCompaction: { summarize, policy, policyMs, resolveContextPolicy, historyStart: contextHistory?.historyStart,
         initialFailure: prepared?.failed, summaryUnavailable: prepared?.httpStatus === 404, cycle, bindHistory: contextHistory?.messages.length === options.messages.length, restoredReplacement: contextCycle?.replacement,
         onResponsesCompaction: onNativeCompaction,
-        responsesCycle: (target, messages, window, signal) => requestResponsesCompaction(target, messages, { fetchImpl: options.fetchImpl, window, signal }),
+        responsesCycle: (target, messages, window, signal) => requestResponsesCompaction(target, messages, { fetchImpl: options.fetchImpl, window, signal, onMetrics: report }),
         responsesCheckpoint: restored ? { window: restored.window, start: contextHistory.historyStart, through: contextHistory.historyStart + restored.covered }
           : binding && contextCycle?.responses?.binding === binding ? contextCycle.responses : null } });
   }
@@ -64,7 +64,7 @@ async function runStandaloneTask({ executionRoute, compactOnly, onNativeCompacti
       const signal = options.signal ? AbortSignal.any([options.signal, deadline]) : deadline;
       try {
         const window = await abortable(signal, () => requestResponsesCompaction(options.connection, history.slice(restored?.covered || 0),
-          { fetchImpl: options.fetchImpl, signal, window: restored?.window }));
+          { fetchImpl: options.fetchImpl, signal, window: restored?.window, onMetrics: report }));
         signal.throwIfAborted();
         if (onNativeCompaction) await onNativeCompaction({ ...event, id: compactionId, binding, window });
         else emit({ type: 'context-compacted', ...event });

@@ -5,7 +5,7 @@ const MODE_INSTRUCTIONS = {
   office: '当前为办公模式：针对文案、表格或材料给出可直接使用的结果。尊重原始数据，区分事实与推断；涉及表格时说明字段、公式和必要校验，不编造数据或计算结果。',
 };
 const { normalizeChatImages, modelMessageContent } = require('./chat-images.cjs');
-const { chatAttachmentContext } = require('./chat-attachments.cjs');
+const { chatAttachmentContext, normalizeAttachmentRecords, modelMessageWithVideo } = require('./chat-attachments.cjs');
 const { continuationSource, isImplementationRequest, isPlanExecutionRequest, isReadOnlyIntent, isTextOnlyIntent, resolvePlanTurn } = require('./chat-continuation.cjs');
 
 function modeInstruction(mode) {
@@ -39,7 +39,9 @@ function safeHistory(messages, { compactReviewOutputs = false, leanReview = fals
         ? `此消息回复历史${item.replyTo.role === 'assistant' ? '助手' : '用户'}消息 ${item.replyTo.messageId}：${String(item.replyTo.excerpt || '').slice(0, 180)}` : '';
       const interrupted = item.role === 'assistant' && (item.cancelled || item.resumable) ? `[上次回答${item.cancelled ? '已停止' : '未完成'}；以下仅是已收到的部分内容和实际操作，继续时先核对现状，不重放成功操作。]` : '';
       const context = item.role === 'user' && item.id === fileContextSourceId && typeof item.fileContext === 'string' ? item.fileContext : '';
-      const message = { role: item.role, content: modelMessageContent([reply, item.content, interrupted, error, operations ? '[本机实际操作记录]\n' + operations : '', context, attachment].filter(Boolean).join('\n\n'), item.role === 'user' ? normalizeChatImages(item.images) : []) };
+      const message = { role: item.role, content: modelMessageWithVideo(
+        [reply, item.content, interrupted, error, operations ? '[本机实际操作记录]\n' + operations : '', context, attachment].filter(Boolean).join('\n\n'),
+        item.role === 'user' ? item.images : [], item.role === 'user' ? normalizeAttachmentRecords(item.attachments) : []) };
       const evidence = item.role === 'assistant' && Array.isArray(item.operations) ? item.operations.flatMap((operation) =>
         operation?.status === 'succeeded' && !(compactReviewOutputs && /^independent_/.test(operation.name)) ? normalizeChatImages([operation.screenshot]) : []) : [];
       const expanded = [message, ...evidence.map((image) => ({ role: 'user', content: modelMessageContent(

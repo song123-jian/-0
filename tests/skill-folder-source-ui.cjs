@@ -40,6 +40,13 @@ const temporaryMarker = '字符核验独有标记';
 const sourceFolderRejection = '文件夹已不存在或已移动，请重新添加。';
 const browserFileRejection = '文件或文件夹已不存在或已移动，请重新添加。';
 const nativeReadMessage = 'A requested file or directory could not be found at the time an operation was processed.';
+const attachmentTaskPrompt = '请只读核对附件正文并返回其中的校验字符。';
+const compatibilityPrompt = '请用 read_file 只读检查合成文件 attachment-route.md，并返回其校验字符。';
+const stopPrompt = '请用 read_file 只读检查附件目录中的 attachment-route.md，并逐步报告核对结果。';
+const attachmentTaskBody = 'SCODEX_SYNTHETIC_ATTACHMENT_BODY_2941';
+const compatibilityMarker = 'SCODEX_SYNTHETIC_TOOL_READ_3917';
+const partialReply = '已取得真实只读结果，继续核对中。';
+const clarifyText = '希望我用这些资料完成什么任务？';
 const calls = [];
 let skillsId, temporaryId, temp, preview, server, app, socket, cdp, modelError;
 
@@ -61,7 +68,32 @@ async function model(req, res) {
   const results = messages.filter(item => item.role === 'tool').map(item => JSON.parse(item.content));
   const contents = messages.map(item => String(item.content || ''));
   const folderContext = contents.find(content => content.includes('用户本次拖入的文件夹清单'));
-  calls.push({ prompt, results, folderContext, contents });
+  calls.push({ prompt, results, folderContext, contents, names, url: req.url, model: body.model });
+  if (prompt === attachmentTaskPrompt) {
+    assert.doesNotMatch(rules, /完整 JSON/u);
+    assert.equal(body.tools, undefined);
+    assert.ok(contents.some(text => text.includes(attachmentTaskBody)));
+    return stream(res, attachmentTaskBody);
+  }
+  if (contents.some(text => text === compatibilityPrompt)) {
+    if (body.tools) {
+      assert.ok(names.includes('read_file'));
+      res.writeHead(400, { 'content-type': 'application/json' });
+      res.end(json({ error: { message: 'gpt-6.2-sol requires Responses for tool calls; this account only supports Chat Completions' } }));
+      return;
+    }
+    const readResult = contents.find(text => text.includes('本机工具实际结果'));
+    if (!readResult) return stream(res, json({ type: 'tool', name: 'read_file', arguments: { path: 'attachment-route.md' } }));
+    assert.match(readResult, new RegExp(compatibilityMarker, 'u'));
+    return stream(res, json({ type: 'final', content: compatibilityMarker }));
+  }
+  if (prompt === stopPrompt) {
+    if (!results.length) return stream(res, null, ['read_file', { path: 'attachment-route.md' }]);
+    assert.ok(results.some(result => json(result).includes(compatibilityMarker)));
+    res.writeHead(200, { 'content-type': 'text/event-stream; charset=utf-8' });
+    res.write(`data: ${json({ choices: [{ index: 0, delta: { content: partialReply } }] })}\n\n`);
+    return;
+  }
   const tool = (name, args) => stream(res, null, [name, args]);
   if (prompt === temporaryPrompt) {
     assert.ok(folderContext);
@@ -151,6 +183,178 @@ async function dropFolder(folder) {
   await wait(() => exists(button('移除文件夹附件 ' + name)), '拖入后显示待发送的文件夹附件', 6000);
   assert.deepEqual(await cdp.evaluate('window.folderDropEvidence'), { isDirectory: true, name });
   assert.equal(await cdp.evaluate(`document.querySelector(${json(button('发送消息'))}).disabled`), false);
+}
+
+async function verifyAttachmentFlow(profile, project, restart) {
+  const document = path.join(project, '附件工作流验收-长文件名检查.md');
+  const directory = path.join(project, '附件工作流目录');
+  const toolFile = path.join(project, 'attachment-route.md');
+  await fs.mkdir(directory);
+  await fs.writeFile(path.join(directory, '只列文件名.txt'), 'SCODEX_FOLDER_BODY_MUST_NOT_LEAK');
+  await fs.writeFile(document, attachmentTaskBody);
+  await fs.writeFile(toolFile, compatibilityMarker);
+  const fileName = path.basename(document), folderName = path.basename(directory);
+  const send = button('发送消息');
+  const draftNames = () => cdp.evaluate('[...document.querySelectorAll(".composer-attachment-list .chat-file-card strong")].map(item=>item.textContent)');
+  const latestSaved = async predicate => wait(async () => {
+    const library = JSON.parse(await fs.readFile(path.join(profile, 'conversations.json'), 'utf8'));
+    const chat = library.conversations.find(item => item.id === library.activeId);
+    return predicate(chat) && chat;
+  }, '隔离附件聊天保存实际终态', 12_000);
+  const dropped = async paths => {
+    const point = await cdp.evaluate(`(()=>{const rect=document.querySelector(${json(inputSelector)}).getBoundingClientRect();return {x:rect.x+rect.width/2,y:rect.y+rect.height/2}})()`);
+    const data = { items: [], files: paths, dragOperationsMask: 1 };
+    for (const type of ['dragEnter', 'dragOver']) await cdp.command('Input.dispatchDragEvent', { type, ...point, data });
+    await wait(() => cdp.evaluate('document.querySelector(".chat-file-drop-overlay")?.innerText.includes("松开即可添加")'), '浅蓝拖放遮罩出现');
+    await cdp.command('Input.dispatchDragEvent', { type: 'drop', ...point, data });
+    await wait(() => cdp.evaluate('!document.querySelector(".chat-file-drop-overlay,.composer-pending-attachment")'), '遮罩关闭且正文解析完成');
+  };
+  await click(button('新聊天'));
+  const before = calls.length;
+  if (process.env.SCODEX_TEST_EXPLORER_DRAG === '1') {
+    assert.equal(process.platform, 'win32');
+    await cdp.evaluate(`(()=>{window.explorerDrop=null;document.querySelector('.task-chat-view').addEventListener('drop',event=>{
+      const items=[...event.dataTransfer.items].map(item=>({isDirectory:item.webkitGetAsEntry()?.isDirectory,name:item.getAsFile()?.name}));
+      const hint=document.querySelector('.chat-file-drop-overlay strong')?.textContent;
+      window.explorerDrop={trusted:event.isTrusted,items,hint};
+    },{capture:true,once:true});return true})()`);
+    const { promisify } = require('node:util');
+    const execute = promisify(require('node:child_process').execFile);
+    await execute('pwsh.exe', ['-NoProfile', '-NonInteractive', '-File', path.join(__dirname, 'windows-explorer-drag.ps1'),
+      '-LauncherProcessId', String(app.pid), '-Profile', profile, '-Directory', project, '-ItemName', folderName, '-AdditionalItemName', fileName], { windowsHide: true, timeout: 45000 });
+    await wait(async () => (await draftNames()).length === 2 && await cdp.evaluate('!document.querySelector(".composer-pending-attachment")'), '资源管理器混合拖入后显示两张已读取卡片');
+    const nativeDrop = await cdp.evaluate('window.explorerDrop');
+    assert.equal(nativeDrop.trusted, true);
+    assert.equal(nativeDrop.hint, '松开即可添加');
+    assert.deepEqual(nativeDrop.items.toSorted((a, b) => Number(b.isDirectory) - Number(a.isDirectory)), [
+      { isDirectory: true, name: folderName }, { isDirectory: false, name: fileName },
+    ]);
+    assert.deepEqual(await draftNames(), nativeDrop.items.map(item => item.name));
+    console.log('通过：Windows 资源管理器用系统鼠标输入同时拖入文件夹和 Markdown，两张卡依系统顺序显示。');
+  } else {
+    await dropped([directory, document]);
+    assert.deepEqual(await draftNames(), [folderName, fileName]);
+  }
+  await cdp.evaluate(`(()=>{const e=document.querySelector(${json(inputSelector)});Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,'移除附件时保留输入');e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await click(button('移除附件 ' + fileName));
+  assert.deepEqual(await draftNames(), [folderName]);
+  assert.deepEqual(await cdp.evaluate(`(()=>{const e=document.querySelector(${json(inputSelector)});return {focused:e===document.activeElement,text:e.value}})()`), { focused: true, text: '移除附件时保留输入' });
+  await dropped([document]);
+  assert.deepEqual(await draftNames(), [folderName, fileName]);
+  await cdp.command('Emulation.setDeviceMetricsOverride', { width: 760, height: 690, screenWidth: 760, screenHeight: 690, deviceScaleFactor: 1, mobile: false });
+  assert.equal(await cdp.evaluate(`(()=>{const l=document.querySelector('.composer-attachment-list'),b=document.querySelector(${json(send)}).getBoundingClientRect();return l.clientWidth>=l.scrollWidth && b.right<=innerWidth && b.bottom<=innerHeight})()`), true);
+  await cdp.command('Emulation.setDeviceMetricsOverride', { width: 960, height: 752, screenWidth: 960, screenHeight: 752, deviceScaleFactor: 1, mobile: false });
+  const layout = await cdp.evaluate(`(()=>{
+    const list=document.querySelector('.composer-attachment-list');
+    const bounds=kind=>list.querySelector('[data-attachment-kind="'+kind+'"]').getBoundingClientRect();
+    const folder=bounds('folder'),file=bounds('file');
+    return {width:innerWidth,height:innerHeight,scale:visualViewport.scale,dpr:devicePixelRatio,
+      square:Math.abs(file.width-file.height)<=3,bottomAligned:Math.abs(file.bottom-folder.bottom)<=1,
+      folderHeight:folder.height,fileWidth:file.width,fileHeight:file.height,horizontalOverflow:list.scrollWidth>list.clientWidth};
+  })()`);
+  const { folderHeight, fileWidth, fileHeight, ...viewport } = layout;
+  assert.deepEqual(viewport, { width: 960, height: 752, scale: 1, dpr: 1, square: true, bottomAligned: true, horizontalOverflow: false });
+  assert.ok(folderHeight < fileHeight / 2, json(layout));
+  console.log(`通过：960 × 752、100% 缩放下的文件夹卡高 ${folderHeight}px，文件卡 ${fileWidth} × ${fileHeight}px。`);
+  const attachmentScreenshot = process.env.SCODEX_ATTACHMENT_ACCEPTANCE_SCREENSHOT;
+  if (attachmentScreenshot) {
+    await wait(() => cdp.evaluate('!document.querySelector(".toast")'), '截图前已消除临时通知');
+    assert.equal(await cdp.evaluate('document.querySelector(".app-shell").dataset.theme'), 'light');
+    const screenshot = await cdp.command('Page.captureScreenshot', { format: 'png' });
+    await fs.writeFile(path.resolve(attachmentScreenshot), Buffer.from(screenshot.data, 'base64'), { flag: 'wx' });
+  }
+  await cdp.command('Emulation.clearDeviceMetricsOverride');
+  await submit('', clarifyText);
+  assert.equal(calls.length, before);
+  const selected = await latestSaved(chat => chat?.messages.at(-1)?.content === clarifyText);
+  assert.equal(selected.messages.at(-2).content, '');
+  assert.equal(selected.messages.at(-2).attachmentClarification, 'attached');
+  assert.deepEqual(selected.messages.at(-2).attachmentOrder, ['folder:0', 'file:0']);
+  assert.equal(selected.messages.at(-1).operations?.length || 0, 0);
+  assert.deepEqual(await cdp.evaluate('[...document.querySelectorAll(".message-attachment-tag")].map(tag=>tag.innerText)'), [folderName, fileName]);
+  assert.deepEqual(await draftNames(), []);
+  await submit('以这个为准', '已核对所选文件夹的当前层级');
+  const reference = await latestSaved(chat => chat?.messages.at(-1)?.content?.includes('已核对所选文件夹的当前层级'));
+  assert.match(reference.messages.at(-1).content, /已核对 1 个文件的已提取正文/u);
+  assert.equal(reference.messages.at(-1).operations?.length || 0, 0);
+  assert.equal(calls.length, before);
+  assert.ok(!json(reference).includes(directory) && !json(reference).includes('只列文件名.txt'));
+  console.log('通过：混合拖放卡片按选择顺序，移除恢复焦点，窄窗口可发送，两次本地澄清均无模型请求及工具。');
+
+  await click(button('新聊天'));
+  await dropped([document]);
+  await submit('', clarifyText);
+  assert.equal(calls.length, before);
+  await submit(attachmentTaskPrompt, attachmentTaskBody);
+  assert.equal(calls.length, before + 1);
+  const plain = await latestSaved(chat => chat?.messages.at(-1)?.content === attachmentTaskBody);
+  assert.equal(plain.messages.at(-1).operations?.some(item=>item.name==='read_file') || false, false);
+  console.log('通过：正文已解析的附件澄清后由明确任务发起一条不含工具的文本请求。');
+
+  await click(button('新聊天'));
+  await click('.draft-project-trigger');
+  await click('.draft-project-results button[title="技能验收项目"]');
+  const compatibilityStart = calls.length;
+  await submit(compatibilityPrompt, compatibilityMarker);
+  const compat = await latestSaved(chat => chat?.messages.at(-1)?.content?.includes(compatibilityMarker));
+  assert.deepEqual(calls.slice(compatibilityStart).map(call => call.names.includes('read_file')), [true, false, false]);
+  assert.deepEqual(new Set(calls.slice(compatibilityStart).map(call => call.url)), new Set(['/v1/chat/completions']));
+  const completed = compat.messages.at(-1).operations;
+  assert.equal(completed.filter(operation => operation.name === 'tool_compat').length, 1);
+  assert.equal(completed.filter(operation => operation.name === 'read_file' && operation.status === 'succeeded').length, 1);
+  assert.equal(await fs.readFile(toolFile,'utf8'), compatibilityMarker);
+  console.log('通过：截图中的 HTTP 400 在同一路径切换一次，真实读取合成文件一次，文件未改动。');
+
+  await click(button('新聊天'));
+  await click('.draft-project-trigger');
+  await click('.draft-project-results button[title="技能验收项目"]');
+  await dropped([directory]);
+  await cdp.evaluate(`(()=>{const e=document.querySelector(${json(inputSelector)});Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,${json(stopPrompt)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await click(send);
+  await wait(() => cdp.evaluate(`document.querySelector('.message-list')?.innerText.includes(${json(partialReply)})`), '真实工具结束后收到停止前的流式正文');
+  assert.deepEqual(await draftNames(), [], '请求运行中，已发送的文件夹不留在输入区');
+  await click(button('停止生成'));
+  const stopped = await latestSaved(chat => chat?.messages.at(-1)?.cancelled);
+  const readStopStatus = () => cdp.evaluate(`(()=>{const status=document.querySelector('.message-progress[data-state=cancelled]');
+    return status && {label:status.querySelector('.message-progress-label')?.textContent,duration:status.querySelector('.message-elapsed')?.textContent};})()`);
+  const stopStatus = await wait(async () => {
+    const status = await readStopStatus();
+    return status?.label === '你已停止，已用时' && /[0-9]+秒$/u.test(status.duration || '') && status;
+  }, '停止后的真实用时可见');
+  assert.match(stopped.messages.at(-1).content, new RegExp(partialReply,'u'));
+  assert.ok(stopped.messages.at(-1).elapsedMs > 0);
+  assert.equal(stopped.messages.at(-1).operations.filter(operation => operation.name === 'read_file' && operation.status === 'succeeded').length, 1);
+  const beforeRetry = calls.length;
+  await click(button('重试'));
+  await wait(() => cdp.evaluate('document.querySelector(".toast")?.innerText.includes("重新添加文件夹")'), '重试明确提示重加文件夹');
+  assert.equal(calls.length, beforeRetry);
+  await restart();
+  await wait(() => cdp.evaluate(`document.querySelector('.message-list')?.innerText.includes(${json(partialReply)})`), '应用重开恢复已停止正文');
+  assert.ok((await latestSaved(chat => chat?.messages.at(-1)?.cancelled)).messages.at(-1).elapsedMs > 0);
+  assert.deepEqual(await readStopStatus(), stopStatus);
+  assert.ok((await cdp.evaluate('[...document.querySelectorAll(".message-attachment-tag")].map(tag=>tag.innerText)')).includes(folderName));
+  console.log('通过：停止与重开保留正文、操作、耗时和目录标签，直接重试零请求并提示重加。');
+  await click(button('新聊天'));
+  await cdp.evaluate(`window.scodex.savePreferences({contextAccess:'chat-only'})`);
+  await cdp.command('Page.reload');
+  await wait(() => exists(inputSelector), '仅对话权限加载');
+  const permissionCallCount = calls.length;
+  const dragPoint = await cdp.evaluate(`(()=>{const r=document.querySelector(${json(inputSelector)}).getBoundingClientRect();return {x:r.x+r.width/2,y:r.y+r.height/2}})()`);
+  const denied = { ...dragPoint, data:{items:[],files:[document],dragOperationsMask:1} };
+  for (const type of ['dragEnter','dragOver']) await cdp.command('Input.dispatchDragEvent',{type,...denied});
+  await wait(() => cdp.evaluate('document.querySelector(".chat-file-drop-overlay")?.innerText.includes("请先更改权限")'), '仅对话权限显示禁止拖入提示');
+  await cdp.command('Input.dispatchDragEvent', {type:'drop',...denied});
+  // A denied native drop can end at the drag-over stage and never emit a drop event.
+  await cdp.evaluate(`(()=>{const target=document.querySelector('.task-chat-view');const transfer=new DataTransfer();
+    transfer.items.add(new File(['synthetic'],'denied.md',{type:'text/plain'}));
+    target.dispatchEvent(new DragEvent('drop',{dataTransfer:transfer,bubbles:true,cancelable:true}));return true;})()`);
+  await wait(() => cdp.evaluate('document.querySelector(".toast")?.innerText.includes("仅对话权限") && !document.querySelector(".chat-file-drop-overlay")'), '合成落下事件也被权限拒绝，遮罩清除');
+  assert.deepEqual(await draftNames(), []);
+  assert.equal(calls.length, permissionCallCount);
+  await cdp.evaluate(`window.scodex.savePreferences({contextAccess:'manual'})`);
+  await cdp.command('Page.reload');
+  await wait(() => exists(inputSelector), '还原隔离资料的附件权限');
+  console.log('通过：仅对话权限拒绝拖入且无模型请求。');
 }
 
 async function checks(profile, project) {
@@ -477,6 +681,7 @@ async function main() {
   await click(chooser);
   console.log('通过：已核对实际工作台和模型路线选择器。');
   await checks(profile, project);
+  await verifyAttachmentFlow(profile, project, restart);
   const ruleMarker = await verifyPersonalRulePreferences(profile);
   if (localModelFile) await verifyLocalMemory(profile, restart, ruleMarker);
   if (modelError) throw modelError;

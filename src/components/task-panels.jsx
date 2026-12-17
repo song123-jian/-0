@@ -1,6 +1,6 @@
 import { skillDisplayName, skillDisplayDescription } from '../../electron/skill-presentation.mjs';
 import { McpConnections } from './mcp-connections.jsx';
-import { PluginMarketplace, ManagedPluginActions } from './plugin-marketplace.jsx';
+import { PluginMarketplace, ManagedPluginActions, PluginStatus } from './plugin-marketplace.jsx';
 import { PluginMcpImport } from './plugin-mcp-import.jsx';
 import { canUseSkill } from '../lib/skill-availability.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
@@ -223,6 +223,13 @@ export function ScheduledTasksPanel({ state, projects = [], activeProjectId = ''
   const enabledTasks = filteredTasks.filter((task) => task.enabled);
   const pausedTasks = filteredTasks.filter((task) => !task.enabled);
   const selectedRuns = runs.filter((run) => run.taskId === selectedId).slice(0, 8);
+  const latestRun = selectedRuns[0];
+  const lastResult = selectedRuns.find(run => run.status !== 'running');
+  const projectUnavailable = selected && !projects.some(project => project.id === selected.projectId && !project.archivedAt);
+  const pendingAction = projectUnavailable ? '重新选择所属项目'
+    : latestRun?.status === 'running' ? '等待本次运行结束'
+      : lastResult?.status === 'failed' ? '查看失败记录，处理后可手动运行'
+        : '无';
   const saveTask = async (form, id) => {
     const next = id ? await onUpdate(id, form) : await onCreate(form);
     if (!id) {
@@ -279,9 +286,17 @@ export function ScheduledTasksPanel({ state, projects = [], activeProjectId = ''
     </aside>
     <div className="scheduled-main">
       {selected ? <div className="scheduled-detail-scroll">
-        <section className="scheduled-detail-heading"><div className="task-large-icon"><CalendarClock size={22} /></div><div className="scheduled-title-copy"><h2>{selected.name}</h2><p>{frequencyLabel(selected)} · {selected.time} · {selected.timezone}</p><span className="scheduled-project-label"><FolderOpen size={14} />{projectName(selected)}</span></div><span className={`task-state-label ${selected.enabled ? 'enabled' : ''}`}>{selected.enabled ? '已启用' : '已停用'}</span></section>
-        <section className="scheduled-description"><h3>任务说明</h3><p>{selected.prompt}</p><div className="scheduled-next-run"><span>下次执行</span><strong>{displayNextRun(selected)}</strong></div></section>
-        <div className="scheduled-detail-actions"><button className="primary-button" disabled={runningId === selected.id} onClick={runSelected}>{runningId === selected.id ? <LoaderCircle size={15} className="spin" /> : <Play size={15} />}立即运行</button><button className="secondary-button" onClick={() => setEditorTask(selected)}><Pencil size={15} />编辑</button><button className="secondary-button" onClick={() => onEnable(selected.id, !selected.enabled)}>{selected.enabled ? <Pause size={15} /> : <Play size={15} />}{selected.enabled ? '暂停' : '启用'}</button><button className="icon-button" title="删除任务" aria-label="删除任务" onClick={() => { if (window.confirm(`删除“${selected.name}”？执行记录会保留。`)) onRemove(selected.id); }}><Trash2 size={16} /></button></div>
+        <section className="scheduled-detail-heading"><div className="task-large-icon"><CalendarClock size={22} /></div><div className="scheduled-title-copy"><h2>{selected.name}</h2><p>{frequencyLabel(selected)} · {selected.time} · {selected.timezone}</p><span className="scheduled-project-label"><FolderOpen size={14} />{projectUnavailable ? '所属项目不可用' : projectName(selected)}</span></div><span className={`task-state-label ${selected.enabled ? 'enabled' : ''}`}>{selected.enabled ? '已启用' : '已停用'}</span></section>
+        <section className="scheduled-description"><h3>任务说明</h3><p>{selected.prompt}</p>
+          <dl className="scheduled-run-overview">
+            <div className="scheduled-next-run"><dt>下次执行</dt><dd>{displayNextRun(selected)}</dd></div>
+            <div><dt>上次结果</dt><dd>{lastResult
+              ? <><strong>{lastResult.status === 'succeeded' ? '执行成功' : '执行失败'}</strong>{lastResult.output && <span>{lastResult.output.slice(0, 160)}</span>}</>
+              : '暂无结果'}</dd></div>
+            <div><dt>待处理事项</dt><dd>{pendingAction}</dd></div>
+          </dl>
+        </section>
+        <div className="scheduled-detail-actions"><button className="primary-button" disabled={runningId === selected.id || latestRun?.status === 'running'} onClick={runSelected}>{runningId === selected.id ? <LoaderCircle size={15} className="spin" /> : <Play size={15} />}立即运行</button><button className="secondary-button" onClick={() => setEditorTask(selected)}><Pencil size={15} />编辑</button><button className="secondary-button" onClick={() => onEnable(selected.id, !selected.enabled)}>{selected.enabled ? <Pause size={15} /> : <Play size={15} />}{selected.enabled ? '暂停' : '启用'}</button><button className="icon-button" title="删除任务" aria-label="删除任务" onClick={() => { if (window.confirm(`删除“${selected.name}”？执行记录会保留。`)) onRemove(selected.id); }}><Trash2 size={16} /></button></div>
         <section className="task-runs"><div className="task-runs-heading"><h3>运行记录</h3><span>{selectedRuns.length} 条</span></div>{selectedRuns.map((run) => <TaskRunDisclosure key={run.id} run={run} />)}{selectedRuns.length === 0 && <div className="task-runs-empty">运行记录会显示在这里。</div>}</section>
       </div> : <div className="scheduled-empty-state"><div className="scheduled-empty-icon"><CalendarClock size={36} /></div><h2>安排任务</h2><p>Scodex 可以帮你处理持续性任务，让你不必每次手动开始。</p><button className="primary-button scheduled-empty-action" onClick={() => setEditorTask(null)}>新建任务</button></div>}
     </div>
@@ -303,7 +318,7 @@ function AddMenu({ onInstallSkill, onOpenConfig }) {
   </div>;
 }
 
-export function PluginCenterPanel({ section, skills, plugins, preferences, selectedSkill, activeSkill, onSelectSkill, onToggleSkill, onRefresh, onInstallSkill, onOpenConfig, onUseSkill, onUseMcpContext }) {
+export function PluginCenterPanel({ section, skills, plugins, preferences, projectId, currentMode, conversations = [], onSelectSkill, selectedSkill, activeSkill, onToggleSkill, onRefresh, onInstallSkill, onOpenConfig, onUseSkill, onUseMcpContext }) {
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('all');
   const [scope, setScope] = useState(section === 'mcp' ? 'mcp' : 'installed');
@@ -318,6 +333,38 @@ export function PluginCenterPanel({ section, skills, plugins, preferences, selec
   const currentSkill = selectedSkill && skills.find((skill) => skill.id === selectedSkill.id);
   const heading = manageSection === 'skills' ? '技能' : '插件';
   const openMcp = () => { setManageSection('plugins'); setScope('mcp'); };
+  const verification = useMemo(() => {
+    const proofs = new Map();
+    for (const chat of conversations) {
+      if ((chat.projectId || '') !== projectId) continue;
+      for (const message of chat.messages) {
+        if (message.pending) continue;
+        for (const { skillProof, name, status, endedAt } of message.operations || []) {
+          if (name !== 'skill_verified' || status !== 'succeeded' || !skillProof) continue;
+          const key = skillProof.id + '\0' + skillProof.version;
+          if (!proofs.has(key) || endedAt > proofs.get(key).endedAt) proofs.set(key, { ...skillProof, endedAt });
+        }
+      }
+    }
+    return proofs;
+  }, [conversations, projectId]);
+  const pluginStatus = plugin => {
+    const members = plugin.sessionSkills || [];
+    const proof = members.map(skill => verification.get(skill.id + '\0' + skill.version)).filter(Boolean)
+      .sort((left, right) => right.endedAt.localeCompare(left.endedAt))[0];
+    const permission = preferences.contextAccess === 'chat-only' ? '仅对话权限' : !preferences.skillsEnabled ? '技能已停用'
+      : preferences.pluginsEnabled === false || plugin.managed && !plugin.enabled ? '插件已停用' : '';
+    const usable = members.filter(skill => canUseSkill(preferences, skill));
+    const dependency = skill => currentMode === 'plan' ? skill.planBlocked : skill.blocked;
+    const blocked = permission || (!usable.length ? (members.length ? '随包技能已停用'
+      : plugin.hostConnector ? '需原版连接器宿主' : '未发现可调用的随包技能')
+      : usable.every(dependency) ? dependency(usable[0]) : '');
+    return { installed: true, discovered: true, available: !blocked, proof, blocked };
+  };
+  const catalogStatus = (id, commit) => {
+    const plugin = plugins.find(item => item.managedId === id && item.commit === commit);
+    return plugin && pluginStatus(plugin);
+  };
   return <section className="tool-view extension-center">
     <aside className="extension-sidebar"><div className="extension-sidebar-title"><span>自定义</span><Search size={15} /></div>
       <button className={manageSection === 'plugins' ? 'active' : ''} onClick={() => { setManageSection('plugins'); setSearch(''); }}><Puzzle size={16} />插件</button>
@@ -333,7 +380,25 @@ export function PluginCenterPanel({ section, skills, plugins, preferences, selec
       </div>
       {manageSection === 'plugins' ? <>
         <div className="extension-segment" role="tablist" aria-label="插件范围"><button className={scope === 'installed' ? 'selected' : ''} onClick={() => setScope('installed')} role="tab" aria-selected={scope === 'installed'}>已安装</button><button className={scope === 'public' ? 'selected' : ''} onClick={() => setScope('public')} role="tab" aria-selected={scope === 'public'}>公开目录</button><button className={scope === 'mcp' ? 'selected' : ''} onClick={() => setScope('mcp')} role="tab" aria-selected={scope === 'mcp'}>MCP 连接</button></div>
-        {scope === 'mcp' ? <McpConnections onUseContext={onUseMcpContext} /> : scope === 'installed' ? <div className="extension-content"><h2>本机插件包</h2>{filteredPlugins.length ? <div className="plugin-grid">{filteredPlugins.map((plugin) => <article className="plugin-row" key={plugin.id}><div className="plugin-icon"><Puzzle size={17} /></div><div className="plugin-row-copy"><strong>{plugin.name}</strong><span>{plugin.managed ? plugin.enabled ? '技能已启用' : '技能已停用' : `${plugin.skillsCount} 项随包技能`} · {plugin.provider}</span><small title={plugin.path}>{plugin.source}{plugin.version ? ` · ${plugin.version}` : ''}</small><small>{plugin.managed ? plugin.enabled ? 'Scodex 已启用 · 可在技能列表中选择' : 'Scodex 已停用 · 文件保留，技能暂不可选' : <>{plugin.codexEnabled === true ? 'Codex 已启用' : plugin.codexEnabled === false ? 'Codex 已停用' : 'Codex 启用状态未声明'} · {plugin.skillsCount ? 'Scodex 可读取技能' : 'Scodex 运行时未连接'}</>}</small></div>{plugin.mcpConfigPath && <PluginMcpImport configPath={plugin.mcpConfigPath} onImported={onRefresh} label="接入 MCP" />}{plugin.hostConnector && <small className="plugin-host-note">需原版连接器宿主</small>}{plugin.managed ? <ManagedPluginActions plugin={plugin} onChanged={onRefresh} /> : <span className="plugin-installed"><Check size={15} />已安装</span>}</article>)}</div> : <div className="extension-empty"><Puzzle size={25} /><strong>{search ? '没有匹配的插件包' : '当前没有已发现的插件包'}</strong><p>这里只列出本机插件缓存中的真实包，不会把未安装的目录项显示为已连接。</p></div>}</div> : <PluginMarketplace search={search} onChanged={onRefresh} />}
+        {scope === 'mcp' ? <McpConnections onUseContext={onUseMcpContext} /> : scope === 'installed' ? <div className="extension-content"><h2>本机插件包</h2>{filteredPlugins.length ? <div className="plugin-grid">{filteredPlugins.map(plugin => {
+          const status = pluginStatus(plugin);
+          const kind = [plugin.sessionSkills?.length ? '技能' : '', plugin.mcpConfigPath ? 'MCP 配置' : '', plugin.hostConnector ? '应用连接器' : ''].filter(Boolean).join('、');
+          const requirements = [...new Set(plugin.sessionSkills?.flatMap(skill => (skill.requiredMcp || '').split(',').map(name => name.trim())).filter(Boolean))];
+          return <article className="plugin-row" key={plugin.id}>
+            <div className="plugin-icon"><Puzzle size={17} /></div>
+            <div className="plugin-row-copy"><strong>{plugin.name}</strong>
+              <span>{kind || '本机插件包'} · {plugin.provider}</span>
+              <small title={plugin.path}>{plugin.source}{plugin.version ? ` · ${plugin.version}` : ''}</small>
+              {plugin.codexEnabled !== null && <small>Codex {plugin.codexEnabled ? '已启用' : '已停用'}</small>}
+              <PluginStatus {...status} />
+              <p className="plugin-permissions">权限 · {requirements.length ? `项目访问与 MCP（${requirements.join('、')}）` : '读取技能，执行按当前任务权限'}{status.blocked && ` · ${status.blocked}`}</p>
+              <div className="plugin-row-actions">
+                {plugin.mcpConfigPath && <PluginMcpImport configPath={plugin.mcpConfigPath} onImported={onRefresh} label="接入 MCP" />}
+                {plugin.managed && <ManagedPluginActions plugin={plugin} onChanged={onRefresh} />}
+              </div>
+            </div>
+          </article>;
+        })}</div> : <div className="extension-empty"><Puzzle size={25} /><strong>{search ? '没有匹配的插件包' : '当前没有已发现的插件包'}</strong></div>}</div> : <PluginMarketplace search={search} onChanged={onRefresh} getStatus={catalogStatus} />}
         <p className="extension-runtime-note">插件缓存仅提供本地技能文件；外部工具需配置并连接 MCP 服务后才能使用。</p>
       </> : <>
         <div className="extension-content skills-center-content"><div className="skills-center-header"><h2>已安装</h2><span>{skills.length} 项本地技能</span></div><div className="skill-category-tabs" role="tablist" aria-label="技能来源分类">{Object.entries(CATEGORY_LABELS).map(([id, label]) => <button key={id} className={category === id ? 'selected' : ''} onClick={() => setCategory(id)} role="tab" aria-selected={category === id}>{label}</button>)}</div>

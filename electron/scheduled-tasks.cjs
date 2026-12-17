@@ -203,6 +203,7 @@ function normalizeTaskLibrary(value) {
     taskName: String(run.taskName || '定时任务').slice(0, 100),
     status: ['running', 'succeeded', 'failed'].includes(run.status) ? run.status : 'failed',
     startedAt: typeof run.startedAt === 'string' ? run.startedAt : new Date(0).toISOString(),
+    ...(typeof run.scheduledAt === 'string' && Number.isFinite(Date.parse(run.scheduledAt)) ? { scheduledAt: run.scheduledAt } : {}),
     completedAt: typeof run.completedAt === 'string' ? run.completedAt : null,
     output: String(run.output || '').slice(0, 16000),
   })) : [];
@@ -259,12 +260,15 @@ function createScheduledTaskService(filePath, runPrompt, options = {}) {
       await commit((candidate) => {
         task = candidate.tasks.find(entry => entry.id === taskId);
         if (!task) { if (scheduled) return; throw new Error('找不到这项定时任务。'); }
-        if (scheduled && (!task.enabled || !task.nextRunAt || Date.parse(task.nextRunAt) > new Date(runTime).getTime())) { task = null; return; }
+        const dueAt = task.enabled && task.nextRunAt && Date.parse(task.nextRunAt) <= Date.parse(startedAt) ? task.nextRunAt : null;
+        if (scheduled && !dueAt) { task = null; return; }
+        // A manual start at or after the due time consumes the same occurrence.
+        if (dueAt) run.scheduledAt = dueAt;
         run.taskName = task.name;
         candidate.runs = [{ ...run }, ...candidate.runs].slice(0, RUN_LIMIT);
         candidate.tasks = candidate.tasks.map(entry => entry.id !== taskId ? entry : {
           ...entry, lastRunAt: startedAt,
-          ...(scheduled ? {
+          ...(dueAt ? {
             enabled: entry.frequency === 'once' ? false : entry.enabled,
             nextRunAt: entry.frequency === 'once' ? null : nextScheduledAt(entry, new Date(runTime)),
           } : {}),
@@ -272,7 +276,7 @@ function createScheduledTaskService(filePath, runPrompt, options = {}) {
       });
       if (!task) return null;
       try {
-        const output = await runPrompt(structuredClone(task));
+        const output = await runPrompt(structuredClone(task), run.id);
         run.status = 'succeeded';
         run.output = String(output || '').slice(0, 16000);
       } catch (error) {

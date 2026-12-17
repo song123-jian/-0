@@ -37,7 +37,7 @@ function call(id, name, args) {
 async function run(name, summary) {
   const root = await rootPromise;
   const partialCoverage = name === 'partial-coverage';
-  const restart = ['exhausted', 'disabled', 'partial-coverage'].includes(name);
+  const restart = name !== 'cancel';
   const fixture = await fs.mkdtemp(path.join(root, 'scodex-network-ui-'));
   const workspace = path.join(fixture, 'workspace'), profile = path.join(fixture, 'profile');
   const file = 'network-' + name + '.txt';
@@ -62,7 +62,7 @@ async function run(name, summary) {
       assert.deepEqual(names, availableTools);
       assert.ok(names.includes('run_command') && names.includes('read_file'));
       assert.ok(messages.some(item => item.role === 'user' && item.content === prompt));
-      assert.ok(messages.every(item => typeof item.content !== 'string' || !item.content.includes(draft)));
+      if (!recovered) assert.ok(messages.every(item => typeof item.content !== 'string' || !item.content.includes(draft)));
       const results = messages.filter(item => item.role === 'tool');
       attempts.push({ toolIds: results.map(item => item.tool_call_id) });
       const order = attempts.length;
@@ -72,7 +72,7 @@ async function run(name, summary) {
       assert.ok(original >= 0);
       assert.equal(messages[original + 1].tool_call_id, append.id);
       assert.equal(await fs.readFile(path.join(workspace, file), 'utf8'), expectedFile);
-      if (!recovered && (order === 2 || (restart || name === 'cancel'))) {
+      if (!recovered && order === 2) {
         if (name === 'headers') return res.destroy();
         res.writeHead(200, { 'content-type': 'text/event-stream' });
         const incomplete = { ...call('call_incomplete', 'run_command', {}), index: 0 };
@@ -80,8 +80,7 @@ async function run(name, summary) {
         const frame = value => res.write('data: ' + json({ choices: [{ delta: value, finish_reason: null }] }) + '\n\n');
         frame({ content: draft });
         frame({ tool_calls: [incomplete] });
-        if (order === 2) pending = res;
-        else setTimeout(() => res.destroy(), 75);
+        pending = res;
         return;
       }
       if (recovered && results.length === 1) return send(res, { tool_calls: [{ ...append, id: 'call_repeat_write' }] });
@@ -172,14 +171,10 @@ async function run(name, summary) {
     if (name !== 'headers') {
       await wait(() => pending && page.evaluate('document.querySelector(' + json(assistant) + ')?.innerText.includes(' + json(draft) + ')'), 'Visible stream content before disconnect');
       draftObserved = true;
-      pending.destroy();
       if (name === 'cancel') {
-        summary.cancelAt = await wait(() => page.evaluate('(() => {'
-          + 'const label = document.querySelector(' + json(assistant + ' .message-progress-label[role="status"]') + ')?.innerText;'
-          + 'const stop = document.querySelector(' + json('[aria-label="停止生成"]') + ');'
-          + 'if (!label?.includes("重试") || !stop || stop.disabled) return false;'
-          + 'stop.click(); return label; })()'), 'Stop generation during network backoff', 5000);
-      }
+        await click('[aria-label="停止生成"]');
+        summary.cancelAt = 'visible partial stream';
+      } else pending.destroy();
     }
     const state = await terminal();
     const interrupted = await wait(async () => {
@@ -198,10 +193,10 @@ async function run(name, summary) {
     }
     if (restart) {
       assert.equal(state, 'failed');
-      assert.equal(attempts.length, name === 'disabled' ? 2 : 3);
-      assert.match(interrupted.error, /ERR_.*(?:CLOSED|CHUNKED|RESET)|响应流提前中断|UND_ERR_SOCKET/);
+      assert.equal(attempts.length, 2, 'An unknown delivery must not automatically replay');
+      assert.match(interrupted.error, /ERR_.*(?:CLOSED|CHUNKED|RESET|EMPTY_RESPONSE)|响应流提前中断|UND_ERR_SOCKET|未自动重发/);
       assert.equal(interrupted.resumable, true);
-      assert.ok(!interrupted.content.includes(draft));
+      assert.equal(interrupted.content.includes(draft), name !== 'headers');
       const count = attempts.length;
       await verifyRoutes();
       await close();
@@ -213,8 +208,8 @@ async function run(name, summary) {
       assert.equal(await terminal(), 'complete', await page.evaluate('document.querySelector(".message-error")?.innerText'));
       assert.equal(attempts.length, count + 3);
     } else {
-      assert.equal(state, name === 'cancel' ? 'cancelled' : 'complete');
-      assert.equal(attempts.length, name === 'cancel' ? 2 : 4);
+      assert.equal(state, 'cancelled');
+      assert.equal(attempts.length, 2);
     }
     const chat = await wait(async () => {
       const value = await saved();
@@ -223,7 +218,12 @@ async function run(name, summary) {
     assert.deepEqual(chat.messages.map(message => message.role), ['user', 'assistant']);
     const reply = chat.messages.at(-1);
     assert.equal(reply.id, interrupted.id);
-    assert.ok(!reply.content.includes(draft));
+    assert.equal(reply.content.includes(draft), name !== 'headers');
+    const usage = await page.evaluate('window.scodex.getModelUsage(' + json(reply.id) + ')');
+    assert.equal(usage.requests, attempts.length);
+    assert.equal(reply.turnExecution.usage.requests, usage.requests);
+    assert.equal(new Set(usage.records.map(row => row.callId)).size, usage.requests);
+    summary.usageCalls = usage.requests;
     assert.equal(reply.operations.filter(op => op.name === 'run_command' && op.status === 'succeeded').length, 1);
     assert.deepEqual(errorLog, []);
     assert.equal(await fs.readFile(path.join(workspace, file), 'utf8'), expectedFile);

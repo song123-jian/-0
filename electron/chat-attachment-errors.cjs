@@ -11,7 +11,7 @@ function formatChatAttachmentError(error, kind = 'file') {
   const raw = typeof error?.message === 'string' ? error.message : typeof error === 'string' ? error : '';
   const message = raw.replace(/^Error invoking remote method '[^']+':\s*(?:Error:\s*)?/u, '').trim();
   // Preserve known localized explanations and literal format/unit labels, not raw OS or IPC diagnostics.
-  const localized = message.replace(/^“[^”\r\n]*”(?=超过 8 MB。$)/u, '文件').replace(/\b(?:PNG|JPEG|WebP|MB)\b/gu, '');
+  const localized = message.replace(/^“[^”\r\n]*”(?=超过 8 MB。$)/u, '文件').replace(/\b(?:PNG|JPEG|WebP|MP4|WebM|MB)\b/gu, '');
   if (message.length <= 300 && !/[\x00-\x1f\x7f]/u.test(message)
     && /^\p{Script=Han}/u.test(localized) && !/\p{Script=Latin}/u.test(localized)) return message;
   if (folder) return '文件夹清单读取失败，请确认文件夹可用后重试。';

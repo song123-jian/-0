@@ -14,10 +14,11 @@ function queuedContent(text, materials) {
 }
 
 export function createQueuedMessage(text, selection, materials = {}) {
-  const { images, attachments, fileContext, fileContextMeta } = materials;
+  const { images, attachments, fileContext, fileContextMeta, attachmentOrder } = materials;
   return { id: crypto.randomUUID(), text: queuedContent(text, materials), createdAt: new Date().toISOString(),
     ...(images?.length ? { images } : {}), ...(attachments?.length ? { attachments } : {}), ...(fileContext ? { fileContext } : {}),
     ...(fileContext && fileContextMeta ? { fileContextMeta } : {}),
+    ...(attachmentOrder ? { attachmentOrder } : {}),
     mode: selection.mode, modelMode: selection.modelMode, model: selection.model,
     ...(selection.modelSelection && { modelSelection: selection.modelSelection }),
     ...(selection.modelArchitecture && { modelArchitecture: selection.modelArchitecture }),
@@ -54,6 +55,24 @@ export function conversationDisplayMessages(messages, queuedMessages = []) {
     display.push(message);
   }
   return display.reverse();
+}
+
+export function describePlan(plan, workspaceRoot) {
+  const messages = [plan.source, ...plan.supplements];
+  const names = messages.flatMap(item => [
+    ...(item.attachments || []).map(file => file.name),
+    ...(item.images || []).map(file => file.name),
+    ...(item.folderAttachments || []).map(folder => folder.name),
+    ...(item.fileContext ? [item.fileContextMeta?.name || '附加上下文'] : []),
+  ]);
+  const outputPattern = /[\p{L}\p{N}_-][\p{L}\p{N}._-]{0,95}\.(?:docx|xlsx|pptx|pdf|csv|txt|md)\b/giu;
+  const outputNames = messages.concat(plan.proposal).flatMap(item => Array.from(String(item.content || '').matchAll(outputPattern), match => match[0]));
+  const sourceKeys = new Set(names.filter(Boolean).map(name => name.toLowerCase()));
+  return {
+    workspaceRoot,
+    sources: [...new Set(names.filter(Boolean))],
+    outputs: [...new Set(outputNames.filter(name => !sourceKeys.has(name.toLowerCase())))].slice(0, 12),
+  };
 }
 
 export function canImplementPlan(chat, messageId) {

@@ -289,3 +289,21 @@ test('saved directory attachments retain only names, never a path or directory l
   assert.deepEqual(normalized.conversations[0].messages[0].folderAttachments, [{ name: '资料目录' }]);
   assert.doesNotMatch(JSON.stringify(normalized), /原始清单|不保存|机密目录/);
 });
+
+
+test('mixed attachment positions survive a history round trip without storing folder paths', () => {
+  const source = [{ id: 'mixed', role: 'user', content: '', attachments: [{ name: '资料.md', size: 4, parsed: true, text: '资料' }],
+    folderAttachments: [{ name: '本轮目录', path: 'private-folder-path' }], attachmentOrder: ['folder:0', 'file:0'] },
+    { id: 'legacy', role: 'user', content: '', attachments: [{ name: '资料.md', size: 4, parsed: true, text: '资料' }],
+      folderAttachments: [{ name: '本轮目录' }] },
+    { id: 'tampered', role: 'user', content: '', folderAttachments: [{ name: '本轮目录' }, { name: 'private/folder' }],
+      attachmentOrder: ['folder:1', 'private-folder-path'] }];
+  const saved = normalizeLibrary(source);
+  const [mixed, legacy, tampered] = saved.conversations[0].messages;
+  assert.deepEqual(mixed.attachmentOrder, ['folder:0', 'file:0']);
+  assert.deepEqual(mixed.folderAttachments, [{ name: '本轮目录' }]);
+  assert.equal(legacy.attachmentOrder, undefined);
+  assert.equal(tampered.attachmentOrder, undefined);
+  assert.deepEqual(normalizeLibrary(JSON.parse(JSON.stringify(saved))), saved);
+  assert.doesNotMatch(JSON.stringify(saved), /private/);
+});

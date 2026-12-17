@@ -97,7 +97,7 @@ async function main() {
       assert.equal(await paste('image'), true);
       await wait(() => page.evaluate('document.querySelectorAll(".composer-image-preview-list img").length===1'), 'Image attachment');
       assert.equal(await paste('file'), true);
-      await wait(() => page.evaluate('document.querySelector(".composer-attachment-disclosure")?.textContent.includes("说明.txt")'), 'File attachment');
+      await wait(() => page.evaluate('document.querySelector(".composer-attachment-list")?.textContent.includes("说明.txt")'), 'File attachment');
       return { imagePreview: 1, fileName: '说明.txt', textPrevented: false, pasteEvent: 'Electron renderer synthetic ClipboardEvent' };
     });
     await check('模型设置在宽窄窗口均无横向溢出', async () => {

@@ -311,7 +311,7 @@ async function main() {
         await click('.reference-new-chat');
         await wait(() => page.evaluate('!document.querySelector(".message-list")'), 'Fresh recovery chat');
         await page.evaluate(`(async()=>{const data=new DataTransfer();data.items.add(new File(['附件事实：第七章要求实际程序验收'],'AGENTS - 副本.md',{type:'text/markdown'}));document.querySelector('[aria-label="输入工作内容"]').dispatchEvent(new ClipboardEvent('paste',{bubbles:true,cancelable:true,clipboardData:data}));})()`);
-        await wait(() => page.evaluate('document.querySelector(".composer-attachment-disclosure")?.textContent.includes("AGENTS - 副本.md")'), 'Recovery attachment');
+        await wait(() => page.evaluate('document.querySelector(".composer-attachment-list")?.textContent.includes("AGENTS - 副本.md")'), 'Recovery attachment');
         await value('[aria-label="输入工作内容"]', '[六模验收:recovery] 请按附件要求修改 recovery.js 并验证。');
         await click('[aria-label="发送消息"]');
         await wait(() => page.evaluate('document.querySelector(".message-list .message-progress")?.dataset.state==="complete"'), 'Read-only diagnosis', 60000);

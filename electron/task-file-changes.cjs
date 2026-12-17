@@ -139,6 +139,13 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
       reviewWarning = savedReviewWarning(seed);
     }
     const tracker = { record, warn: warnReview, async run(action) { return context.run(tracker, action); },
+      async verifyCurrentFiles() {
+        for (const { target, after, conflict } of changes.values()) {
+          if (conflict || hash(await read(target)) !== hash(after)) {
+            throw Error('文件在暂停后发生变化，请先核对：' + path.relative(workspaceRoot, target));
+          }
+        }
+      },
       async snapshot() {
         const files = [];
         for (const item of changes.values()) {
@@ -181,6 +188,14 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
     if (summaryOnly) return summary(record);
     return { id: record.id, undone: !!record.undone, undoPending: undoPending(record), warning: record.warning || '', coverage: record.coverage,
       files: record.files.map(item => ({ path: item.relative, ...difference(item.before === null ? null : Buffer.from(item.before, 'base64'), item.after === null ? null : Buffer.from(item.after, 'base64')) })) };
+  }
+  async function resultHash(id, conversationId, workspaceRoot, relative) {
+    const record = await load(id);
+    if (record.conversationId !== conversationId || path.relative(workspaceRoot, record.workspaceRoot)
+      || record.undone || undoPending(record) || busy.has(id)) throw Error('产物记录已变化，请重新打开任务结果。');
+    const item = record.files.find(entry => fileKey(entry.relative) === fileKey(relative));
+    if (!item || item.after === null || item.conflict) throw Error('没有可核对的产物版本。');
+    return hash(decode(item.after));
   }
   async function resumeReview(id, conversationId, workspaceRoot) {
     const ids = [...new Set(Array.isArray(id) ? id : [id])];
@@ -330,6 +345,6 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
     } finally { unique.forEach(id => busy.delete(id)); }
   }
   async function undo(id, options) { return (await undoMany([id], options))[0]; }
-  return { begin, resume, details, resumeReview, undo, undoMany, isBusy: () => busy.size > 0 };
+  return { begin, resume, details, resultHash, resumeReview, undo, undoMany, isBusy: () => busy.size > 0 };
 }
 module.exports = { createTaskFileChanges, observeCommit, recordCommittedFiles, difference, MAX_FILE, MAX_TOTAL };

@@ -55,9 +55,13 @@ function createNativeCheckpoint(history, ids, { scope, messages, summary }) {
     scope, summary, replacement: messages, createdAt: new Date().toISOString() });
 }
 
+function connectionContextBinding(connection) {
+  return historyHash([connection.serviceId, connection.accountBinding || connection.apiKey, connection.endpoint,
+    connection.model, connection.apiProtocol, connection.toolProtocol, connection.proxyUrl, Boolean(connection.localModel)]);
+}
+
 function responsesBinding(connection) {
-  return connection?.apiProtocol === 'responses' && !connection.localModel
-    ? historyHash([connection.endpoint, connection.model, connection.apiKey]) : null;
+  return connection?.apiProtocol === 'responses' && !connection.localModel ? connectionContextBinding(connection) : null;
 }
 
 function createResponsesCheckpoint(history, ids, { scope, binding, window }) {
@@ -411,4 +415,4 @@ function createTurnCompactor({ summarize, signal, emit, autoCompactionTimeoutMs,
 }
 
 module.exports = { SUMMARY_PROMPT, historyHash, normalizeCheckpoint, createNativeCheckpoint, restoreCheckpoint,
-  responsesBinding, createResponsesCheckpoint, restoreResponsesCheckpoint, summarizeHistory, prepareContext, createTurnCompactor, compactionFailureDetails };
+  connectionContextBinding, responsesBinding, createResponsesCheckpoint, restoreResponsesCheckpoint, summarizeHistory, prepareContext, createTurnCompactor, compactionFailureDetails };

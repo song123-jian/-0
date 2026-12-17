@@ -1,7 +1,8 @@
 const crypto = require('node:crypto');
 const { REASONING_EFFORTS } = require('./agent-settings.cjs');
 const { normalizeChatImages } = require('./chat-images.cjs');
-const { normalizeAttachmentRecords } = require('./chat-attachments.cjs');
+const { normalizeAttachmentRecords, assertChatVideoImageLimit } = require('./chat-attachments.cjs');
+const { normalizeChatAttachmentOrder } = require('./chat-attachment-order.cjs');
 const { MAX_VISUALIZATIONS_PER_MESSAGE, normalizeVisualizationHtml, normalizeWidgetState } = require('./visualization-contract.cjs');
 const { normalizeCheckpoint } = require('./context-compaction.cjs');
 const { normalizeContextCycle } = require('./context-cycle.cjs');
@@ -11,6 +12,8 @@ const { cloneHistoricalMessages } = require('./conversation-turns.cjs');
 const { isLegacyRecoverableNetworkMessage } = require('./model-network-errors.cjs');
 const { ACCOUNT, RESOURCE_ID } = require('../team-service/store.cjs');
 const { normalizeFileContextMeta } = require('./file-context.cjs');
+const { normalizeTurnExecution } = require('./turn-execution.cjs');
+const { recoverRoleExecution } = require('./role-collaboration.cjs');
 
 const MODES = ['answer', 'plan', 'code', 'office'];
 const CHAT_OUTPUT_KINDS = ['document', 'presentation', 'spreadsheet', 'site'];
@@ -70,6 +73,10 @@ function normalizeOperations(value, contentLength) {
       ...(item.status === 'deferred' && ['duplicate', 'loop', 'directory-rules'].includes(item.deferredReason) ? { deferredReason: item.deferredReason } : {}),
       ...(item.status === 'succeeded' && typeof item.completedEffectKey === 'string' && /^[a-f0-9]{64}$/.test(item.completedEffectKey)
         ? { completedEffectKey: item.completedEffectKey } : {}),
+      ...(item.name === 'skill_verified' && item.status === 'succeeded' && typeof item.skillProof?.id === 'string'
+        && /^[^\u0000-\u001f\u007f]{1,1024}$/u.test(item.skillProof.id) && /^[a-f0-9]{64}$/.test(item.skillProof.version)
+        && Number.isSafeInteger(item.skillProof.assertions) && item.skillProof.assertions > 0
+        ? { skillProof: { id: item.skillProof.id, version: item.skillProof.version, assertions: item.skillProof.assertions } } : {}),
       ...(screenshots.has(index) ? { screenshot: screenshots.get(index) } : {}),
       ...(Array.isArray(item.plan) ? { plan: item.plan.filter((step) => step && typeof step.text === 'string' && ['pending', 'in_progress', 'completed'].includes(step.status)).map((step) => ({ text: step.text, status: step.status })) } : {}),
     };
@@ -137,19 +144,27 @@ function normalizeMessage(message) {
   const images = normalizeChatImages(message.images);
   const elapsed = normalizeElapsed(message);
   const contextUsage = message.role === 'assistant' ? normalizeContextUsage(message.contextUsage) : null;
+  const turnExecution = message.role === 'assistant' ? normalizeTurnExecution(message.turnExecution, message.id) : null;
   let attachments = [];
-  try { attachments = normalizeAttachmentRecords(message.attachments); } catch { /* Keep the message if an old attachment is invalid. */ }
+  try {
+    const records = normalizeAttachmentRecords(message.attachments);
+    assertChatVideoImageLimit(images, records);
+    attachments = records;
+  } catch { /* Keep the message if an old attachment is invalid. */ }
   const folderAttachments = message.role === 'user' && Array.isArray(message.folderAttachments)
     ? message.folderAttachments.slice(0, 10).map(item => ({ name: typeof item?.name === 'string'
       ? item.name.replace(/[\x00-\x1f\x7f]/gu, '').trim().slice(0, 160) : '' })).filter(item => item.name && !/[\\/:]/u.test(item.name)) : [];
   const rawFileContext = message.role === 'user' && typeof message.fileContext === 'string' && !message.fileContext.includes('\0')
     ? message.fileContext : '';
   const fileContext = rawFileContext.slice(0, 2 * 1024 * 1024);
+  const contextName = String(message.contextName || '').slice(0, 200);
+  const attachmentOrder = message.role === 'user' && normalizeChatAttachmentOrder(message, { images, attachments, folderAttachments, fileContext, contextName });
   const normalizedFileContextMeta = normalizeFileContextMeta(message.fileContextMeta, fileContext);
   const fileContextMeta = normalizedFileContextMeta && rawFileContext.length > fileContext.length
     ? { ...normalizedFileContextMeta, sourceResolved: false, truncated: true } : normalizedFileContextMeta;
   return {
     id: validId(message.id), role: message.role, content: message.content,
+    ...(message.role === 'user' && ['attached', 'reference'].includes(message.attachmentClarification) ? { attachmentClarification: message.attachmentClarification } : {}),
     ...(message.role === 'user' && typeof message.queueItemId === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(message.queueItemId) ? { queueItemId: message.queueItemId } : {}),
     ...(message.role === 'assistant' && message.runtimeNarrative === true ? { runtimeNarrative: true } : {}),
     ...(typeof message.createdAt === 'string' && Number.isFinite(Date.parse(message.createdAt)) ? { createdAt: new Date(message.createdAt).toISOString() } : {}),
@@ -159,6 +174,10 @@ function normalizeMessage(message) {
     ...(message.role === 'assistant' && normalizeContextCycle(message.contextCycle) && { contextCycle: normalizeContextCycle(message.contextCycle) }),
     ...(message.role === 'assistant' && normalizeCheckpoint(message.contextCheckpoint) ? { contextCheckpoint: normalizeCheckpoint(message.contextCheckpoint) } : {}),
     ...(contextUsage && { contextUsage }),
+    ...(turnExecution && { turnExecution }),
+    ...(message.role === 'assistant' && Array.isArray(message.memoryReferenceIds) && {
+      memoryReferenceIds: [...new Set(message.memoryReferenceIds.filter(id => typeof id === 'string' && /^[a-z0-9_-]{1,80}$/i.test(id)))].slice(0, 100),
+    }),
     ...(message.role === 'user' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(message.steering?.id || '') && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(message.steering?.requestId || '') ? { steering: {
       id: message.steering.id, requestId: message.steering.requestId,
       status: ['accepted', 'expired', 'failed'].includes(message.steering.status) ? message.steering.status
@@ -174,14 +193,18 @@ function normalizeMessage(message) {
     mode: validMode(message.mode), skillName: String(message.skillName || '').slice(0, 160),
     ...(['auto', 'manual'].includes(message.modelSelection) && { modelSelection: message.modelSelection }),
     ...(typeof message.skillId === 'string' && message.skillId.length <= 1024 && !/[\x00-\x1f\x7f]/.test(message.skillId) ? { skillId: message.skillId } : {}),
-    contextName: String(message.contextName || '').slice(0, 200),
+    contextName,
     ...(fileContext ? { fileContext } : {}),
     ...(fileContext && fileContextMeta ? { fileContextMeta } : {}),
     ...(message.role === 'user' && normalizeReplyReference(message.replyTo) ? { replyTo: normalizeReplyReference(message.replyTo) } : {}),
     ...(images.length ? { images } : {}),
     ...(attachments.length ? { attachments } : {}),
     ...(folderAttachments.length ? { folderAttachments } : {}),
+    ...(attachmentOrder ? { attachmentOrder } : {}),
     modelMode: validModelMode(message.modelMode),
+    ...(message.role === 'assistant' && message.error && typeof message.modelServiceId === 'string'
+      && /^(legacy-(main|subagent|advisor|mode[456])|svc-[a-z0-9-]{1,64})$/.test(message.modelServiceId)
+      && { modelServiceId: message.modelServiceId }),
     ...executionSelection(message),
     ...(validModel(message.model) ? { model: validModel(message.model) } : {}),
     ...(validEffort(message.reasoningEffort) ? { reasoningEffort: message.reasoningEffort } : {}),
@@ -210,9 +233,13 @@ function normalizeQueuedMessages(value, now) {
       || typeof item.text !== 'string' || item.text.length > 64000 || item.text.includes('\0') || !validModel(item.model)) continue;
     const images = normalizeChatImages(item.images);
     let attachments;
-    try { attachments = normalizeAttachmentRecords(item.attachments); } catch { continue; }
+    try {
+      attachments = normalizeAttachmentRecords(item.attachments);
+      assertChatVideoImageLimit(images, attachments);
+    } catch { continue; }
     const fileContext = typeof item.fileContext === 'string' && item.fileContext.length <= 1_048_576 && !item.fileContext.includes('\0') ? item.fileContext.trim() : '';
     const fileContextMeta = normalizeFileContextMeta(item.fileContextMeta, fileContext);
+    const attachmentOrder = normalizeChatAttachmentOrder(item, { images, attachments, fileContext });
     if (!(item.text.trim() || images.length || attachments.length || fileContext)) continue;
     seen.add(item.id);
     queued.push({ id: item.id, text: item.text.trim(), mode: validMode(item.mode),
@@ -222,7 +249,7 @@ function normalizeQueuedMessages(value, now) {
       createdAt: Number.isFinite(Date.parse(item.createdAt)) ? item.createdAt : now,
       ...(validEffort(item.reasoningEffort) ? { reasoningEffort: item.reasoningEffort } : {}),
       ...(images.length ? { images } : {}), ...(attachments.length ? { attachments } : {}), ...(fileContext ? { fileContext } : {}),
-      ...(fileContext && fileContextMeta ? { fileContextMeta } : {}) });
+      ...(fileContext && fileContextMeta ? { fileContextMeta } : {}), ...(attachmentOrder ? { attachmentOrder } : {}) });
     if (queued.length === 20) break;
   }
   return queued;
@@ -332,4 +359,20 @@ function recoverQueuedSteering(library, isRequestActive = () => false) {
   }) };
 }
 
-module.exports = { createConversation, normalizeLibrary, normalizeOperations, recoverQueuedSteering, validMode };
+function recoverPendingCollaborations(library, isRequestActive = () => false) {
+  const needsRecovery = item => (item.turnExecution?.roleCollaboration?.pending || item.turnExecution?.collaboration?.status === 'running')
+    && !isRequestActive(item.id);
+  return { ...library, conversations: library.conversations.map(chat => {
+    if (!chat.messages.some(needsRecovery)) return chat;
+    return { ...chat, messages: chat.messages.map(item => {
+      if (!needsRecovery(item)) return item;
+      const { roleCollaboration, collaboration } = item.turnExecution;
+      return { ...item, turnExecution: { ...item.turnExecution,
+        ...(roleCollaboration?.pending && { roleCollaboration: recoverRoleExecution(roleCollaboration) }),
+        ...(collaboration?.status === 'running' && { collaboration: { ...collaboration, status: 'interrupted', detail: 'interrupted' } }),
+      } };
+    }) };
+  }) };
+}
+
+module.exports = { createConversation, normalizeLibrary, normalizeOperations, recoverQueuedSteering, recoverPendingCollaborations, validMode };

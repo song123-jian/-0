@@ -1,6 +1,8 @@
 // Pure helpers shared by the main process and renderer. No credentials or prompts.
 const EFFORT_ORDER = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const { modeField } = require('./model-modes.cjs');
+const MESSAGES_EFFORTS = new Set(['low', 'medium', 'high', 'xhigh', 'max']);
+const protocolAllowsEffort = (protocol, effort) => protocol !== 'anthropic' || MESSAGES_EFFORTS.has(effort);
 function capabilityKey(endpoint, model) {
   return JSON.stringify([String(endpoint || '').replace(/\/(?:chat\/completions|models)\/?$/, '').replace(/\/+$/, ''), model || '']);
 }
@@ -31,7 +33,8 @@ function compatibleEffort(requested, capability) {
 function capabilityIdentity(config, mode, revision, model) {
   const service = config.directory?.bindings?.[mode];
   if (!service) return model;
-  return JSON.stringify([service, revision || 'pending', config[modeField(mode, 'apiProtocol')] || 'chat', model]);
+  const proxy = config.directory.services?.find(item => item.id === service)?.proxyUrl;
+  return JSON.stringify([service, revision || 'pending', config[modeField(mode, 'apiProtocol')] || 'chat', model, ...(proxy ? [proxy] : [])]);
 }
 function connectionCapability(connection, role = 'main', model) {
   const endpoint = connection?.[modeField(role, 'baseUrl')] || connection?.baseUrl;
@@ -70,4 +73,4 @@ function metadataCapability(model) {
   if (model?.supports_reasoning === false || model?.capabilities?.reasoning === false) return normalizeCapability({ supported: false, efforts: [], source: 'metadata' });
   return null;
 }
-module.exports = { capabilityIdentity, EFFORT_ORDER, capabilityKey, normalizeCapability, modelCapability, compatibleEffort, connectionCapability, reasoningSupport, metadataCapability };
+module.exports = { capabilityIdentity, EFFORT_ORDER, capabilityKey, normalizeCapability, modelCapability, compatibleEffort, connectionCapability, protocolAllowsEffort, reasoningSupport, metadataCapability };

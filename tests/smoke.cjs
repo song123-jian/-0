@@ -668,11 +668,10 @@ async function main() {
     await waitFor(() => cdp.evaluate("document.querySelector('.toast')?.textContent.includes('表格已保存') && !document.querySelector('.table-dimensions .dirty-dot')"), 'CSV save completion in UI');
     await waitFor(async () => (await fs.readFile(csvFile, 'utf8')).includes(updatedCell), 'saved CSV cell');
     await clickByText(cdp, '.attach-table', '附加到对话');
-    await clickControl(cdp, '.composer-attachment-disclosure > summary');
     await waitFor(() => cdp.evaluate("document.querySelector('.composer-attachment-list .chat-file-card strong')?.textContent === 'table-check.csv'"), 'table context attachment');
-    assert.equal(await cdp.evaluate("Boolean(document.querySelector('.composer-attachment-list .chat-file-card')?.textContent.includes('正文已解析'))"), true);
+    assert.equal(await cdp.evaluate("Boolean(document.querySelector('.composer-attachment-list .chat-file-card')?.textContent.includes('表格快照'))"), true);
     await clickControl(cdp, '.composer-attachment-list [aria-label="移除附件 table-check.csv"]');
-    await waitFor(() => cdp.evaluate("!document.querySelector('.composer-attachment-disclosure')"), 'table context removed');
+    await waitFor(() => cdp.evaluate("!document.querySelector('.composer-attachment-list')"), 'table context removed');
 
     await openView(cdp, '文件与代码');
     await clickByText(cdp, '.file-tree-item', 'table-check.xlsx');

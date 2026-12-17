@@ -298,11 +298,11 @@ async function checkTerminal(projectId, runCommand = false) {
 
 async function checkMotion() {
   const emulate = value => page.command('Emulation.setEmulatedMedia', { features: [{ name: 'prefers-reduced-motion', value }] });
-  const chevron = '.message-attachment-disclosure .message-attachment-chevron';
-  const transition = () => css(chevron, 'transition-duration').then(parseFloat);
+  const replyButton = '.user-message-actions .user-message-reply';
+  const transition = () => css(replyButton, 'transition-duration').then(parseFloat);
   const chat = async () => {
     await project('appearance-a');
-    await wait(() => page.evaluate('Boolean(document.querySelector(' + q(chevron) + '))'), 'Chat attachment transition target');
+    await wait(() => page.evaluate('Boolean(document.querySelector(' + q(replyButton) + '))'), 'Reply button transition target');
   };
   await emulate('reduce');
   await settings();
@@ -313,10 +313,8 @@ async function checkMotion() {
   await settings();
   await select('减少动态效果', 'off', p => p.reduceMotion === 'off');
   await chat();
-  await click('.message-attachment-disclosure summary');
-  assert.ok(await page.evaluate('document.querySelector(".message-attachment-disclosure").open'));
   const standard = await transition();
-  assert.ok(standard >= 0.1, 'Standard motion should restore the attachment transition; actual ' + standard + 's');
+  assert.ok(standard >= 0.1, 'Standard motion should restore the reply button transition; actual ' + standard + 's');
   await stop(); await launch();
   await emulate('reduce');
   await chat();

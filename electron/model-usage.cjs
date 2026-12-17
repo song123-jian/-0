@@ -6,18 +6,69 @@ const { MODEL_TIMEOUT_LABELS } = require('./model-execution-policy.cjs');
 const { isTransientNetworkCode } = require('./model-network-errors.cjs');
 const USAGE_ROLES = new Set(MODEL_MODES.map(mode => mode.role));
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
+const isUsageId = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
+const groups = ['primary', 'collaboration', 'compact'];
+const failureStages = ['credentials', 'rate-limit', 'endpoint', 'proxy', 'connection', 'unknown-delivery', 'rejected', 'request'];
+const transports = ['proxy', 'direct', 'system'];
+const cost = value => Number.isFinite(value) && value >= 0 ? value : null;
+const tokens = ['inputTokens', 'outputTokens', 'totalTokens'];
+const numbers = ['requests', 'succeeded', 'reported', 'estimated', 'retries', 'transportSwitches', ...tokens];
+function normalizeUsageGroup(value) {
+  return { ...Object.fromEntries(numbers.map(key => [key, count(value?.[key]) ?? 0])), estimatedCost: cost(value?.estimatedCost) };
+}
+function normalizeFailure(value) {
+  if (!failureStages.includes(value?.failureStage)) return null;
+  return { failureStage: value.failureStage, httpStatus: count(value.httpStatus), retryAfter: count(value.retryAfter) };
+}
+function normalizeTurnUsage(value) {
+  if (!value || typeof value !== 'object') return null;
+  return { ...normalizeUsageGroup(value), groups: Object.fromEntries(groups.map(key => [key, normalizeUsageGroup(value.groups?.[key])])),
+    firstTextMs: count(value.firstTextMs), failure: normalizeFailure(value.failure) };
+}
+function normalizePricing(value) {
+  const inputRate = cost(value?.inputRate), outputRate = cost(value?.outputRate);
+  return inputRate !== null && outputRate !== null ? { inputRate, outputRate } : null;
+}
+function priceUsage(usage, pricing) {
+  return usage && pricing ? cost(usage.inputTokens / 1e6 * pricing.inputRate + usage.outputTokens / 1e6 * pricing.outputRate) : null;
+}
 function normalizeUsage(value) {
   if (!value || typeof value !== 'object') return null;
-  const inputTokens = count(value.prompt_tokens ?? value.inputTokens);
-  const outputTokens = count(value.completion_tokens ?? value.outputTokens);
+  const inputTokens = count(value.prompt_tokens ?? value.input_tokens ?? value.inputTokens);
+  const outputTokens = count(value.completion_tokens ?? value.output_tokens ?? value.outputTokens);
   if (inputTokens === null || outputTokens === null) return null;
   const details = {
-    cachedInputTokens: value.prompt_tokens_details?.cached_tokens ?? value.cachedInputTokens,
+    cachedInputTokens: value.prompt_tokens_details?.cached_tokens ?? value.input_tokens_details?.cached_tokens ?? value.cachedInputTokens,
     cacheWriteInputTokens: value.prompt_tokens_details?.cache_write_tokens ?? value.cacheWriteInputTokens,
-    reasoningOutputTokens: value.completion_tokens_details?.reasoning_tokens ?? value.reasoningOutputTokens,
+    reasoningOutputTokens: value.completion_tokens_details?.reasoning_tokens ?? value.output_tokens_details?.reasoning_tokens ?? value.reasoningOutputTokens,
   };
   return { inputTokens, outputTokens, totalTokens: count(value.total_tokens ?? value.totalTokens) ?? inputTokens + outputTokens,
     ...Object.fromEntries(Object.entries(details).filter(([, tokens]) => count(tokens) !== null)) };
+}
+function createTurnUsage(previous) {
+  const seen = new Set();
+  const summary = normalizeTurnUsage(previous) || normalizeTurnUsage({});
+  return {
+    add(input) {
+      if (!isUsageId(input.callId) || seen.has(input.callId) || !groups.includes(input.kind)) return false;
+      seen.add(input.callId);
+      const usage = normalizeUsage(input.usage), amount = priceUsage(usage, normalizePricing(input.pricing));
+      for (const group of [summary, summary.groups[input.kind]]) {
+        group.requests++;
+        if (input.status === 'succeeded') group.succeeded++;
+        if (input.retry) group.retries++;
+        if (input.transportFallback) group.transportSwitches++;
+        if (usage) { group.reported++; for (const key of tokens) group[key] += usage[key]; }
+        if (amount !== null) { group.estimated++; group.estimatedCost = (group.estimatedCost ?? 0) + amount; }
+      }
+      if (input.kind === 'primary') {
+        summary.firstTextMs ??= count(input.firstVisibleTextMs ?? input.firstTextMs);
+        summary.failure = normalizeFailure(input);
+      }
+      return true;
+    },
+    snapshot: () => normalizeTurnUsage(summary),
+  };
 }
 function createUsageLedger(file) {
   let records; let queue = Promise.resolve();
@@ -26,7 +77,19 @@ function createUsageLedger(file) {
     record(input) {
       const operation = queue.then(async () => {
         await ensure();
+        const linked = isUsageId(input.turnId) && isUsageId(input.callId);
+        if (linked && records.some(row => row.turnId === input.turnId && row.callId === input.callId)) return false;
         const record = { at: new Date().toISOString(), model: String(input.model || '').slice(0, 200), status: ['succeeded', 'failed', 'cancelled', 'steered'].includes(input.status) ? input.status : 'failed', durationMs: count(Math.round(input.durationMs)) ?? 0, firstTokenMs: count(input.firstTokenMs), httpStatus: count(input.httpStatus), usage: normalizeUsage(input.usage) };
+        if (linked) { record.turnId = input.turnId; record.callId = input.callId; }
+        if (groups.includes(input.kind)) record.kind = input.kind;
+        if (input.retry === true) record.retry = true;
+        if (input.transportFallback) record.transportFallback = true;
+        if (transports.includes(input.transport)) record.transport = input.transport;
+        const failure = normalizeFailure(input);
+        if (failure) Object.assign(record, failure);
+        const pricing = normalizePricing(input.pricing);
+        record.estimatedCost = priceUsage(record.usage, pricing);
+        if (pricing) record.pricing = pricing;
         record.role = USAGE_ROLES.has(input.role) ? input.role : 'main';
         if (['model', 'compact'].includes(input.requestKind)) record.requestKind = input.requestKind;
         if (typeof input.serviceId === 'string' && /^(legacy-|svc-)[a-z0-9-]{1,64}$/.test(input.serviceId)) record.serviceId = input.serviceId;
@@ -40,7 +103,7 @@ function createUsageLedger(file) {
         const networkCode = input.networkErrorCode;
         if (typeof networkCode === 'string' && (Object.hasOwn(MODEL_TIMEOUT_LABELS, networkCode)
           || networkCode.length <= 512 && networkCode.split(', ').every(isTransientNetworkCode))) record.networkErrorCode = networkCode;
-        if (['plan', 'debate-proposal', 'debate-review', 'independent-work', 'candidate-scoring', 'implementation-review', 'owner-takeover', 'repeated-error', 'completion'].includes(input.stage)) record.stage = input.stage;
+        if (['plan', 'debate-proposal', 'debate-review', 'independent-work', 'candidate-scoring', 'implementation-review', 'owner-takeover', 'delegation', 'repeated-error', 'completion', 'quick-review', 'quick-compare'].includes(input.stage)) record.stage = input.stage;
         for (const key of ['preparationMs', 'responseHeadersMs', 'firstByteMs', 'firstToolCallMs', 'firstTextMs', 'firstVisibleTextMs']) record[key] = count(input[key]);
         const next = [...records, record].slice(-1000); const temporary = file + '.' + crypto.randomUUID() + '.tmp';
         await fs.mkdir(path.dirname(file), { recursive: true });
@@ -48,13 +111,14 @@ function createUsageLedger(file) {
         finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
       }); queue = operation.catch(() => {}); return operation;
     },
-    async get({ all = false } = {}) {
+    async get({ all = false, turnId } = {}) {
       await queue; await ensure();
-      const summary = { requests: records.length, succeeded: 0, unknownUsage: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, records: records.slice(all ? 0 : -30).reverse() };
-      for (const record of records) { if (record.status === 'succeeded') summary.succeeded++; const usage = normalizeUsage(record.usage); if (usage) for (const key of ['inputTokens', 'outputTokens', 'totalTokens']) summary[key] += usage[key]; else summary.unknownUsage++; }
+      const selected = turnId == null ? records : isUsageId(turnId) ? records.filter(row => row.turnId === turnId) : [];
+      const summary = { requests: selected.length, succeeded: 0, unknownUsage: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, records: selected.slice(all ? 0 : -30).reverse() };
+      for (const record of selected) { if (record.status === 'succeeded') summary.succeeded++; const usage = normalizeUsage(record.usage); if (usage) for (const key of ['inputTokens', 'outputTokens', 'totalTokens']) summary[key] += usage[key]; else summary.unknownUsage++; }
       return summary;
     },
     flush: () => queue,
   };
 }
-module.exports = { normalizeUsage, createUsageLedger };
+module.exports = { isUsageId, normalizeUsage, normalizeTurnUsage, normalizeFailure, createTurnUsage, createUsageLedger };

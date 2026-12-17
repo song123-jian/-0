@@ -22,12 +22,14 @@ function normalizeGoalRun(value, now = Date.now(), pauseRunning = false) {
   const elapsedMs = Math.min(Number.MAX_SAFE_INTEGER, Math.max(0, Math.floor(Number(value.elapsedMs) || 0)));
   const startedAt = normalizedStatus === 'running' ? goalTimestamp(value.startedAt) ?? goalTimestamp(now) : null;
   const runId = typeof value.runId === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(value.runId) ? value.runId : '';
+  const messageId = typeof value.messageId === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(value.messageId) ? value.messageId : '';
   return {
     status: normalizedStatus,
     rounds: Math.max(0, Math.floor(Number(value.rounds) || 0)),
     summary: String(value.summary || ''),
     elapsedMs,
     ...(runId ? { runId } : {}),
+    ...(messageId ? { messageId } : {}),
     ...(startedAt !== null ? { startedAt } : {}),
   };
 }
@@ -51,8 +53,14 @@ function validateConversationGoal(value) {
   return { objective, error: '' };
 }
 
+function matchesGoalPrompt(prompt, objective) {
+  return typeof prompt === 'string' && Boolean(objective)
+    && (prompt.startsWith('开始此目标：' + objective + '\n') || prompt.startsWith('继续此目标：' + objective + '\n'));
+}
+
 module.exports = {
   MAX_CONVERSATION_GOAL_CHARS,
+  matchesGoalPrompt,
   goalElapsedMs,
   normalizeConversationGoal,
   normalizeGoalRun,

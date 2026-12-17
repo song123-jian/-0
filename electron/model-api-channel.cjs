@@ -1,6 +1,9 @@
 'use strict';
 // API wire adapters only. Execution, approvals and tool-result validation stay in App Server.
 const { invalidModelResponse } = require('./model-read-error.cjs');
+const { randomUUID } = require('node:crypto');
+const { normalizeUsage } = require('./model-usage.cjs');
+const { modelFailureStage, parseRetryAfter } = require('./model-recovery.cjs');
 const API_PROTOCOLS = Object.freeze(['chat', 'responses', 'anthropic']);
 const MAX_RESPONSE_BYTES = 8 * 1024 * 1024;
 const RESPONSES_REPLAY = Symbol('Responses output items');
@@ -175,7 +178,8 @@ async function sendModelRequest(connection, body, { fetchImpl = fetch, signal, m
     : protocol === 'responses' ? responsesBody(body, responses, presentation) : anthropicBody(body);
   const headers = protocol === 'anthropic' ? { 'content-type': 'application/json', 'x-api-key': connection.apiKey, 'anthropic-version': '2023-06-01' }
     : { 'content-type': 'application/json', authorization: 'Bearer ' + connection.apiKey };
-  const response = await fetchImpl(channelEndpoint(connection.endpoint, protocol), { ...(connection.proxyUrl ? { proxyUrl: connection.proxyUrl, proxyId: connection.serviceId } : {}), allowTransportFallback: Boolean(responses), ...options,
+  const response = await fetchImpl(channelEndpoint(connection.endpoint, protocol), { ...(connection.proxyUrl ? { proxyUrl: connection.proxyUrl, proxyId: connection.serviceId } : {}),
+    serviceId: connection.serviceId, allowTransportFallback: Boolean(responses || options.recovery), ...options,
     method: 'POST', signal, headers, body: JSON.stringify(wire), redirect: 'error' });
   return protocol === 'chat' || responses && protocol === 'responses' || !response.ok ? response
     : adaptedResponse(response, protocol, body.model, signal, maxResponseBytes);
@@ -197,7 +201,33 @@ function normalizeCompactedWindow(items) {
   return compactions === 1 && Buffer.byteLength(JSON.stringify(items)) <= MAX_RESPONSE_BYTES ? items : null;
 }
 
-async function requestResponsesCompaction(connection, messages, { fetchImpl = fetch, signal, window = [] } = {}) {
+async function requestResponsesCompaction(connection, messages, { fetchImpl = fetch, signal, window = [], onMetrics } = {}) {
+  if (!onMetrics) return fetchResponsesCompaction(connection, messages, { fetchImpl, signal, window });
+  const callId = randomUUID(), started = performance.now();
+  let usage = null, httpStatus = null, retryAfter = null, transport, networkErrorCode, status = 'failed';
+  try {
+    const result = await fetchResponsesCompaction(connection, messages, { signal, window,
+      onUsage: value => { usage = normalizeUsage(value); }, fetchImpl: async (url, init) => {
+        const response = await fetchImpl(url, { ...init, onTransportAttempt: event => { transport = event.transport; } });
+        httpStatus = response.status;
+        retryAfter = parseRetryAfter(response.headers.get('retry-after'));
+        return response;
+      } });
+    status = 'succeeded';
+    return result;
+  } catch (error) {
+    if (signal?.aborted) status = 'cancelled';
+    networkErrorCode = error.cause?.code || error.code;
+    throw error;
+  } finally {
+    onMetrics({ type: 'request-metrics', requestKind: 'compact', callId, model: connection.model, serviceId: connection.serviceId,
+      pricing: connection.pricing, status, usage, transport, networkErrorCode, httpStatus, retryAfter,
+      failureStage: modelFailureStage({ status, httpStatus, transport, networkErrorCode, responseStarted: Boolean(httpStatus) }),
+      delivery: 'buffered', durationMs: Math.round(performance.now() - started) });
+  }
+}
+
+async function fetchResponsesCompaction(connection, messages, { fetchImpl, signal, window, onUsage = () => {} }) {
   const url = new URL(channelEndpoint(connection.endpoint, 'responses'));
   url.pathname += '/compact';
   const response = await fetchImpl(url.href, { ...(connection.proxyUrl ? { proxyUrl: connection.proxyUrl, proxyId: connection.serviceId } : {}), method: 'POST', signal, redirect: 'error', allowTransportFallback: false,
@@ -232,6 +262,7 @@ async function requestResponsesCompaction(connection, messages, { fetchImpl = fe
         || (/not (?:currently )?supported|does not support|unsupported|not implemented/i.test(detail)
           && /\bcompact(?:ion)?\b/i.test(detail)));
     }
+    onUsage(data?.usage);
     const compacted = normalizeCompactedWindow(data?.output);
     if (!compacted) throw invalidModelResponse('Responses 未返回有效的加密压缩项。');
     return compacted;

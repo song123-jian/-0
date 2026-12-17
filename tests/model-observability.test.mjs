@@ -60,3 +60,54 @@ test('usage ledger persists independent proposal and review stages', async t => 
   assert.deepEqual(records.map(record => record.stage), ['independent-work', 'debate-review', 'debate-proposal']);
   assert.ok(records.every(record => record.role === 'advisor'));
 });
+
+
+test('turn usage joins distinct model, collaboration, compression and retry calls without counting duplicates', async t => {
+  const { randomUUID } = require('node:crypto');
+  const { createUsageLedger, createTurnUsage } = require('../electron/model-usage.cjs');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-linked-usage-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'usage.json'), ledger = createUsageLedger(file), aggregate = createTurnUsage();
+  const turnId = randomUUID();
+  const original = { turnId, callId: randomUUID(), serviceId: 'svc-main', kind: 'primary', status: 'failed', httpStatus: 400 };
+  const retry = { ...original, callId: randomUUID(), retry: true, status: 'succeeded', httpStatus: 200,
+    usage: { input_tokens: 1e6, output_tokens: 20 }, pricing: { inputRate: 2, outputRate: 5 }, firstVisibleTextMs: 40 };
+  const review = { ...retry, callId: randomUUID(), kind: 'collaboration', serviceId: 'svc-reviewer', retry: false, usage: null };
+  const compact = { ...retry, callId: randomUUID(), kind: 'compact', retry: false, pricing: null, usage: { inputTokens: 20, outputTokens: 3 } };
+  for (const row of [original, retry, review, compact]) {
+    assert.equal(aggregate.add(row), true);
+    await ledger.record(row);
+  }
+  assert.equal(aggregate.add(retry), false);
+  assert.equal(await ledger.record({ ...retry, pricing: { inputRate: 50, outputRate: 50 } }), false);
+  await ledger.record({ ...retry, turnId: randomUUID() });
+  await ledger.record({ ...retry, turnId, callId: 'invalid-id' });
+  const summary = aggregate.snapshot();
+  assert.equal(summary.requests, 4);
+  assert.equal(summary.retries, 1);
+  assert.equal(summary.reported, 2);
+  assert.equal(summary.groups.compact.totalTokens, 23);
+  assert.equal(summary.groups.collaboration.reported, 0);
+  assert.equal(summary.firstTextMs, 40);
+  assert.equal(summary.estimatedCost, 2.0001);
+  const saved = await createUsageLedger(file).get({ turnId, all: true });
+  assert.equal(saved.requests, 4);
+  assert.equal(saved.totalTokens, summary.totalTokens);
+  assert.equal(saved.unknownUsage, 2);
+  assert.equal(saved.records.find(row => row.callId === retry.callId).estimatedCost, 2.0001);
+});
+
+test('native compaction reports one stable call with provider usage and no encrypted data', async () => {
+  const { requestResponsesCompaction } = require('../electron/model-api-channel.cjs');
+  const events = [];
+  const output = [{ type: 'compaction', encrypted_content: 'fixture-private-window' }];
+  const result = await requestResponsesCompaction({ ...connection, apiProtocol: 'responses' }, [{ role: 'user', content: 'fixture-private-text' }], {
+    onMetrics: event => events.push(event), fetchImpl: async () => Response.json({ output, usage: { input_tokens: 17, output_tokens: 4 } }),
+  });
+  assert.deepEqual(result, output);
+  assert.equal(events.length, 1);
+  assert.equal(events[0].requestKind, 'compact');
+  assert.equal(events[0].usage.totalTokens, 21);
+  assert.match(events[0].callId, /^[0-9a-f-]{36}$/u);
+  assert.doesNotMatch(JSON.stringify(events), /fixture-private|test-only|127.0.0.1/);
+});

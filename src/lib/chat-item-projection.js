@@ -56,6 +56,7 @@ export function settleChatItemTurn(message, event) {
       status: cancelled ? 'cancelled' : 'interrupted', ...(event.finishedAt ? { endedAt: event.finishedAt } : {}) } : operation),
     ...settledTiming(message, Date.parse(event.finishedAt), event.elapsedMs),
     ...(event.fileChanges ? { fileChanges: event.fileChanges } : {}),
+    ...(event.memoryReferenceIds ? { memoryReferenceIds: event.memoryReferenceIds } : {}),
     ...(complete ? { content: event.text, finalContentOffset: event.finalContentOffset,
       ...(event.goalStatus === 'blocked' || snapshot.resumable ? { resumable: event.goalStatus === 'blocked' } : {}) } : cancelled ? { cancelled: true }
       : { error: event.message, ...(event.resumable === true ? { resumable: true } : {}) }),

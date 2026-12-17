@@ -691,3 +691,20 @@ test('oversized protected request still fails before sampling without altering t
   assert.equal(calls, 0);
   assert.equal(protectedInput.content.length, 259_000);
 });
+
+
+test('checkpoint binding changes with the account, credential revision, proxy and protocol', () => {
+  const target = { ...responsesConnection, serviceId: 'svc-primary', accountBinding: 'revision-a', toolProtocol: 'auto' };
+  const binding = compaction.connectionContextBinding(target);
+  const checkpoint = compaction.createResponsesCheckpoint(history, ids, { scope: binding, binding, window: [encryptedWindow] });
+  assert.deepEqual(compaction.restoreResponsesCheckpoint(history, ids, checkpoint, binding, binding).window, [encryptedWindow]);
+  for (const changes of [{ serviceId: 'svc-other' }, { accountBinding: 'revision-b' }, { proxyUrl: 'http://127.0.0.1:9/' },
+    { apiProtocol: 'chat' }, { toolProtocol: 'json' }]) {
+    const next = { ...target, ...changes };
+    const scope = compaction.connectionContextBinding(next);
+    assert.notEqual(scope, binding);
+    assert.equal(compaction.restoreResponsesCheckpoint(history, ids, checkpoint, scope, compaction.responsesBinding(next)), null);
+    const plain = compaction.createNativeCheckpoint(history, ids, { scope: binding, summary, messages: [history[0]] });
+    assert.equal(compaction.restoreCheckpoint(history, ids, plain, scope).covered, 0);
+  }
+});

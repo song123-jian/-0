@@ -6,6 +6,7 @@ import path from 'node:path';
 import connection from '../electron/model-connection.cjs';
 import modelDirectory from '../electron/model-directory.cjs';
 import { discoveryPayload, draftFor, project, preview, modes, exportSettings, importSettings, estimatedCost, restoreParameters } from '../src/lib/model-center.js';
+import { prepareSetup, startSetup, tryAndSave } from '../src/lib/model-setup.js';
 import { preferredModelMode } from '../src/lib/model-list.js';
 const { createModelConnection, DEFAULT_CONNECTION } = connection;
 const { normalizeDirectory, legacyDirectory } = modelDirectory;
@@ -20,6 +21,89 @@ async function fixture(t, options = {}) {
 const legacy = { ...DEFAULT_CONNECTION, baseUrl: 'https://service.example/v1', model: 'chat-a', models: ['chat-a'],
   apiKey: 'fixture-a', subagentModel: 'chat-b', subagentModels: ['chat-b'], subagentApiKey: 'fixture-b', subagentRouteEnabled: true,
   mode4Model: 'code-a', mode4CredentialMode: 'subagent', mode4RouteEnabled: true };
+
+test('a greeting verifies the exact replacement without a catalog and never commits a failed trial', async t => {
+  let accept = false;
+  const { service, file } = await fixture(t, { fetchImpl: async (url, options) => {
+    assert.match(url, /chat\/completions$/);
+    assert.equal(options.headers.Authorization || options.headers.authorization, 'Bearer trial-b');
+    return accept ? Response.json({ choices: [{ message: { content: '你好' }, finish_reason: 'stop' }] }) : new Response('', { status: 401 });
+  } });
+  const base = draftFor(await service.save(legacy));
+  const saved = await service.save(project(base, base));
+  const trial = { ...saved, verifyForSave: true, serviceKeys: { 'legacy-subagent': 'trial-b' } };
+  await assert.rejects(service.test(trial, 'subagent'), /401/);
+  assert.equal((await service.get()).revision, saved.revision);
+  assert.equal((await service.request('', '', '', 'subagent')).apiKey, 'fixture-b');
+  accept = true;
+  const verify = async () => ({ ...trial, serviceVerificationTokens: {
+    'legacy-subagent': (await service.test(trial, 'subagent')).verificationToken,
+  } });
+  await assert.rejects(service.save({ ...await verify(), subagentModel: 'other' }), /验证/);
+  const result = await service.save(await verify());
+  assert.equal(result.revision, saved.revision + 1);
+  const reopened = createModelConnection(file, { encryption });
+  assert.equal((await reopened.request('', '', '', 'subagent')).apiKey, 'trial-b');
+  assert.equal((await reopened.request('', '', '', 'main')).apiKey, 'fixture-a');
+  assert.doesNotMatch(await fs.readFile(file, 'utf8'), /trial-b|verificationToken/);
+});
+
+test('a rejected effort aborts a save trial immediately without issuing a second paid sample', async t => {
+  let requests = 0;
+  const { service } = await fixture(t, { fetchImpl: async () => {
+    requests++;
+    return Response.json({ error: { message: 'unsupported reasoning_effort high' } }, { status: 400 });
+  } });
+  const base = draftFor(await service.save({ ...legacy, reasoningEffort: 'high' }));
+  const saved = await service.save(project(base, base));
+  await assert.rejects(service.test({ ...saved, verifyForSave: true }, 'main'), /推理强度/);
+  assert.equal(requests, 1);
+  assert.equal((await service.get()).revision, saved.revision);
+});
+
+test('repair verifies an alternate chat ID, keeps the home model, and rejects a different ID at commit', async t => {
+  const { service } = await fixture(t, { fetchImpl: async (_, options) => {
+    assert.equal(JSON.parse(options.body).model, 'alternate');
+    return Response.json({ choices: [{ message: { content: '你好' }, finish_reason: 'stop' }] });
+  } });
+  const base = draftFor(await service.save({ ...legacy, models: ['chat-a', 'alternate', 'different'] }));
+  const saved = await service.save(project(base, base));
+  const form = startSetup(saved, { serviceId: saved.directory.bindings.main, mode: 'main', model: 'alternate', error: 'HTTP 401' });
+  form.key = 'new-fixture';
+  const input = prepareSetup(saved, form);
+  const result = await service.test({ ...input, verifyForSave: true }, 'main');
+  assert.equal(result.model, 'alternate');
+  const tokens = { 'legacy-main': result.verificationToken };
+  await assert.rejects(service.save({ ...input, serviceVerificationTokens: tokens, trialModel: 'different' }), /验证/);
+  assert.equal((await service.get()).revision, saved.revision);
+  const accepted = await tryAndSave({ testModelConnection: value => service.test(value, 'main'),
+    saveModelConnection: value => service.save(value), getModelConnection: () => service.get() }, input, () => true);
+  assert.equal(accepted.verified.model, 'chat-a');
+  assert.equal((await service.request('', '', 'alternate', 'main')).apiKey, 'new-fixture');
+});
+
+test('a missing legacy configuration with a preset and no key can onboard without activating the preset', async t => {
+  const { service } = await fixture(t, { fetchImpl: async url => {
+    assert.equal(url, 'https://service.example/v1/chat/completions');
+    return Response.json({ choices: [{ message: { content: 'ok' }, finish_reason: 'stop' }] });
+  } });
+  const current = draftFor(await service.get());
+  assert.equal(current.revision, 0);
+  assert.equal(current.hasCredential, false);
+  const form = startSetup(current);
+  form.service.baseUrl = 'https://service.example/v1';
+  form.model = 'first';
+  form.key = 'fixture';
+  const candidate = prepareSetup(current, form);
+  const result = await tryAndSave({
+    testModelConnection: input => service.test(input, input.modelChannel),
+    saveModelConnection: input => service.save(input), getModelConnection: () => service.get(),
+  }, candidate, () => true);
+  assert.equal(result.verified.model, 'first');
+  assert.equal(result.verified.subagentModel, '');
+  assert.equal(result.verified.directory.defaultMode, 'main');
+  assert.equal(result.verified.directory.services.length, 1);
+});
 
 test('blank profiles open with six preferences, one editable service and no implicit second model', async t => {
   const { service } = await fixture(t, { blankOnMissing: true });
@@ -174,9 +258,9 @@ test('four purposes can share models, preview follows online classification, exp
   assert.doesNotMatch(json, /fixture|apiKey|serviceRevisions|serviceKeys/);
   assert.deepEqual(importSettings(json, config).directory, config.directory);
   assert.equal(restoreParameters(config).architectureRoutingEnabled, false);
-  assert.equal(estimatedCost(config, { model: config.model }), null);
-  config.directory.preferences.main = { inputRate: 2, outputRate: 3 };
-  assert.equal(estimatedCost(config, { model: config.model, serviceId: 'legacy-main', usage: { inputTokens: 1e6, outputTokens: 100 } }), 2.0003);
+  assert.equal(estimatedCost({ model: config.model, usage: { inputTokens: 1e6, outputTokens: 100 } }), null);
+  assert.equal(estimatedCost({ model: config.model, estimatedCost: 2.0003 }), 2.0003);
+  assert.equal(estimatedCost({ estimatedCost: 0 }), 0);
 });
 
 test('a failed replacement-key verification preserves the saved credential and configuration revision', async t => {
@@ -317,4 +401,20 @@ test('per-service proxy addresses reject credentials and non-proxy URL content',
   assert.throws(() => setProxy('http://user:password@127.0.0.1:8080'), /无账号密码/);
   assert.throws(() => setProxy('http://127.0.0.1:8080/path'), /无账号密码/);
   assert.throws(() => setProxy('file:///tmp/proxy'), /无账号密码/);
+});
+
+
+test('legacy accounts also bind execution state to the effective credential and protocol across reopens', async t => {
+  const { service, file } = await fixture(t);
+  await service.save(legacy);
+  const primary = await service.request();
+  const child = await service.request('subagent');
+  assert.equal(primary.serviceId, 'legacy-main');
+  assert.equal(child.serviceId, 'legacy-subagent');
+  assert.match(primary.accountBinding, /^[a-f0-9]{64}$/);
+  assert.notEqual(primary.accountBinding, child.accountBinding);
+  const reopened = createModelConnection(file, { encryption });
+  assert.equal((await reopened.request()).accountBinding, primary.accountBinding);
+  await reopened.save({ ...legacy, apiKey: 'fixture-a-new' });
+  assert.notEqual((await reopened.request()).accountBinding, primary.accountBinding);
 });

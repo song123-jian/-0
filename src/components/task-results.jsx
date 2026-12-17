@@ -35,11 +35,12 @@ function useChangeSummaries(ids, conversationId, workspaceRoot, revision, active
   return loaded.revision === revision ? loaded.entries : noSummaries;
 }
 
-function ResultPreview({ file, workspaceRoot, onBack, onOpenFile, onAttach, attachDisabled }) {
+function ResultPreview({ file, workspaceRoot, onBack, onOpenFile, onAttach, onSaveSource, attachDisabled }) {
   const [state, setState] = useState({ grant: null, preview: null, error: '' });
   const [actionError, setActionError] = useState('');
   const [saving, setSaving] = useState(false);
   const [savedPath, setSavedPath] = useState('');
+  const [sourceState, setSourceState] = useState('');
   const office = /\.(?:docx|pptx|pdf)$/i.test(file.name);
   const table = /\.(?:xlsx|csv|tsv)$/i.test(file.name);
   useEffect(() => {
@@ -81,6 +82,11 @@ function ResultPreview({ file, workspaceRoot, onBack, onOpenFile, onAttach, atta
       <button type="button" className="secondary-button" disabled={attachDisabled} onClick={() => onAttach([file])}>
         <Paperclip size={14} aria-hidden="true" />加入当前对话
       </button>
+      {onSaveSource && file.changeId && <button type="button" className="secondary-button" disabled={attachDisabled || Boolean(sourceState)} onClick={() => act(async () => {
+        setSourceState('正在核对…');
+        try { await onSaveSource(file); setSourceState('已加入项目资料'); }
+        catch (error) { setSourceState(''); throw error; }
+      })}>{sourceState || '加入项目资料'}</button>}
       <button type="button" className="secondary-button" disabled={saving} onClick={saveCopy}>
         <Download size={14} aria-hidden="true" />{saving ? '正在另存…' : '另存为'}
       </button>
@@ -94,7 +100,7 @@ function ResultPreview({ file, workspaceRoot, onBack, onOpenFile, onAttach, atta
 }
 
 export function TaskResultsPanel({ conversationId, workspaceRoot, messages, revision, active, onRefresh, onBrowse, onOpenFile,
-  canAttach, attachmentBusy, onAttach, onFocusComposer }) {
+  canAttach, attachmentBusy, onAttach, onSaveSource, onFocusComposer }) {
   const ids = useMemo(() => taskChangeIds(messages), [messages]);
   const summaries = useChangeSummaries(ids, conversationId, workspaceRoot, revision, active);
   const files = useMemo(() => collectTaskResults(messages, summaries, workspaceRoot), [messages, summaries, workspaceRoot]);
@@ -181,7 +187,7 @@ export function TaskResultsPanel({ conversationId, workspaceRoot, messages, revi
         </div>}
         {selected
           ? <ResultPreview key={JSON.stringify([selected.path, selected.stamp, revision])} file={selected} workspaceRoot={workspaceRoot}
-            onBack={() => setSelectedKey('')} onOpenFile={onOpenFile} onAttach={addFiles} attachDisabled={attachDisabled} />
+            onBack={() => setSelectedKey('')} onOpenFile={onOpenFile} onAttach={addFiles} onSaveSource={onSaveSource} attachDisabled={attachDisabled} />
           : files.length ? <>
             <div className="task-result-reuse-actions task-result-selection" role="group" aria-label="添加选中的产物">
               <button type="button" className="secondary-button" disabled={attachDisabled || !checked.length} onClick={() => addFiles(checked)}>

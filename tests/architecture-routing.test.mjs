@@ -25,6 +25,16 @@ const input = {
 const code = { task: 'code', selectedMode: 'main' };
 const text = { task: 'text', selectedMode: 'main' };
 
+test('shared turn plan pins an explicit selection, media or continuation before choosing an automatic route', () => {
+  const request = { selectedMode: 'main', model: 'primary', modelSelection: 'auto', taskInput: { prompt: '翻译：Hello world', mode: 'answer' } };
+  assert.equal(routing.resolveTurnRoute(input, request).mode, 'mode4');
+  for (const pinned of [{ modelSelection: 'manual' }, { hasImages: true }, { continuation: {} }, { options: { compactOnly: true } }]) {
+    const plan = routing.resolveTurnRoute(input, { ...request, ...pinned });
+    assert.equal(plan.mode, 'main');
+    assert.equal(plan.automatic, false);
+  }
+});
+
 test('architecture declarations persist with the saved model and endpoint', () => {
   const config = normalizeConnection(input);
   assert.equal(config.architectureRoutingEnabled, true);
@@ -204,4 +214,19 @@ test('code checks exercise boundaries and reject code outside the fixture contra
     grade('function clamp(value, min, max) { return value < min ? min : value > max ? max : value; }')?.total);
   assert.ok(grade('function clamp(value, min, max) { return value; }')?.passed < grade('function clamp(value, min, max) { return value; }')?.total);
   assert.equal(grade('function clamp(value, min, max) { return process.exit(); }')?.passed, 0);
+});
+
+
+test('fully extracted attachments can answer a bounded text task without tools', () => {
+  const { isResolvedAttachmentTextRequest } = require('../electron/architecture-routing.cjs');
+  const parsed = { parsed: true, parseStatus: 'parsed', text: 'synthetic check string' };
+  const materials = { attachments: [parsed] };
+  assert.equal(isResolvedAttachmentTextRequest('请总结附件。', materials), true);
+  assert.equal(isResolvedAttachmentTextRequest('请只读核对附件正文并返回其中的校验字符。', materials), true);
+  assert.equal(isResolvedAttachmentTextRequest('请总结附件并保存到文件。', materials), false);
+  assert.equal(isResolvedAttachmentTextRequest('请使用 read_file 核对工作区文件。', materials), false);
+  for (const changed of [{ images: [{}] }, { droppedFolders: [{}] }, { skillId: 'picked' },
+    { attachments: [parsed, { ...parsed, truncated: true }] }, { fileContext: 'unresolved' }]) {
+    assert.equal(isResolvedAttachmentTextRequest('请总结附件。', { ...materials, ...changed }), false);
+  }
 });
