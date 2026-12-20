@@ -332,6 +332,9 @@ async function main() {
     const delivered = await last(), region = own(delivered), activity = region + ' details.assistant-activity';
     await check('过程逐行展开且无竖线，正文对齐、可手动折叠且复制无过程', async () => {
       const completedLayout = await processLayout(delivered); assertExpandedLayout(completedLayout);
+      const expandedScreenshot = path.join(out, 'expanded-complete-interface.png');
+      await val('document.querySelector(' + q(activity) + ').scrollIntoView({block:"center",behavior:"instant"})');
+      await fs.writeFile(expandedScreenshot, Buffer.from((await page.command('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
       assert.ok(await visible(region + ' .delivery-report'));
       assert.ok((await text(activity)).includes(compatible ? '已确认实施方案' : '我会按已确认步骤写入并回读验证。'));
       await click(activity + ' > summary');
@@ -346,7 +349,7 @@ async function main() {
       await val('Object.defineProperty(navigator.clipboard,"writeText",{configurable:true,value:async value=>{window.__copyPayload=value}})');
       await click(region + ' [aria-label="复制回答"]');
       assert.equal(await wait(() => val('window.__copyPayload'), 'Final copy payload'), reportText('original'));
-      return { defaultExpanded: true, collapsible: true, independentReport: true, safeRuleHash: true, finalCopy: true, completedLayout };
+      return { defaultExpanded: true, collapsible: true, independentReport: true, safeRuleHash: true, finalCopy: true, expandedScreenshot, completedLayout };
     });
     await check('按钮执行与成功查询后的限定确认承接原方案', async () => {
       await switchChat('button'); const p = await submit(prompts.button, '方案交付');
@@ -440,6 +443,7 @@ async function main() {
       const cancelledRows = await val('(() => { const root=document.querySelector(' + q(own(halted)) + '); const activity=root?.querySelector("details.assistant-activity"); return [...(activity?.querySelectorAll("details.activity-row") || [])].map(row => { const detail=row.querySelector(":scope > .activity-detail"); return { label:row.querySelector(":scope > summary")?.innerText.trim() || "", open:row.open, detailVisible:Boolean(detail?.checkVisibility()), detailChars:detail?.innerText.trim().length || 0 }; }); })()');
       assert.ok(cancelledRows.length > 0 && cancelledRows.every(row => row.label && row.open && row.detailVisible && row.detailChars > 0), q(cancelledRows));
       const cancelledScreenshot = path.join(out, 'cancelled-interface.png');
+      await val('document.querySelector(' + q(own(halted) + ' details.assistant-activity') + ').scrollIntoView({block:"center",behavior:"instant"})');
       await fs.writeFile(cancelledScreenshot, Buffer.from((await page.command('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
       const stamp = (await fs.stat(path.join(work, 'stop.md'))).mtimeMs;
       await quit(); const count = report.requests.length; await launch(); await switchChat('stop'); assert.equal(report.requests.length, count);
