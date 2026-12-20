@@ -1,5 +1,5 @@
 import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Archive, ArrowRight, Badge, BookOpen, Braces, Calculator, Check, Clipboard, Clock3, FileCode2, FileSpreadsheet, FolderOpen, Image, LayoutGrid, ListTodo, MessageSquare, Pencil, Pin, Plus, Puzzle, RefreshCw, Search, Settings2, ShieldCheck, Terminal, Trash2, X } from 'lucide-react';
+import { Archive, ArrowRight, Badge, BookOpen, Braces, Calculator, Check, Clipboard, Clock3, FileCode2, FileSpreadsheet, FolderOpen, Image, LayoutGrid, ListTodo, MessageSquare, Pencil, Pin, Plus, Puzzle, RefreshCw, Search, Settings2, ShieldCheck, SquarePen, Terminal, Trash2, X } from 'lucide-react';
 import { WORK_MODES, workMode } from '../lib/modes.js';
 import { chatSearchPattern } from '../lib/chat-search.js';
 import { recentTaskRows, recentTaskStates } from '../lib/recent-tasks.js';
@@ -11,34 +11,15 @@ export function ModeIcon({ mode, size = 18 }) {
   return <Icon size={size} strokeWidth={1.8} />;
 }
 
-const HOME_SCENES = [
-  ['office', '日常办公', FileSpreadsheet],
-  ['code', '代码开发', Braces],
-  ['design', '设计创意', LayoutGrid],
-  ['media', '生图生视频', Image],
-  ['project', '项目协作', FolderOpen],
-  ['expert', '专业任务', BookOpen],
-  ['service', '服务协作', Puzzle],
-  ['knowledge', '资料与知识', Archive],
-];
-
 const HOME_SUGGESTIONS = ['概览当前项目的结构与关键文件', '检查当前改动并指出风险', '把当前目标拆成可执行步骤'];
 
-export function Dashboard({ projectName, draft = false, onProject, onCalculator, showSuggestions = false, onSuggestion, onScene }) {
+export function Dashboard({ projectName, draft = false, showSuggestions = false, onSuggestion }) {
   return <div className={'workspace-home' + (draft ? ' draft-home' : '')}>
     <div className="workspace-home-content">
-      {draft && <span className="draft-home-mark" aria-hidden="true"><Badge size={53} strokeWidth={1.35} /><Terminal size={24} strokeWidth={1.8} /></span>}
-      <h1>{draft ? projectName ? <>我们应该在<span>{projectName}</span>中做些什么？</> : '我们要构建什么？' : projectName || '新聊天'}</h1>
-      {!draft && <div className="workspace-home-actions" role="group" aria-label="新聊天工具">
-        {onProject && <button type="button" className="secondary-button" onClick={onProject}><FolderOpen size={16} />项目文件夹</button>}
-        <button type="button" className="icon-button" aria-label="打开计算器" title="打开计算器" onClick={onCalculator}><Calculator size={17} /></button>
-      </div>}
-      {onScene && <div className="workspace-home-scenes" role="group" aria-label="办公场景">
-        {HOME_SCENES.map(([id, label, Icon]) => <button className="secondary-button" type="button" key={id} onClick={() => onScene(id)}>
-          <Icon size={16} aria-hidden="true" />{label}
-        </button>)}
-      </div>}
-      {showSuggestions && <div className="workspace-home-suggestions">{HOME_SUGGESTIONS.map((suggestion) => <button key={suggestion} type="button" onClick={() => onSuggestion?.(suggestion)}>{suggestion}<ArrowRight size={15} /></button>)}</div>}
+      <span className="workspace-home-mark" aria-hidden="true"><SquarePen size={43} strokeWidth={1.2}/></span>
+      <h1>{projectName ? <>我们应该在<span>{projectName}</span>中做些什么？</> : '我们要做些什么？'}</h1>
+      {showSuggestions && <div className="workspace-home-suggestions">{HOME_SUGGESTIONS.map(suggestion =>
+        <button key={suggestion} type="button" onClick={() => onSuggestion?.(suggestion)}>{suggestion}<ArrowRight size={15}/></button>)}</div>}
     </div>
   </div>;
 }

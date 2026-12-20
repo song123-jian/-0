@@ -1,6 +1,5 @@
 import { skillDisplayName } from '../electron/skill-presentation.mjs';
 import modelCapabilities from '../electron/model-capabilities.cjs';
-import appIcon from '../build/icon.png';
 const { connectionCapability, compatibleEffort } = modelCapabilities;
 import { draftFor } from './lib/model-center.js';
 import { repairableError } from './lib/model-setup.js';
@@ -24,7 +23,7 @@ import {
   ChevronLeft, ChevronRight, CircleAlert, Info, Columns3, Crop, FileCode2,
   File as FileIcon, FileImage, FilePlus2, FileSpreadsheet, Files, FolderOpen, Image as ImageIcon, Library,
   GitBranch, Pin, Archive, CalendarClock, ListPlus, LoaderCircle, MessageSquare, MessageSquarePlus, Paperclip, Paintbrush, Reply,
-  PanelBottom, PanelRight, FolderClosed, Pause, Play, Plus, RotateCcw, RotateCw, Save, Search, Send, Sheet,
+  PanelBottom, PanelRight, Pause, Play, Plus, RotateCcw, RotateCw, Save, Search, Send, Sheet,
   Sparkles, StopCircle, Sun, Table2, Target, Type, Video, X, Puzzle, Clock3, Ellipsis, UsersRound,
 } from 'lucide-react';
 import { parseCsv, stringifyCsv } from './lib/csv.js';
@@ -46,7 +45,7 @@ import { TeamPanel } from './components/team-panel.jsx';
 import { SettingsPanel } from './components/settings-panel.jsx';
 import { ModelConnectionDialog } from './components/model-connection-dialog.jsx';
 import { MessageTimeline } from './components/message-timeline.jsx';
-import { ChatSummaryPanel } from './components/chat-summary-panel.jsx';
+import { ChatSummaryPanel, ChatSummaryToggle } from './components/chat-summary-panel.jsx';
 import { getChatOutput, selectChatOutput } from './lib/chat-output.js';
 import { ComposerTools, GoalRunStatusBar } from './components/composer-tools.jsx';
 import { ChatDraftScope } from './components/chat-draft-scope.jsx';
@@ -54,17 +53,17 @@ import { ProjectCreateDialog } from './components/project-create-dialog.jsx';
 import { SpreadsheetSummaryDialog } from './components/spreadsheet-summary-dialog.jsx';
 import { ProjectSourcesDialog } from './components/project-sources-dialog.jsx';
 import { WorkspaceSwitcher } from './components/workspace-switcher.jsx';
+import { libraryWithComposerDraft } from './lib/composer-draft.js';
 import { chatContextExcerpt, chatSearchPattern } from './lib/chat-search.js';
 import { canUseSkill } from './lib/skill-availability.js';
-import { ComposerTextarea, PlainTextEditor } from './components/composer-textarea.jsx';
+import { ComposerTextarea, ComposerEditorSettings } from './components/composer-textarea.jsx';
 import { ComposerImageDialog } from './components/browser-screenshot-editor.jsx';
 import { AppSnapshotDialog } from './components/app-snapshot-dialog.jsx';
 import { ProjectResearchDialog } from './components/project-research-dialog.jsx';
-import { DraftOptimizationButton, useDraftOptimization } from './components/draft-optimization.jsx';
+import { DraftOptimizationButton, DraftOptimizationPreview, useDraftOptimization } from './components/draft-optimization.jsx';
 import { ConversationQueue } from './components/conversation-queue.jsx';
 import { MAX_QUEUED_MESSAGES, createQueuedMessage, changeQueuedMessages, conversationDisplayMessages, canImplementPlan, describePlan, findPlanProposal, resolvePlanTurn, IMPLEMENT_PLAN_PROMPT } from './lib/conversation-workflow.js';
 import { ToolsPanel, CommandPalette } from './components/tools-panel.jsx';
-import { ChatRuns } from './components/chat-runs.jsx';
 import { GitPanel } from './components/git-panel.jsx';
 import { InlineMessageEditor } from './components/inline-message-editor.jsx';
 import { TaskFileChanges } from './components/task-file-changes.jsx';
@@ -72,16 +71,18 @@ import { TaskCollaborationDialog } from './components/task-collaboration.jsx';
 import { listTasks, readTask, prepareTaskHandoff } from './lib/task-collaboration.js';
 import conversationTurns from '../electron/conversation-turns.cjs';
 import { AssistantTranscript, MessagePaths } from './components/message-content.jsx';
-import { InputQuestion } from './components/input-question.jsx';
+import { ComposerQuestionDock, createQuestionDrafts } from './components/input-question.jsx';
 import { MessageImageGallery } from './components/message-image-gallery.jsx';
 import { VisualizationFrame } from './components/visualization-frame.jsx';
-import { applyCompactionEvent, applyTranscriptPhase, formatMessageClock, messageDayMarkers, messageHasSourceReference, resumeTranscriptMessage } from './lib/message-presentation.js';
+import { applyCompactionEvent, applyTranscriptPhase, formatMessageClock, hasFinalAnswerBoundary, messageDayMarkers, messageHasSourceReference, resumeTranscriptMessage } from './lib/message-presentation.js';
 import { applyChatItemEvent, isChatItemEvent, settleChatItemTurn } from './lib/chat-item-projection.js';
+import { answerForCopy } from './lib/delivery-report.js';
 import { insertSteeringMessage, updateSteeringStatus, settleSteeringChat, steeringLabel, includesModelHistory, continuationSource, goalResumeMessageId } from './lib/conversation-steering.js';
 import { ConversationContext } from './components/conversation-context.jsx';
 import { createReplyReference, resolveReplyReference } from './lib/conversation-reply.js';
 import { inferWorkMode } from './lib/work-mode-inference.js';
-import { applyConversationAction, conversationText, forkChatAtMessage, newChatRecord } from './lib/conversation-actions.js';
+import { applyConversationAction, mergeConversationAction, conversationText, forkChatAtMessage, newChatRecord } from './lib/conversation-actions.js';
+import { useSidebarInteractions } from './lib/use-sidebar-interactions.js';
 import { CONFIGURABLE_MENU_SHORTCUTS, DEFAULT_SHORTCUTS, formatShortcut, matchesShortcut, normalizeShortcuts, shortcutFromEvent, supportsEmbeddedShortcut } from './lib/shortcuts.js';
 import { WorkspaceContextMenu, WorkspaceActionDialog } from './components/workspace-context-menu.jsx';
 import { SidebarFeatureNavigation, BrowserPanel, EnvironmentOutput, TerminalPanel } from './components/shell-panels.jsx';
@@ -126,7 +127,7 @@ const DEFAULT_AGENT_SETTINGS = {
 const REASONING_EFFORT_LABELS = { none: 'none', minimal: 'minimal', low: '轻度', medium: '中', high: '高', xhigh: '极高', max: 'Max', ultra: 'Ultra' };
 
 function readableError(error) {
-  return String(error?.message || error || '操作失败。').replace(/^Error invoking remote method '[^']+': /, '');
+  return String(error?.message || error || '操作失败。').replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
 }
 
 const { formatChatAttachmentError } = attachmentErrors;
@@ -134,21 +135,10 @@ const { formatChatAttachmentError } = attachmentErrors;
 function executorRouteStatus(request) {
   if (!request) return '';
   const pending = Boolean(request.pendingModel);
-  const task = pending ? request.pendingTask : request.routingTask;
-  const candidateLevel = pending ? request.pendingCandidateLevel : request.executingCandidateLevel;
-  const reason = pending ? request.pendingReason : request.executingReason;
-  const comparisonStatus = pending ? request.pendingComparisonStatus : request.executingComparisonStatus;
-  const automatic = pending ? request.pendingAutomatic : request.executingAutomatic;
   const model = pending ? request.pendingModel : request.executingModel;
-  const architecture = pending ? request.pendingArchitecture : request.executingArchitecture;
-  return [
-    pending ? (request.paused ? '恢复后接续' : '待接续') : automatic && task ? '自动选路：' + task : task ? '任务：' + task : '',
-    model,
-    architectureRouting.ARCHITECTURE_NAMES[architecture],
-    architectureRouting.ROUTE_CANDIDATE_NAMES[candidateLevel],
-    architectureRouting.ROUTE_REASON_NAMES[reason] || reason,
-    architectureRouting.COMPARISON_STATUS_NAMES[comparisonStatus] || comparisonStatus,
-  ].filter(Boolean).join(' · ');
+  if (!model) return '';
+  return (pending ? request.paused ? '恢复后接续 · ' : '待接续 · '
+    : request.executingAutomatic ? '自动选路 · ' : '') + model;
 }
 
 const RUN_EVENT_TYPES = new Set([
@@ -213,6 +203,19 @@ function App() {
   const [settingsSection, setSettingsSection] = useState({ id: 'general' });
   const [panelRequest, setPanelRequest] = useState(null);
   const [taskResultsRevision, setTaskResultsRevision] = useState(0);
+  const [unavailableArtifacts, setUnavailableArtifacts] = useState(() => new Map());
+  const markArtifactValidity = useCallback((turnId, path, valid) => {
+    if (!turnId || !path) return;
+    setUnavailableArtifacts(current => {
+      const files = new Set(current.get(turnId));
+      if (files.has(path) === !valid) return current;
+      if (valid) files.delete(path); else files.add(path);
+      const next = new Map(current);
+      if (files.size) next.set(turnId, files); else next.delete(turnId);
+      if (next.size > 100) next.delete(next.keys().next().value);
+      return next;
+    });
+  }, []);
   const refreshTaskResults = useCallback(() => setTaskResultsRevision(value => value + 1), []);
   const [bottomDock, setBottomDock] = useState({ open: false, kind: 'terminal', terminal: false });
   const [environmentRuns, setEnvironmentRuns] = useState({});
@@ -251,6 +254,8 @@ function App() {
     chatDraftRef.current = next;
     setChatDraftState(next);
   }, []);
+  const historySnapshot = useCallback((current = libraryRef.current, draft = chatDraftRef.current) =>
+    libraryWithComposerDraft(current, draft), []);
   const lastChatByProject = useRef(new Map());
   const setLibrary = useCallback((update) => {
     const next = typeof update === 'function' ? update(libraryRef.current) : update;
@@ -262,12 +267,16 @@ function App() {
   const [claudeSyncState, setClaudeSyncState] = useState({ status: 'idle', message: '' });
   const [contextTarget, setContextTarget] = useState(null);
   const [summaryPreviewChat, setSummaryPreviewChat] = useState('');
+  const [questionDrafts] = useState(createQuestionDrafts);
+  useEffect(() => { questionDrafts.prune(library?.conversations); }, [questionDrafts, library?.conversations]);
   const [selectionAction, setSelectionAction] = useState(null);
   const [actionDialog, setActionDialog] = useState(null);
   const [messageEditor, setMessageEditor] = useState(null);
   const [collaborationSource, setCollaborationSource] = useState('');
   const collaborationActionRef = useRef(null);
   const [showArchivedProjects, setShowArchivedProjects] = useState(false);
+  const [collapsedProjects, setCollapsedProjects] = useState(() => new Set());
+  const [expandedProjectLists, setExpandedProjectLists] = useState(() => new Set());
   const [showArchivedChats, setShowArchivedChats] = useState(false);
   const [recentFilters, setRecentFilters] = useState({ scope: 'current', state: 'all' });
   const recentOpeningRef = useRef(false);
@@ -298,7 +307,39 @@ function App() {
   const [activeSkill, setActiveSkill] = useState(null);
   const [notice, setNotice] = useState(null);
   const [apiState, setApiState] = useState('configured');
-  const railCollapsed = preferences.railCollapsed;
+  const [compactNavigation, setCompactNavigation] = useState(() => window.matchMedia('(max-width: 760px)').matches);
+  const [compactRailOpen, setCompactRailOpen] = useState(false);
+  const compactRailRef = useRef(null);
+  const railCollapsed = compactNavigation ? !compactRailOpen : preferences.railCollapsed;
+  useEffect(() => {
+    if (!compactNavigation || !compactRailOpen) return;
+    const panel = compactRailRef.current;
+    const trigger = document.querySelector('[aria-controls="workbench-sidebar"]');
+    const controls = () => [...(panel?.querySelectorAll('button:not(:disabled), input:not(:disabled), [tabindex="0"]') || [])].filter(item => item.checkVisibility());
+    controls()[0]?.focus({ preventScroll: true });
+    const keys = event => {
+      if (event.defaultPrevented || event.isComposing) return;
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setCompactRailOpen(false);
+      } else if (event.key === 'Tab') {
+        const items = controls(), index = items.indexOf(document.activeElement);
+        if (event.shiftKey && index <= 0) { event.preventDefault(); items.at(-1)?.focus(); }
+        else if (!event.shiftKey && (index < 0 || index === items.length - 1)) { event.preventDefault(); items[0]?.focus(); }
+      }
+    };
+    document.addEventListener('keydown', keys);
+    return () => {
+      document.removeEventListener('keydown', keys);
+      if (panel?.contains(document.activeElement) || document.activeElement === document.body) trigger?.focus({ preventScroll: true });
+    };
+  }, [compactNavigation, compactRailOpen]);
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 760px)');
+    const update = () => { setCompactNavigation(media.matches); setCompactRailOpen(false); };
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
   const navigationPanelVisible = preferences.showNavigationPanel !== false;
   const browserOpen = preferences.browserPanelOpen;
   const browserExpanded = browserOpen && preferences.browserPanelExpanded;
@@ -484,6 +525,8 @@ function App() {
   const [folderAttachments, setFolderAttachments] = useState([]);
   const [imageAttachments, setImageAttachments] = useState([]);
   const [attachments, setAttachments] = useState([]);
+  const draftHasVideo = videoFormat.hasVideoAttachments(attachments) || canShareContext
+    && messages.some(item => item.role === 'user' && videoFormat.hasVideoAttachments(item.attachments));
   const [pendingAttachments, setPendingAttachments] = useState([]);
   const attachmentSequence = useRef(0);
   const attachmentSelectionOrders = useRef(new WeakMap());
@@ -516,6 +559,7 @@ function App() {
   const composerInputRef = useRef(null);
   const attachmentInputRef = useRef(null);
   const messageTimelineRef = useRef(null);
+  const messagePositions = useRef(new Map());
   const [searchMessage, setSearchMessage] = useState(null);
   useLayoutEffect(() => {
     if (!searchMessage || activeView !== 'assistant') return;
@@ -697,18 +741,10 @@ function App() {
 
   useEffect(() => window.scodex.onPrepareClose(final => {
     Promise.resolve(storageOperationRef.current).catch(() => {}).then(() => {
-      const library = libraryRef.current;
-      const unsent = chatDraftRef.current;
-      const composerDraft = unsent?.draft?.trim()
-        ? { text: unsent.draft, projectId: unsent.projectId, mode: unsent.mode, planMode: unsent.planMode,
-          reasoningEffort: unsent.reasoningEffort, model: unsent.model, modelMode: unsent.modelMode,
-          modelSelection: unsent.modelSelection, modelArchitecture: unsent.modelArchitecture, draftOutputKind: unsent.draftOutputKind,
-          teamTask: unsent.teamTask }
-        : undefined;
       return window.scodex.completeClose({ final, unsavedFiles: closeSnapshotRef.current.unsavedFiles,
-        library: library && { ...library, composerDraft } });
+        library: historySnapshot() });
     }).catch(() => {});
-  }), []);
+  }), [historySnapshot]);
 
   const showNotice = useCallback((value) => {
     const raw = String(value || '').trim();
@@ -727,7 +763,11 @@ function App() {
     draft: prompt, mode: modelMode, model: selectedModel, inputRef: composerInputRef,
     // This operates only on the unsent draft, not on the active turn or its steering queue.
     blocked: !currentChat || storageBusy || workflowBusy || attachmentLoading || draftSubmitting,
-    apply: (before, after) => updateChat(chat => (chat.draft || '') === before ? { draft: after } : {}, currentChat.id),
+    apply: (before, after) => {
+      if (prompt !== before || !currentChat?.id) return false;
+      updateChat(chat => (chat.draft || '') === before ? { draft: after } : {}, currentChat.id);
+      return true;
+    },
     notify: value => showNotice(typeof value === 'string' ? value : readableError(value)),
   });
 
@@ -746,7 +786,7 @@ function App() {
       setCapabilityContract(state.capabilityContract || null);
       setLibrary(state.library);
       const unsent = state.library?.composerDraft;
-      if (unsent?.text) {
+      if (unsent?.text || unsent?.goal) {
         const projectId = state.projects?.some(project => project.id === unsent.projectId && !project.archivedAt) ? unsent.projectId : '';
         const { text, mode, projectId: _savedProject, ...selection } = unsent;
         setChatDraft({ ...newChatRecord(projectId, mode), ...selection, draft: text });
@@ -766,6 +806,14 @@ function App() {
     }).catch((error) => { if (mounted) showNotice(readableError(error)); });
     return () => { mounted = false; };
   }, [showNotice, setChatDraft]);
+
+  useEffect(() => window.scodex.onSkillsChanged(event => {
+    if (event?.projectId && event.projectId !== appState?.activeProjectId) return;
+    window.scodex.listSkills().then(items => {
+      setSkills(items);
+      setActiveSkill(current => current ? items.find(item => item.id === current.id) || null : null);
+    }).catch(error => showNotice(readableError(error)));
+  }), [appState?.activeProjectId, showNotice]);
 
   useEffect(() => {
     if (!appState || !library) return;
@@ -845,6 +893,9 @@ function App() {
         messageTokens: Number.isFinite(event.contextCompression.messageTokens) ? event.contextCompression.messageTokens : null,
         toolTokens: Number.isFinite(event.contextCompression.toolTokens) ? event.contextCompression.toolTokens : null,
         toolTokensIncludedInMessages: event.contextCompression.toolTokensIncludedInMessages === true,
+        breakdown: event.contextCompression.breakdown || null,
+        observedAt: event.contextCompression.observedAt || null,
+        serviceId: event.serviceId || event.contextCompression.serviceId || null,
         reservedOutputTokens: Number.isFinite(event.contextCompression.reservedOutputTokens)
           ? event.contextCompression.reservedOutputTokens : Number.isFinite(event.contextCompression.reserveOutputTokens) ? event.contextCompression.reserveOutputTokens : null,
         compressedUnits: Number.isFinite(event.contextCompression.compressedUnits) ? event.contextCompression.compressedUnits : 0,
@@ -988,11 +1039,14 @@ function App() {
     if (!library || !appState || appState.historyError || storageBusy) return;
     let current = true;
     setHistoryStatus('saving');
-    const timer = window.setTimeout(() => { if (storageBusyRef.current) return; window.scodex.saveHistory(libraryRef.current)
-      .then(() => { if (current) setHistoryStatus('saved'); })
-      .catch((error) => { if (current) { setHistoryStatus('error'); showNotice(readableError(error)); } }); }, anySending ? 450 : 100);
+    const timer = window.setTimeout(() => {
+      if (storageBusyRef.current) return;
+      window.scodex.saveHistory(historySnapshot())
+        .then(() => { if (current) setHistoryStatus('saved'); })
+        .catch((error) => { if (current) { setHistoryStatus('error'); showNotice(readableError(error)); } });
+    }, anySending ? 450 : 100);
     return () => { current = false; window.clearTimeout(timer); };
-  }, [library, appState, anySending, storageBusy, showNotice]);
+  }, [library, chatDraft, appState, anySending, storageBusy, showNotice, historySnapshot]);
 
   const loadDirectory = useCallback(async (directory = workspaceRoot) => {
     if (!directory) return;
@@ -1059,17 +1113,22 @@ function App() {
   const savePreferences = useCallback((update) => {
     const operation = preferenceSaveQueue.current.then(async () => {
       try {
-        const saved = await window.scodex.savePreferences(update);
+        const { preferences: saved, warning } = await window.scodex.savePreferencesWithStatus(update);
         setPreferences(saved);
+        setAppState(current => current ? { ...current, preferences: saved, settingsIssue: '' } : current);
         setActiveSkill((current) => saved.contextAccess !== 'chat-only' && canUseSkill(saved, current) ? current : null);
         if (update.contextAccess === 'chat-only') setFileContext(null);
+        let modelWarning = '';
         if (Object.hasOwn(update, 'preferLocalModel')) {
-          const state = await window.scodex.getAppState();
-          setAppState(current => ({ ...current, connection: state.connection, cloudConnection: state.cloudConnection,
-            localModelActive: state.localModelActive, localModelAvailable: state.localModelAvailable, model: state.model,
-            endpoint: state.connection.baseUrl, profile: state.connection.name, hasCredential: state.hasCredential }));
-          setApiState(state.hasCredential ? 'configured' : 'missing');
+          try {
+            const state = await window.scodex.getAppState();
+            setAppState(current => ({ ...current, connection: state.connection, cloudConnection: state.cloudConnection,
+              localModelActive: state.localModelActive, localModelAvailable: state.localModelAvailable, model: state.model,
+              endpoint: state.connection.baseUrl, profile: state.connection.name, hasCredential: state.hasCredential }));
+            setApiState(state.hasCredential ? 'configured' : 'missing');
+          } catch { modelWarning = '设置已保存，模型状态尚未刷新。请重新打开工作台确认。'; }
         }
+        if (warning || modelWarning) showNotice([warning, modelWarning].filter(Boolean).join(' '));
         return saved;
       } catch (error) { showNotice(readableError(error)); return null; }
     });
@@ -1090,13 +1149,22 @@ function App() {
     return () => viewport.removeEventListener('change', onChange);
   }, [activeView, browserOpen, savePreferences]);
 
-  const saveIntegrationConfig = async (update) => {
-    try {
-      const saved = await window.scodex.saveIntegrationConfig(update);
-      setPreferences(saved.preferences);
-      setAppState((current) => current ? { ...current, integrationConfig: saved.integrationConfig, preferences: saved.preferences } : current);
-      return saved.integrationConfig;
-    } catch (error) { showNotice(readableError(error)); return null; }
+  const saveIntegrationConfig = (update, { referenceRoot, withStatus = false } = {}) => {
+    const operation = preferenceSaveQueue.current.then(async () => {
+      try {
+        const saved = await window.scodex.saveIntegrationConfig(update, referenceRoot);
+        setPreferences(saved.preferences);
+        setAppState(current => current ? { ...current, integrationConfig: saved.integrationConfig, preferences: saved.preferences, settingsIssue: saved.settingsIssue } : current);
+        if (saved.warning && !withStatus) showNotice(saved.warning);
+        return withStatus ? saved : saved.integrationConfig;
+      } catch (error) {
+        if (withStatus) throw error;
+        showNotice(readableError(error));
+        return null;
+      }
+    });
+    preferenceSaveQueue.current = operation.catch(() => {});
+    return operation;
   };
 
   const setCodexPluginEnabled = async (id, enabled) => {
@@ -1185,7 +1253,7 @@ function App() {
     setStorageBusy(true);
     lastAppSync.current = { revision: appSyncRevision, conversations: libraryRef.current.conversations, preferences };
     setAppSyncStatus({ type: 'running', text: '正在同步…' });
-    const operation = preferenceSaveQueue.current.then(() => window.scodex.syncSupabase({ library: libraryRef.current, automatic }));
+    const operation = preferenceSaveQueue.current.then(() => window.scodex.syncSupabase({ library: historySnapshot(), automatic }));
     preferenceSaveQueue.current = operation.then(() => {}, () => {});
     storageOperationRef.current = operation;
     try {
@@ -1212,7 +1280,7 @@ function App() {
       storageBusyRef.current = false;
       setStorageBusy(false);
     }
-  }, [appSyncRevision, historyError, preferences, setLibrary]);
+  }, [appSyncRevision, historyError, preferences, setLibrary, historySnapshot]);
 
   const autoSync = appState?.supabaseSync;
   const autoSyncReady = Boolean(autoSync?.autoSync && autoSync.hasCredential && autoSync.hasSyncSecret && !historyError);
@@ -1238,7 +1306,7 @@ function App() {
     if (storageBusyRef.current || activeRequestsRef.current.size || !libraryRef.current || appState?.historyError) return;
     storageBusyRef.current = true;
     setStorageBusy(true);
-    const operation = window.scodex.configureConversationStorage(update, libraryRef.current);
+    const operation = window.scodex.configureConversationStorage(update, historySnapshot());
     storageOperationRef.current = operation.then((result) => {
       if (!result) return;
       setLibrary(result.library);
@@ -1256,7 +1324,7 @@ function App() {
   const importClaudeChats = async (token) => {
     if (storageBusyRef.current || activeRequestsRef.current.size || !libraryRef.current || appState?.historyError) throw Error('当前聊天或存储仍在使用中。');
     storageBusyRef.current = true; setStorageBusy(true);
-    const operation = window.scodex.applyClaudeImport(token, libraryRef.current);
+    const operation = window.scodex.applyClaudeImport(token, historySnapshot());
     storageOperationRef.current = operation;
     try {
       const result = await operation;
@@ -1274,7 +1342,7 @@ function App() {
     }
     storageBusyRef.current = true; setStorageBusy(true);
     if (!quiet) setClaudeSyncState({ status: 'running', message: '正在同步' });
-    const operation = window.scodex.syncClaudeImport(libraryRef.current);
+    const operation = window.scodex.syncClaudeImport(historySnapshot());
     storageOperationRef.current = operation;
     try {
       const result = await operation;
@@ -1308,7 +1376,7 @@ function App() {
     }
   };
 
-  const refreshSkills = async () => {
+  const refreshSkills = async ({ notify = true } = {}) => {
     setInventoryBusy(true); setInventoryError('');
     try {
       const [items, pluginItems, capabilityItems] = await Promise.all([window.scodex.listSkills(), window.scodex.listPlugins(), window.scodex.getLocalCapabilities()]);
@@ -1316,7 +1384,7 @@ function App() {
       setSkills(items);
       setActiveSkill(current => current ? items.find(item => item.id === current.id) || null : null);
       setPlugins(pluginItems);
-      showNotice('本地能力列表已更新');
+      if (notify) showNotice('本地能力列表已更新');
     }
     catch (error) { setInventoryError(readableError(error)); showNotice(readableError(error)); }
     finally { setInventoryBusy(false); }
@@ -1327,6 +1395,19 @@ function App() {
     if (enabled) disabledSkillIds.delete(id); else disabledSkillIds.add(id);
     const saved = await savePreferences({ disabledSkillIds: [...disabledSkillIds] });
     if (saved && !enabled && activeSkill?.id === id) setActiveSkill(null);
+  };
+
+  const updateSkill = async (id) => {
+    try {
+      const result = await window.scodex.updateSkill(id);
+      if (result?.updated) { await refreshSkills({ notify: false }); showNotice('Skill 已更新'); }
+    } catch (error) { showNotice(readableError(error)); }
+  };
+  const uninstallSkill = async (id) => {
+    try {
+      const result = await window.scodex.uninstallSkill(id);
+      if (result?.uninstalled) { setActiveSkill(null); await refreshSkills({ notify: false }); showNotice('Skill 已卸载并移入可恢复隔离目录'); }
+    } catch (error) { showNotice(readableError(error)); }
   };
 
   const saveScheduledTask = async (input, id) => {
@@ -1460,7 +1541,7 @@ function App() {
       }
       const previous = draftProjectChoices.current;
       previous.set(draft.projectId, draft);
-      setChatDraft(previous.get(id) || { ...draft, projectId: id });
+      setChatDraft(previous.get(id) || { ...draft, projectId: id, goal: '', goalRun: undefined });
     }
     return true;
   };
@@ -1491,6 +1572,7 @@ function App() {
   };
 
   const navigateView = (view) => {
+    setCompactRailOpen(false);
     setActiveView(view);
     if (view === 'recent' && tabsHideChat()) {
       savePreferences({ browserPanelOpen: false, browserPanelExpanded: false });
@@ -1538,6 +1620,18 @@ function App() {
   const showContentTabs = () => savePreferences({ browserPanelOpen: true,
     browserPanelExpanded: fullViewForNewChatTabs && (!browserOpen || browserExpanded),
   });
+  const captureCurrentWebpage = async () => {
+    const browser = await window.scodex.getBrowserState();
+    const tab = browser.tabs.find(item => item.id === browser.activeId);
+    if ((!browserOpen || browserExpanded) && !await savePreferences({ browserPanelOpen: true, browserPanelExpanded: false })) {
+      throw new Error('未能打开网页标签面板。');
+    }
+    const available = tab?.url && !tab.ai && !tab.loading && !tab.error;
+    setActiveView('assistant');
+    setPanelRequest({ kind: available ? 'browser-capture' : 'browser-address', browserTabId: available ? tab.id : undefined,
+      activateBrowser: true, workspaceRoot, id: window.crypto.randomUUID() });
+    if (!available) showNotice('请先加载一个手工网页标签，然后在标签页选项中选择批注截图。');
+  };
   const openSupabaseSync = async (options) => {
     if (!browserOpen && !await savePreferences({ browserPanelOpen: true, browserPanelExpanded: false })) {
       throw new Error('无法打开内置浏览器。');
@@ -1562,6 +1656,7 @@ function App() {
 
   const openChatDraft = (projectId = sidebarProjectId || '', draft = '', teamTask) => {
     if (attachmentReading.current || storageBusyRef.current || submittingDraft.current || !libraryRef.current) return false;
+    setCompactRailOpen(false);
     setChatDraft({ ...newChatRecord(projectId, preferences.defaultMode), draft, reasoningEffort: agentSettings.defaultReasoningEffort,
       ...(teamTask && { teamTask }) });
     setActiveView('assistant');
@@ -1605,6 +1700,7 @@ function App() {
       if (!libraryRef.current?.conversations.some(chat => chat.id === id && !chat.archivedAt && chat.projectId === target.projectId)) {
         throw Error('对话或所属项目已变化，请重新打开。');
       }
+      setCompactRailOpen(false);
       setSearchMessage(messageId ? { chatId: id, messageId } : null);
       setChatDraft(null);
       setLibrary((current) => ({ ...current, activeId: id, conversations: current.conversations.map((chat) => chat.id === id ? { ...chat, unreadResult: false } : chat) }));
@@ -1652,7 +1748,7 @@ function App() {
     const fallback = conversations.find(chat => !chat.archivedAt && (!fromRecent || !chat.projectId || chat.projectId === appState?.activeProjectId));
     const next = { ...current, conversations, activeId: (active || fallback)?.id || null };
     storageBusyRef.current = true; setStorageBusy(true);
-    const operation = window.scodex.saveHistory(next).then(() => {
+    const operation = window.scodex.saveHistory(historySnapshot(next)).then(() => {
       setLibrary(next);
       if (next.activeId !== current.activeId) { setFileContext(null); setActiveSkill(null); }
     });
@@ -1681,24 +1777,55 @@ function App() {
     actionFocusRef.current = element;
     setProjectMenuOpen(false);
     if (variant === 'header') setSummaryPreviewChat('');
+    const atControl = variant === 'header' || event.type === 'keydown' || event.type === 'click';
     setContextTarget({ kind, id, variant, anchor: variant === 'header' ? element : undefined,
-      x: variant === 'header' ? rect.right : event.type === 'keydown' ? rect.left + 20 : event.clientX,
-      y: variant === 'header' ? rect.bottom + 4 : event.type === 'keydown' ? rect.bottom : event.clientY });
+      x: atControl ? rect.left : event.clientX,
+      y: atControl ? rect.bottom + 4 : event.clientY });
   };
   const contextKeys = (event, kind, id) => {
     if ((event.shiftKey && event.key === 'F10') || event.key === 'ContextMenu') openContextMenu(event, kind, id);
   };
   const chatAction = async (type, id, value) => {
     if (storageBusyRef.current || appState?.historyError) throw Error(appState?.historyError || '聊天存储正在更新。');
-    const result = applyConversationAction(libraryRef.current, { type, id, value }, {
+    const before = libraryRef.current;
+    const result = applyConversationAction(before, { type, id, value }, {
       runningIds: [...activeRequestsRef.current.values()].map(r => r.conversationId), projects: appState?.projects || [], activeProjectId: appState?.activeProjectId || '',
     });
-    if (result.created) await window.scodex.inheritSkillPrivacy(id, result.created.id);
-    setLibrary(result.library);
-    await window.scodex.saveHistory(result.library);
-    if (result.created) { if (result.library.activeId === result.created.id) setChatDraft(null); navigateView('assistant'); }
-    return result;
+    if (result.changed === false) return result;
+    storageBusyRef.current = true; setStorageBusy(true);
+    const operation = (async () => {
+      if (result.created) await window.scodex.inheritSkillPrivacy(id, result.created.id);
+      await window.scodex.saveHistory(historySnapshot(result.library,
+        result.created && result.library.activeId === result.created.id ? null : chatDraftRef.current));
+      setLibrary(current => mergeConversationAction(current, before, result));
+      if (before.activeId !== result.library.activeId) { setFileContext(null); setActiveSkill(null); }
+      if (result.created) { if (result.library.activeId === result.created.id) setChatDraft(null); navigateView('assistant'); }
+      return result;
+    })();
+    storageOperationRef.current = operation;
+    try { return await operation; }
+    finally { storageOperationRef.current = null; storageBusyRef.current = false; setStorageBusy(false); }
   };
+  const sidebar = useSidebarInteractions(async (id, projectId) => {
+    const result = await chatAction('move', id, projectId);
+    if (result.changed === false) return;
+    setCollapsedProjects(previous => new Set([...previous].filter(value => value !== projectId)));
+    showNotice(projectId ? '聊天已移动到所选项目' : '聊天已移到最近，已解除项目归属');
+    requestAnimationFrame(() => document.querySelector(`[data-${projectId ? 'project-chat' : 'chat'}-id="${CSS.escape(id)}"]`)?.focus({ preventScroll: true }));
+  }, error => showNotice(readableError(error)));
+  const previewProjectId = sidebar.preview?.kind === 'project' ? sidebar.preview.id : null;
+  const [projectPreviewInfo, setProjectPreviewInfo] = useState(null);
+  useEffect(() => {
+    setProjectPreviewInfo(null);
+    if (!previewProjectId) return;
+    let cancelled = false;
+    window.scodex.previewProject(previewProjectId).then(info => {
+      if (!cancelled) setProjectPreviewInfo({ ...info, id: previewProjectId });
+    }).catch(() => {
+      if (!cancelled) setProjectPreviewInfo({ id: previewProjectId, error: true });
+    });
+    return () => { cancelled = true; };
+  }, [previewProjectId]);
   const projectAction = async (type, id, value) => {
     if (storageBusyRef.current) throw Error('项目或聊天存储正在更新。');
     const structural = ['archive', 'delete'].includes(type);
@@ -1707,7 +1834,7 @@ function App() {
     const oldRoot = workspaceRoot;
     if (structural) { storageBusyRef.current = true; setStorageBusy(true); }
     try {
-      const operation = window.scodex.mutateProject(type, id, value, libraryRef.current);
+      const operation = window.scodex.mutateProject(type, id, value, historySnapshot());
       if (structural) storageOperationRef.current = operation;
       const state = await operation;
       if (state.library) setLibrary(state.library);
@@ -1772,7 +1899,7 @@ function App() {
   const openTargetWindow = async (kind, id, variant = 'default') => {
     if (storageBusyRef.current || !libraryRef.current) throw Error('工作台尚未就绪。');
     // Persist the identity before the broker resolves a just-created or renamed chat.
-    await window.scodex.saveHistory(libraryRef.current);
+    await window.scodex.saveHistory(historySnapshot());
     return window.scodex.openWorkspaceWindow(kind, id, variant);
   };
   const openPaletteChat = (chat, messageId) => {
@@ -1970,7 +2097,7 @@ function App() {
   };
 
   const taskResults = currentChat && !chatDraft && !currentChat.archivedAt && composerInWorkspace && workspaceRoot
-    ? { conversationId: currentChat.id, messages, revision: taskResultsRevision, onRefresh: refreshTaskResults,
+    ? { conversationId: currentChat.id, messages, revision: taskResultsRevision, onRefresh: refreshTaskResults, onArtifactValidity: markArtifactValidity,
       canAttach: canShareContext, attachmentBusy: storageBusy || attachmentLoading,
       onAttach: (files) => attachTaskResults(files), onFocusComposer: () => focusMainComposer(true),
       onSaveSource: composerProjectId ? (file) => saveProjectSource(file.path, composerProjectId,
@@ -1978,8 +2105,8 @@ function App() {
       onBrowse: () => setPanelRequest({ kind: 'files', path: workspaceRoot, reveal: false, scoped: true,
         workspaceRoot, id: window.crypto.randomUUID() }) }
     : null;
-  const requestTaskResults = (chatId, root) => {
-    setPanelRequest({ kind: 'results', chatId, workspaceRoot: root, id: window.crypto.randomUUID() });
+  const requestTaskResults = (chatId, root, turnId, path) => {
+    setPanelRequest({ kind: 'results', chatId, workspaceRoot: root, turnId, path, id: window.crypto.randomUUID() });
   };
   const openTaskResults = () => {
     if (!taskResults) return;
@@ -2312,11 +2439,15 @@ function App() {
     setTableDirty(true);
   };
 
-  const selectSkill = (skill) => {
+  const selectSkill = (skill, { toggle = true, useDefaultPrompt = false } = {}) => {
     if (!enabledSkills.some((item) => item.id === skill?.id)) { showNotice('此技能已停用，请在插件设置中启用'); return false; }
     if (!canShareContext) { showNotice('当前为仅对话权限，请先通过输入框左下角更改权限'); return false; }
-    setActiveSkill((current) => current?.id === skill.id ? null : skill);
-    showNotice(activeSkill?.id === skill.id ? '已取消本轮技能' : '本轮已选择：' + skillDisplayName(skill));
+    setActiveSkill((current) => toggle && current?.id === skill.id ? null : skill);
+    if (useDefaultPrompt && skill.defaultPrompt) {
+      setPrompt(current => current.trim() ? current + '\n' + skill.defaultPrompt : skill.defaultPrompt);
+      setActiveView('assistant');
+    }
+    showNotice(toggle && activeSkill?.id === skill.id ? '已取消本轮技能' : '本轮已选择：' + skillDisplayName(skill));
     return true;
   };
 
@@ -2410,8 +2541,10 @@ function App() {
         depth.closest('details').open = true;
         depth.focus();
       } else picker.querySelector('input[type="search"]')?.focus({ preventScroll: true });
-    } else if (kind === 'plugins' || kind === 'memory') {
-      setSettingsSection({ id: kind === 'memory' ? 'learning' : 'plugins' });
+    } else if (kind === 'plugins') {
+      navigateView('plugins');
+    } else if (kind === 'memory') {
+      setSettingsSection({ id: 'learning' });
       navigateView('settings');
     } else setComposerCommandRequest({ conversationId: currentChat?.id, kind });
   };
@@ -2854,7 +2987,7 @@ function App() {
     const outgoingAttachments = compactOnly || resuming ? [] : workflow?.queueItem?.attachments || retryContent?.attachments || priorAttachment?.attachments || (detached ? [] : attachments);
     const outgoingFolderAttachments = compactOnly || resuming || detached || retryContent || replayAction || workflow
       ? [] : priorAttachment ? inheritedFolders : pendingFolderAttachments;
-    const selection = workflow?.queueItem || (replayAction?.type === 'retry-message' ? retryContent : null) || targetChat;
+    const selection = workflow?.queueItem || targetChat;
     const requestSelection = selection.modelSelection;
     const requestArchitecture = selection.modelArchitecture;
     const { mode: requestModelMode, model: requestModel, error: modelError } = resolveChatModel(appState, selection,
@@ -2900,7 +3033,9 @@ function App() {
       || (targetChat.planMode ? 'plan' : retryContent?.mode || outputDraft?.mode || inferWorkMode(text));
     const retryIndex = replay || !retryContent ? targetMessages.length : targetMessages.findIndex(item => item.id === retryContent.userId);
     const priorMessages = targetMessages.slice(0, retryIndex);
-    const planTurn = !compactOnly && !continuation && !inlineTextOnly && !clarification ? resolvePlanTurn(text, requestedMode, priorMessages, replyTo, { queued: Boolean(workflow?.queueItem) }) : null;
+    const explicitPlanMode = targetChat.planMode === true;
+    const planTurn = !compactOnly && !continuation && !inlineTextOnly && !clarification ? resolvePlanTurn(text, requestedMode, priorMessages, replyTo,
+      { queued: Boolean(workflow?.queueItem), explicitPlanMode }) : null;
     const requestMode = planTurn?.kind === 'confirmed' ? 'code' : planTurn?.kind === 'plan' ? 'plan' : requestedMode;
     if (!replyTo && planTurn?.proposal) replyTo = createReplyReference(planTurn.proposal);
     const availableSkills = newDraft && !composerInWorkspace ? [] : enabledSkills;
@@ -2980,7 +3115,7 @@ function App() {
       const record = { ...newDraft, ...(!clarification && { modelMode: requestModelMode, model: requestModel }),
         title: firstMessageTitle(entries), mode: clarification ? newDraft.mode : requestMode, createdAt: userEntry.createdAt,
         updatedAt: userEntry.createdAt, draft: '', draftOutputKind: undefined, messages: entries, ...goalPatch };
-      const addRecord = current => ({ ...current, activeId: record.id, conversations: [record, ...current.conversations] });
+      const addRecord = current => ({ ...current, composerDraft: undefined, activeId: record.id, conversations: [record, ...current.conversations] });
       if (record.teamTask || appState?.taskIntentRevisionEnabled) {
         submittingDraft.current = newDraft.id;
         setDraftSubmitting(true);
@@ -3025,7 +3160,8 @@ function App() {
     const dispatch = async () => { try {
       const history = priorMessages.filter((item) => includesModelHistory(item) && (item.role === 'user' || item.role === 'assistant') && (item.content || item.error || item.cancelled || item.resumable || item.images?.length || item.attachments?.length || item.fileContext || item.operations?.length))
         .map((item) => ({ id: item.id, role: item.role, content: item.content || '', mode: item.mode, executionEnabled: item.executionEnabled, ...(item.replyTo ? { replyTo: item.replyTo } : {}), ...(item.error ? { error: item.error } : {}), ...(item.cancelled ? { cancelled: true } : {}), ...(item.resumable ? { resumable: true } : {}), ...(item.steering ? { steering: item.steering } : {}), ...(canShareContext ? { operations: item.operations, fileChanges: item.fileChanges,
-          ...(item.id !== priorAttachment?.id ? { images: item.images, attachments: item.attachments, fileContext: item.fileContext, fileContextMeta: item.fileContextMeta } : {}) } : {}) }));
+          ...(item.id !== priorAttachment?.id ? { images: item.images, attachments: item.attachments, folderAttachments: item.folderAttachments, attachmentOrder: item.attachmentOrder,
+             fileContext: item.fileContext, fileContextMeta: item.fileContextMeta, contextName: item.contextName } : {}) } : {}) }));
       if (!clarification && requestWorkspace === workspaceRoot) await window.scodex.updateDirtyPaths([...(fileDirty && activeFile ? [activeFile] : []), ...(tableDirty && tablePath ? [tablePath] : []), ...(imageDirty && imagePath ? [imagePath] : [])]);
       const request = activeRequestsRef.current.get(requestId);
       if (!request) return;
@@ -3038,6 +3174,7 @@ function App() {
         executionEnabled,
         ...(handoff ? { requestKind: 'collaboration' } : replayAction ? { requestKind: 'revision' } : {}),
         mode: requestMode,
+        explicitPlanMode,
         goal: goalExecution?.objective || targetChat.goal || '',
         ...(goalExecution ? { goalExecution } : {}),
         ...(quickChoice && { quickCollaboration: quickChoice }),
@@ -3065,6 +3202,7 @@ function App() {
         fileContextMeta: outgoingContextMeta,
         images: outgoingImages,
         attachments: outgoingAttachments,
+        attachmentOrder: outgoingAttachmentOrder,
         droppedFolders: outgoingFolderAttachments.map(item => ({ path: item.path, ...(item.allowSkill === false ? { allowSkill: false } : {}) })),
       });
       if (pendingFolderAttachments.length && outgoingFolderAttachments.length && !detached) {
@@ -3102,7 +3240,7 @@ function App() {
     } };
     if (handoff || workflow) {
       try {
-        await window.scodex.saveHistory(libraryRef.current);
+        await window.scodex.saveHistory(historySnapshot());
         if (handoff?.authorize && !await handoff.authorize()) throw Error('来源请求已停止，交接未运行。');
       } catch (error) {
         restoreQueuedRequest(activeRequestsRef.current.get(requestId));
@@ -3364,10 +3502,11 @@ function App() {
       return { windowId:subscription.windowId, snapshot:{ kind:subscription.kind,id:subscription.id,available:Boolean(record), title:record?.title||record?.name||'已删除',
         project:project?{id:project.id,name:project.name,path:project.path,archivedAt:project.archivedAt}:null,
         ...(subscription.kind==='chat'?{chat:record||null}:{chats:library.conversations.filter(c=>c.projectId===subscription.id).map(c=>({id:c.id,title:c.title,archivedAt:c.archivedAt,unreadResult:c.unreadResult,running:liveRequests.some(r=>r.conversationId===c.id)}))}),
-        model:appState.model, windowBackdropSupported: appState.windowBackdropSupported, preferences:{...appearancePreferences(preferences),fontSize:Math.max(16,preferences.fontSize||16),themeMode:resolvedTheme,plainTextEditor:preferences.plainTextEditor !== false,sendShortcut:preferences.sendShortcut}, canExecute:canShareContext } };
+        model:appState.model, workspaceRoot: !record?.projectId && !appState.activeProjectId ? workspaceRoot : undefined,
+        deliveryRevision: taskResultsRevision, windowBackdropSupported: appState.windowBackdropSupported, preferences:{...appearancePreferences(preferences),fontSize:Math.max(16,preferences.fontSize||16),themeMode:resolvedTheme,plainTextEditor:preferences.plainTextEditor !== false,sendShortcut:preferences.sendShortcut}, canExecute:canShareContext } };
     });
     window.scodex.publishWorkspaceWindows(snapshots).catch(error=>showNotice(readableError(error)));
-  }, [library, appState, windowSubscriptions, liveRequests, preferences, resolvedTheme, canShareContext, showNotice]);
+  }, [library, appState, windowSubscriptions, liveRequests, preferences, resolvedTheme, canShareContext, workspaceRoot, taskResultsRevision, showNotice]);
   windowActionRef.current = async ({kind,id,action}) => {
     if (storageBusyRef.current || settingsDialogOpen || actionDialog || projectDialogOpen) throw Error('主工作台正在处理设置或存储，请稍候。');
     const chat = kind==='chat' ? libraryRef.current?.conversations.find(c=>c.id===id) : null;
@@ -3410,6 +3549,16 @@ function App() {
       const message = chat?.messages.find(item => item.id === action.requestId && item.pending);
       if (message?.inputQuestion?.id !== action.questionId || activeRequestsRef.current.get(action.requestId)?.conversationId !== id) throw Error('此提问已结束或不属于当前聊天。');
       return window.scodex.answerQuestion({ requestId: action.requestId, conversationId: id, questionId: action.questionId, answers: action.answers });
+    }
+    if (action.type === 'delivery-result') {
+      const source = chat?.messages.find(message => message.id === action.messageId && !message.pending);
+      if (!source?.delivery?.artifacts?.some(file => file.path === action.path)) throw Error('该产物不属于此轮交付。');
+      if (!await selectConversation(id)) throw Error('未能打开产物所属聊天，请回到主工作台。');
+      const current = await window.scodex.getAppState();
+      if ((current.activeProjectId || '') !== (chat.projectId || '')) throw Error('请在此聊天所属项目中查看产物。');
+      requestTaskResults(id, current.workspaceRoot, source.id, action.path);
+      await showContentTabs();
+      return true;
     }
     if (action.type === 'source-reference') {
       const source = chat?.messages.find(message => message.id === action.messageId);
@@ -3471,7 +3620,7 @@ function App() {
 
   const copyMessage = async (message) => {
     try {
-      await navigator.clipboard.writeText(message.content || '');
+      await navigator.clipboard.writeText(answerForCopy(message));
       setCopiedId(message.id);
       window.setTimeout(() => setCopiedId(''), 1200);
     } catch { showNotice('复制失败。'); }
@@ -3488,7 +3637,7 @@ function App() {
     const next = { ...current, activeId: detached ? current.activeId : created.id, conversations: [created, ...current.conversations] };
     setLibrary(next);
     if (!detached) setChatDraft(null);
-    await window.scodex.saveHistory(next);
+    await window.scodex.saveHistory(historySnapshot(next));
     if (detached) return window.scodex.openWorkspaceWindow('chat', created.id);
     navigateView('assistant');
     return created.id;
@@ -3618,29 +3767,7 @@ function App() {
       if (document.activeElement === composer) composer.setSelectionRange(composer.value.length, composer.value.length);
     });
   };
-  const openHomeScene = (scene) => {
-    if (scene === 'office') return createSummaryOutput('document');
-    if (scene === 'design') return createSummaryOutput('presentation');
-    if (scene === 'expert') return navigateView('skills');
-    if (scene === 'service') return navigateView('mcp');
-    if (!canShareContext) { showNotice('请先允许项目访问。'); return; }
-    if (scene === 'knowledge') {
-      attachmentInputRef.current?.click();
-      return;
-    }
-    if (scene === 'media' && !appState?.connection?.imageModel) {
-      showNotice('配置图像生成模型后可生成 PNG。视频生成需要支持该能力的连接器。');
-      openModels({ image: true });
-      return;
-    }
-    const prompts = {
-      code: '请读取当前项目，完成以下代码开发任务，并运行项目现有测试。',
-      project: '请围绕当前项目开展协作。模型 4 先取证，由主控执行并验证，模型 5 再复审。',
-      media: '请按我的描述生成 PNG 图片并保存到当前项目。',
-    };
-    setPrompt(current => [current.trimEnd(), prompts[scene]].filter(Boolean).join('\n\n'));
-    requestAnimationFrame(() => composerInputRef.current?.focus());
-  };
+
   const openTerminalTool = (kind) => {
     if (preferences.terminalPlacement === 'bottom') showBottomDock(kind);
     else {
@@ -3725,9 +3852,7 @@ function App() {
     else if (action === 'new-project') openProjectDialog();
     else if (action === 'open-folder') handleChooseWorkspace();
     else if (action === 'quit-app') window.scodex.quitApp().catch((error) => showNotice(readableError(error)));
-    else if (action === 'sidebar') savePreferences(navigationPanelVisible
-      ? { railCollapsed: !railCollapsed }
-      : { railCollapsed: false, showNavigationPanel: true });
+    else if (action === 'sidebar') compactNavigation ? setCompactRailOpen(value => !value) : savePreferences({ railCollapsed: !railCollapsed });
     else if (action === 'navigation-panel') savePreferences({ showNavigationPanel: !navigationPanelVisible });
     else if (action === 'bottom-panel') toggleBottomDock();
     else if (action === 'pin-chat-summary') toggleChatSummary();
@@ -3839,74 +3964,169 @@ function App() {
         }} />
     : null;
 
+  const toggleProjectList = (setter, id) => setter(previous => {
+    const next = new Set(previous);
+    if (next.has(id)) next.delete(id);
+    else next.add(id);
+    return next;
+  });
+  const sidebarChatRow = (chat, nested = false) => {
+    const request = liveRequests.find(item => item.conversationId === chat.id);
+    const activeMessage = request && chat.messages.find(message => message.id === request.requestId);
+    const lastMessage = chat.messages.at(-1);
+    const status = request
+      ? request.paused ? '已暂停' : activeMessage?.approval || activeMessage?.inputQuestion ? '等待处理' : '正在运行'
+      : chat.running ? '正在运行' : lastMessage?.error && !lastMessage.cancelled ? '执行失败' : '';
+    const projectName = appState?.projects?.find(project => project.id === chat.projectId)?.name;
+    const description = [projectName, status, chat.unreadResult && '未读'].filter(Boolean).join(' · ');
+    const preview = { kind: 'chat', title: chat.title, project: projectName,
+      time: Number.isFinite(Date.parse(chat.updatedAt)) ? new Date(chat.updatedAt).toLocaleString('zh-CN') : '', status };
+    return <div className={'sidebar-conversation-row' + (sidebar.drag?.id === chat.id ? ' is-dragging' : '')} key={chat.id}
+      onPointerEnter={event => sidebar.showPreview(event, preview)} onPointerLeave={sidebar.hidePreview} onClickCapture={sidebar.captureClick}>
+      <button type="button" data-chat-id={nested ? undefined : chat.id} data-project-chat-id={nested ? chat.id : undefined}
+        className={(nested ? 'reference-project-chat' : 'recent-item') + (chat.id === selectedChatId ? ' active' : '')}
+        title={[chat.title, description].filter(Boolean).join('\n')} aria-description={description || undefined} aria-current={chat.id === selectedChatId ? 'true' : undefined}
+        onPointerDown={event => sidebar.startDrag(event, chat, !request && !chat.running && !chat.teamTask && !storageBusy && !attachmentLoading)}
+        onDragStart={event => event.preventDefault()}
+        onFocus={event => sidebar.showPreview(event, preview)} onBlur={sidebar.hidePreview}
+        onClick={() => selectConversation(chat.id)} onContextMenu={event => openContextMenu(event, 'chat', chat.id)}
+        onKeyDown={event => contextKeys(event, 'chat', chat.id)}>
+        <span>{chat.title}</span>
+        {chat.pinned && <Pin size={13} aria-label="已置顶" />}
+        {status === '正在运行' ? <LoaderCircle size={13} className="spin" aria-label={status} />
+          : status === '已暂停' ? <Pause size={13} aria-label={status} />
+          : status && <CircleAlert size={13} className={status === '执行失败' ? 'sidebar-chat-error' : 'sidebar-chat-waiting'} aria-label={status} />}
+        {chat.unreadResult && <i className="chat-unread-dot" role="img" aria-label="未读" />}
+      </button>
+      <button type="button" className="sidebar-conversation-quick icon-button" aria-label={(chat.pinned ? '取消置顶 ' : '置顶 ') + chat.title}
+        onClick={() => chatAction('pin', chat.id).catch(error => showNotice(readableError(error)))}><Pin size={14} aria-hidden="true" /></button>
+      <button type="button" className="sidebar-conversation-quick icon-button" aria-label={'归档 ' + chat.title} disabled={Boolean(request || chat.running)}
+        onClick={() => chatAction('archive', chat.id).catch(error => showNotice(readableError(error)))}><Archive size={14} aria-hidden="true" /></button>
+      <button type="button" className="sidebar-conversation-more icon-button" aria-label={'会话选项 ' + chat.title}
+        aria-haspopup="menu" onClick={event => openContextMenu(event, 'chat', chat.id)}><Ellipsis size={15} aria-hidden="true" /></button>
+    </div>;
+  };
+
   return (
-    <PlainTextEditor.Provider value={preferences.plainTextEditor !== false}>
-    <div inert={storageBusy || Boolean(actionDialog)} className={'app-shell reference-shell has-desktop-menu ' + (railCollapsed ? 'rail-collapsed ' : '') + (!navigationPanelVisible ? 'navigation-panel-hidden ' : '') + (browserOpen ? 'has-browser ' : '') + (browserExpanded ? 'browser-expanded ' : '') + (activeView === 'settings' ? 'settings-open ' : '') + (!preferences.showEditorStatusBar ? 'hide-editor-statusbar' : '')} {...appearance.attributes} style={{
+    <ComposerEditorSettings.Provider value={{ plain: preferences.plainTextEditor !== false, spellCheck: preferences.chatSpellCheck !== false }}>
+    <div inert={storageBusy || Boolean(actionDialog)} data-workbench-view={activeView} className={'app-shell reference-shell has-desktop-menu ' + (railCollapsed ? 'rail-collapsed ' : '') + (!navigationPanelVisible ? 'navigation-panel-hidden ' : '') + (browserOpen ? 'has-browser ' : '') + (browserExpanded ? 'browser-expanded ' : '') + (activeView === 'settings' ? 'settings-open ' : '') + (!preferences.showEditorStatusBar ? 'hide-editor-statusbar' : '')} {...appearance.attributes} style={{
       ...appearance.style,
       '--browser-panel-width': (panelWidth ?? preferences.browserPanelWidth ?? 400) + 'px',
     }}>
 
       <AppMenuBar onAction={runMenuAction} onOpenChange={setDesktopMenuOpen} shortcuts={shortcutBindings} disabled={storageBusy || Boolean(actionDialog)}
-        sidebarExpanded={!railCollapsed && navigationPanelVisible} sidebarAvailable={activeView !== 'settings' && !browserExpanded && !(browserOpen && narrowWorkbench)}
+        sidebarExpanded={!railCollapsed} sidebarAvailable={activeView !== 'settings' && !browserExpanded && !(browserOpen && narrowWorkbench)}
         canGoBack={!attachmentLoading && !settingsDialogOpen && Boolean(findLocation(navigation, -1, canVisitLocation))}
         canGoForward={!attachmentLoading && !settingsDialogOpen && Boolean(findLocation(navigation, 1, canVisitLocation))} />
         {workbenchHelp && <WorkbenchHelpDialog key={workbenchHelp.action} {...workbenchHelp} version={appState?.version || "—"} onClose={() => setWorkbenchHelp(null)} />}
         {preferences.confettiEffects === true && confettiBurst > 0 && <WorkbenchConfetti key={confettiBurst} />}
-      <aside className="rail" id="workbench-sidebar" inert={railCollapsed || !navigationPanelVisible}>
+      {compactNavigation && compactRailOpen && <div className="compact-navigation-backdrop" aria-hidden="true" onClick={() => setCompactRailOpen(false)} />}
+      <aside ref={compactRailRef} className="rail" id="workbench-sidebar" inert={railCollapsed}
+        role={compactNavigation && compactRailOpen ? 'dialog' : undefined} aria-modal={compactNavigation && compactRailOpen || undefined} aria-label="工作台导航">
         <div className="brand-row">
-          <WorkspaceSwitcher icon={appIcon} projects={appState?.projects} activeId={appState?.activeProjectId ?? ''}
+          <WorkspaceSwitcher projects={appState?.projects} activeId={appState?.activeProjectId ?? ''}
             disabled={!library || attachmentLoading || storageBusy} onSelect={switchWorkspace} />
           <button className="icon-button reference-notifications" aria-label="查看任务与未读聊天" title="任务与未读聊天" onClick={() => navigateView('recent')}><Bell size={16}/>{(library?.conversations||[]).some(c=>c.unreadResult)&&<i className="chat-unread-dot"/>}</button>
           <button className="icon-button" aria-label="搜索工具与聊天" title="搜索" onClick={() => setCommandOpen(true)}><Search size={16}/></button>
         </div>
         <button type="button" className="reference-new-chat" aria-label="新聊天" disabled={attachmentLoading||storageBusy||!library||draftSubmitting} onClick={newConversation}><SquarePen size={16}/><span>新聊天</span></button>
-        <SidebarFeatureNavigation onCommand={() => setCommandOpen(true)} activeView={activeView} onView={navigateView} entries={NAVIGATION} browserOpen={browserOpen} onBrowser={toggleBrowser} onReveal={revealWorkspace} />
-
-        <button className="rail-command-search shell-secondary-entry" title={`搜索工具与聊天（${formatShortcut(shortcutBindings.commandPalette)}）`} aria-label="搜索工具与聊天" onClick={() => setCommandOpen(true)}><Search size={17} /><span>搜索工具与聊天</span><kbd>{formatShortcut(shortcutBindings.commandPalette)}</kbd></button>
-        <nav className="workbench-primary-nav shell-secondary-entry" aria-label="工作台功能">{NAVIGATION.filter((item) => ['desktop', 'tasks', 'plugins', 'skills', 'tools'].includes(item.id)).map(({ id, label, icon: Icon }) => <button key={id} className={'nav-item ' + (activeView === id ? 'active' : '')} title={label} aria-label={label} aria-current={activeView === id ? 'page' : undefined} onClick={() => navigateView(id)}><Icon size={18} /><span>{label}</span></button>)}</nav>
+        {navigationPanelVisible && <SidebarFeatureNavigation activeView={activeView} onView={navigateView} entries={NAVIGATION} />}
         <div className="rail-section-head project-section-heading"><span>项目</span><button className="icon-button small" aria-label="创建项目" title="创建项目" disabled={draftSubmitting} onClick={() => openProjectDialog()}><Plus size={15} /></button></div>
         <div className="recent-list project-list" aria-label="项目列表">
-          {sortedProjects.filter((project) => Boolean(project.archivedAt) === showArchivedProjects).map((project) => <React.Fragment key={project.id}><button data-project-id={project.id} className={'recent-item project-item '+(project.id===sidebarProjectId?'active ':'')+(project.archivedAt?'archived':'')}
-            onClick={() => { if(project.archivedAt) { showNotice('右键点击可恢复已归档项目'); return; } selectProject(project.id); navigateView('assistant'); }} onContextMenu={e=>openContextMenu(e,'project',project.id)} onKeyDown={e=>contextKeys(e,'project',project.id)} title={project.path} aria-current={project.id===sidebarProjectId?'true':undefined}>
-            <FolderOpen size={16}/><span>{project.name}</span>{project.pinned&&<Pin size={14}/>} {project.unread&&<i className="chat-unread-dot" aria-label="未读项目"/>}{project.id===sidebarProjectId&&<Check size={14}/>}
-          </button>{!project.archivedAt && !railCollapsed && <div className="reference-project-chats">{activeConversations.filter(chat=>chat.projectId===project.id).sort((a,b)=>String(b.updatedAt||'').localeCompare(String(a.updatedAt||''))).slice(0,3).map(chat=><button type="button" key={chat.id} data-project-chat-id={chat.id} className={'reference-project-chat '+(chat.id===selectedChatId?'active':'')} onClick={()=>selectConversation(chat.id)} onContextMenu={event=>openContextMenu(event,'chat',chat.id)} onKeyDown={event=>contextKeys(event,'chat',chat.id)} title={chat.title} aria-current={chat.id===selectedChatId?'true':undefined}><span>{chat.title}</span>{chat.running&&<LoaderCircle size={12} className="spin"/>}{chat.unreadResult&&<i className="chat-unread-dot"/>}</button>)}</div>}</React.Fragment>)}
+          {sortedProjects.filter(project => Boolean(project.archivedAt) === showArchivedProjects).map(project => {
+            const chats = sidebarRecents.filter(chat => chat.projectId === project.id);
+            const open = !collapsedProjects.has(project.id) && !project.archivedAt;
+            const showAll = expandedProjectLists.has(project.id);
+            const listId = 'sidebar-project-' + project.id;
+            return <div className={'sidebar-project' + (sidebar.drag?.target === project.id ? ' is-drop-target' : '')} key={project.id}
+              data-sidebar-drop={project.id} data-drop-disabled={Boolean(project.archivedAt)}>
+              <div className="sidebar-project-row"
+                onPointerEnter={event => sidebar.showPreview(event, { kind: 'project', id: project.id, title: project.name, path: project.path,
+                  count: chats.length })} onPointerLeave={sidebar.hidePreview}>
+                <button type="button" data-project-id={project.id} className={'recent-item project-item ' + (project.id === sidebarProjectId ? 'active ' : '') + (project.archivedAt ? 'archived' : '')}
+                  onClick={() => { if (project.archivedAt) { showNotice('右键点击可恢复已归档项目'); return; } selectProject(project.id); navigateView('assistant'); }}
+                  onContextMenu={event => openContextMenu(event, 'project', project.id)} onKeyDown={event => contextKeys(event, 'project', project.id)}
+                  title={project.path} aria-description={project.path} aria-current={project.id === sidebarProjectId ? 'true' : undefined}>
+                  <FolderOpen size={16} aria-hidden="true" /><span>{project.name}</span>
+                  {project.pinned && <Pin size={13} aria-label="已置顶" />}
+                  {project.unread && <i className="chat-unread-dot" role="img" aria-label="未读项目" />}
+                </button>
+                {!project.archivedAt && chats.length > 0 && <button type="button" className="icon-button sidebar-project-toggle"
+                  aria-label={(open ? '收起 ' : '展开 ') + project.name + ' 的聊天'} aria-expanded={open} aria-controls={listId}
+                  onClick={() => toggleProjectList(setCollapsedProjects, project.id)}><ChevronDown size={14} aria-hidden="true" /></button>}
+              </div>
+              {!project.archivedAt && chats.length > 0 && <div className="reference-project-chats" id={listId} hidden={!open}>
+                {(showAll ? chats : chats.slice(0, 3)).map(chat => sidebarChatRow(chat, true))}
+                {chats.length > 3 && <button type="button" className="sidebar-show-chats" aria-expanded={showAll}
+                  onClick={() => toggleProjectList(setExpandedProjectLists, project.id)}>{showAll ? '收起更多聊天' : '查看更多聊天'}</button>}
+              </div>}
+            </div>;
+          })}
           {!(appState?.projects||[]).some(p=>Boolean(p.archivedAt)===showArchivedProjects)&&<div className="rail-empty">{showArchivedProjects?'没有已归档项目':'暂无项目'}</div>}
           {(showArchivedProjects || (appState?.projects || []).some(p => Boolean(p.archivedAt))) && <button className="project-archive-toggle" aria-label={showArchivedProjects?'返回项目列表':'查看已归档项目'} onClick={()=>setShowArchivedProjects(v=>!v)}><Archive size={14}/>{showArchivedProjects?'返回项目':'已归档项目'}</button>}
         </div>
 
-        <ChatRuns requests={liveRequests} conversations={library?.conversations || []} projects={appState?.projects || []} activeId={selectedChatId} collapsed={railCollapsed} onSelect={selectConversation} onStop={cancelRequest} />
+        <div data-sidebar-drop="" className={'sidebar-recent-group' + (sidebar.drag?.target === '' ? ' is-drop-target' : '')}>
         <div className="rail-section-head recent-section-heading"><span>最近</span><button className="icon-button small" aria-label="新建对话" title="新建对话" onClick={newProjectlessConversation} disabled={attachmentLoading || storageBusy || !library || draftSubmitting}><Plus size={15} /></button></div>
         <div className="recent-list" aria-label="最近对话">
-          {sidebarRecents.slice(0,12).map(chat=><button key={chat.id} data-chat-id={chat.id} className={'recent-item '+(chat.id===selectedChatId?'active':'')} onClick={()=>selectConversation(chat.id)} onContextMenu={e=>openContextMenu(e,'chat',chat.id)} onKeyDown={e=>contextKeys(e,'chat',chat.id)} title={chat.title} aria-current={chat.id===selectedChatId?'true':undefined}><MessageSquare size={15}/><span>{chat.title}</span>{chat.pinned&&<Pin size={14}/>} {chat.unreadResult&&<i className="chat-unread-dot" title="未读聊天" aria-label="未读聊天"/>}</button>)}
+          {sidebarRecents.map(chat => sidebarChatRow(chat))}
           {!sidebarRecents.length && <div className="rail-empty">暂无最近对话</div>}
         </div>
+        </div>
         <div className="rail-spacer" />
-        <button type="button" className="rail-settings-entry" aria-label="设置" aria-current={activeView === 'settings' ? 'page' : undefined} onClick={() => navigateView('settings')}><Settings size={16} aria-hidden="true"/><span>设置</span></button>
+        <button type="button" className="rail-settings-entry settings-activity" aria-label="设置" aria-current={activeView === 'settings' ? 'page' : undefined} onClick={() => navigateView('settings')}><Settings size={16} aria-hidden="true"/><span>设置</span></button>
       </aside>
+      {sidebar.preview && !sidebar.drag && <div className="sidebar-hover-card" role="tooltip"
+        style={{ left: sidebar.preview.left, top: sidebar.preview.top }} onPointerEnter={sidebar.keepPreview} onPointerLeave={sidebar.hidePreview}>
+        <strong>{sidebar.preview.title}</strong>
+        {sidebar.preview.kind === 'project' ? <>
+          <span>{sidebar.preview.count} 个聊天</span>
+          <span>{projectPreviewInfo?.id !== sidebar.preview.id ? '正在读取仓库…' : projectPreviewInfo.error ? '仓库信息暂不可用'
+            : projectPreviewInfo.repository ? [projectPreviewInfo.repository, projectPreviewInfo.branch].filter(Boolean).join(' · ') : '本地项目'}</span><code>{sidebar.preview.path}</code>
+          <button type="button" className="text-tool" onClick={() => {
+            setActionDialog({ type: 'rename', kind: 'project', id: sidebar.preview.id, value: sidebar.preview.title, description: '编辑项目名称。' });
+            sidebar.hidePreview();
+          }}><PencilLine size={14} />编辑项目</button>
+        </> : <>
+          {sidebar.preview.project && <span>{sidebar.preview.project}</span>}
+          {sidebar.preview.time && <time>{sidebar.preview.time}</time>}
+          {sidebar.preview.status && <span>{sidebar.preview.status}</span>}
+        </>}
+      </div>}
+      {sidebar.drag && <div className="sidebar-drag-preview" aria-hidden="true" data-invalid={sidebar.drag.invalid}
+        style={{ left: Math.max(8, Math.min(sidebar.drag.x + 14, window.innerWidth - 260)), top: Math.min(sidebar.drag.y + 12, window.innerHeight - 52) }}>
+        <MessageSquare size={15} /> <span>{sidebar.drag.title}</span>
+        {sidebar.drag.invalid && <CircleAlert size={14} />}
+      </div>}
 
       <main className="main-panel">
-        <header className={'topbar' + (activeView === 'assistant' ? ' task-topbar' : '')}>
-          <div className="breadcrumb">{activeView === 'assistant' ? !chatDraft && <><FolderClosed size={14} aria-hidden="true" /><strong title={currentChat?.title || currentProjectName}>{messages.length ? currentChat?.title : currentProjectName}</strong></> : <><span>工作台</span><ChevronRight size={14} /><strong>{currentTitle}</strong>{activeFile && activeView === 'files' && <><ChevronRight size={14} /><span className="breadcrumb-file">{activeFile.split(/[\\/]/).pop()}</span>{fileDirty && <i className="dirty-dot" />}</>}</>}</div>
+        {activeView !== 'settings' && <header className={'topbar' + (activeView === 'assistant' ? ' task-topbar' : '')}>
+          <div className="breadcrumb">{activeView === 'assistant' ? currentChat && !chatDraft && <button type="button" className="chat-title-trigger"
+            aria-label="聊天选项" aria-haspopup="menu" aria-expanded={contextTarget?.variant === 'header'}
+            title={currentChat.title || currentProjectName} disabled={storageBusy || attachmentLoading}
+            onClick={event => openContextMenu(event, 'chat', currentChat.id, 'header')}
+            onKeyDown={event => { if (event.key === 'ArrowDown') openContextMenu(event, 'chat', currentChat.id, 'header'); }}>
+            <strong>{messages.length ? currentChat.title : currentProjectName}</strong><ChevronDown size={14} aria-hidden="true" />
+          </button> : <><span>工作台</span><ChevronRight size={14} /><strong>{currentTitle}</strong>{activeFile && activeView === 'files' && <><ChevronRight size={14} /><span className="breadcrumb-file">{activeFile.split(/[\\/]/).pop()}</span>{fileDirty && <i className="dirty-dot" />}</>}</>}</div>
           <div className="topbar-actions">
-            {activeView === 'settings' && <button type="button" className="icon-button" aria-label="返回聊天" title="返回聊天" onClick={() => navigateView('assistant')}><ArrowLeft size={17} /></button>}
             {!['assistant', 'settings'].includes(activeView) && preferences.showBottomPanelControl !== false && <button type="button" className="icon-button bottom-panel-toggle" aria-label="底部面板" title="底部面板" aria-expanded={bottomDock.open} onClick={toggleBottomDock}><PanelBottom size={17} /></button>}
-            <span className={`top-status ${apiState === 'connected' ? 'is-online' : apiState === 'unavailable' ? 'is-warning' : ''}`}><span className="status-dot" />{appState?.localModelActive && appState.localModelAvailable ? '本地模型' : apiStateLabel(apiState, appState?.hasCredential)}</span>
-            <span className={`history-save-state ${historyStatus === 'error' ? 'error' : ''}`} role="status">{historyStatus === 'saved' ? '已保存到本机' : historyStatus === 'error' ? '对话保存异常' : historyStatus === 'saving' ? '正在保存…' : '正在读取…'}</span>
+            {apiState === 'unavailable' && <span className={`top-status ${apiState === 'connected' ? 'is-online' : apiState === 'unavailable' ? 'is-warning' : ''}`}><span className="status-dot" />{appState?.localModelActive && appState.localModelAvailable ? '本地模型' : apiStateLabel(apiState, appState?.hasCredential)}</span>}
+            {['error', 'saving'].includes(historyStatus) && <span className={`history-save-state ${historyStatus === 'error' ? 'error' : ''}`} role="status">{historyStatus === 'saved' ? '已保存到本机' : historyStatus === 'error' ? '对话保存异常' : historyStatus === 'saving' ? '正在保存…' : '正在读取…'}</span>}
             {activeView === 'assistant' && currentChat && !chatDraft && <>
               {taskResults && <button type="button" className="icon-button task-results-toggle" aria-label="查看任务结果" title="查看任务结果" aria-controls="browser-tab-content" onClick={openTaskResults}><Files size={15} aria-hidden="true" />结果</button>}
-              <button type="button" className="icon-button" aria-label="聊天选项" title="聊天选项" aria-haspopup="menu" aria-expanded={contextTarget?.variant === 'header'} disabled={storageBusy || attachmentLoading} onClick={event => openContextMenu(event, 'chat', currentChat.id, 'header')} onKeyDown={event => { if (event.key === 'ArrowDown') openContextMenu(event, 'chat', currentChat.id, 'header'); }}><Ellipsis size={15} aria-hidden="true" /></button>
-              <ChatSummaryPanel key={currentChat.id} conversationId={currentChat.id} messages={messages} open={summaryOpen} pinned={summaryPinned} onToggle={previewChatSummary} onDismiss={dismissChatSummary} onLocate={(id) => messageTimelineRef.current?.locateMessage(id)} canAddSource={canShareContext && !sending && !attachmentLoading && !storageBusy} onAddSource={() => attachmentInputRef.current?.click()} canCreateOutput={canCreateSummaryOutput} onCreateOutput={createSummaryOutput} />
+              <ChatSummaryToggle open={summaryOpen} pinned={summaryPinned} onToggle={previewChatSummary} />
             </>}
             <button type="button" className="icon-button browser-toggle" title={browserOpen ? '隐藏标签工作台' : '展开标签工作台'} aria-label={browserOpen ? '隐藏第三工作台' : '打开第三工作台'} aria-pressed={browserOpen} onClick={toggleBrowser}><PanelRight size={activeView === 'assistant' ? 15 : 20} aria-hidden="true" /></button>
           </div>
-        </header>
+        </header>}
 
         {activeView === 'assistant' && (
+          <div className={'conversation-layout' + (summaryOpen && !chatDraft ? ' has-summary' : '')}>
           <section className={`assistant-view task-chat-view ${messages.length === 0 ? 'assistant-view-empty' : ''}`} onDragEnter={(event) => fileDrag(event, 'enter')} onDragOver={(event) => fileDrag(event, 'over')} onDragLeave={(event) => fileDrag(event, 'leave')} onDrop={(event) => fileDrag(event, 'drop')}>
             {fileDragActive && <div className="chat-file-drop-overlay" role="status"><strong>{!canShareContext ? '请先更改权限' : storageBusy ? '请等待聊天存储更新完成' : [...activeRequestsRef.current.values()].some(request => request.conversationId === currentChat?.id) ? '请等当前任务结束' : '松开即可添加'}</strong></div>}
-            <MessageTimeline ref={messageTimelineRef} conversationId={currentChat?.id} messages={displayMessages}>
+            <MessageTimeline ref={messageTimelineRef} conversationId={currentChat?.id} messages={displayMessages} positions={messagePositions.current}>
               {messages.length === 0 && !queuedMessages?.length ? (
-                <Dashboard draft={Boolean(chatDraft)} onScene={openHomeScene} projectName={currentProject?.name} onProject={currentProject ? revealWorkspace : undefined} onCalculator={openCalculator} showSuggestions={preferences.homeSuggestions} onSuggestion={(suggestion) => { setPrompt((current) => [current.trimEnd(), suggestion].filter(Boolean).join('\n\n')); requestAnimationFrame(() => composerInputRef.current?.focus()); }} />
+                <Dashboard draft={Boolean(chatDraft)} projectName={currentProject?.name} showSuggestions={preferences.homeSuggestions} onSuggestion={(suggestion) => { setPrompt((current) => [current.trimEnd(), suggestion].filter(Boolean).join('\n\n')); requestAnimationFrame(() => composerInputRef.current?.focus()); }} />
               ) : (
                 <div className="message-list">
                   {displayMessages.map((message, index) => (
@@ -3935,13 +4155,16 @@ function App() {
                       onEditCancel={() => setMessageEditor(null)}
                       onEditSubmit={action => sendMessage('', null, messageEditor.conversationId, action)}
                       onImplementPlan={implementablePlanId === message.id ? () => implementPlan(message.id).catch(error => showNotice(readableError(error))) : undefined}
-                      planDetails={implementablePlanId === message.id ? describePlan(planProposal, workspaceRoot) : null}
+                      planDetails={implementablePlanId === message.id && currentChat?.planMode ? describePlan(planProposal, workspaceRoot) : null}
                       canExecute={canShareContext && !composerPermissionError && composerPermissionPolicy?.sandboxMode !== 'read-only'}
                       actionsDisabled={sending || storageBusy || attachmentLoading || workflowBusy}
                       onTaskChangesUndo={refreshTaskResults}
+                      deliveryRevision={taskResultsRevision}
+                      deliveryWorkspace={composerInWorkspace ? workspaceRoot : null}
+                      artifactInvalid={Boolean(unavailableArtifacts.get(message.id)?.size)}
+                      onDeliveryFile={taskResults ? path => { requestTaskResults(currentChat.id, workspaceRoot, message.id, path); showContentTabs(); } : undefined}
                       onApplyCode={applyCodeToEditor}
                       onApproval={(id, allowed) => window.scodex.approveAgentCommand(id, allowed)}
-                      onAnswerQuestion={(questionId, answers) => window.scodex.answerQuestion({ requestId: message.id, conversationId: currentChat.id, questionId, answers })}
                       onOpenFile={openWorkspaceFile}
                       onMessagePath={openMessagePath}
                       onBrowser={() => runToolAction('browser')}
@@ -3959,6 +4182,8 @@ function App() {
               )}
             </MessageTimeline>
             <div className={'composer-area' + (chatDraft ? ' has-draft-scope' : '')}>
+              <ComposerQuestionDock conversationId={currentChat?.id} messages={messages} drafts={questionDrafts}
+                onAnswer={(requestId, questionId, answers) => window.scodex.answerQuestion({ requestId, conversationId: currentChat.id, questionId, answers })} />
               {currentChat?.goal && currentChat?.goalRun && <GoalRunStatusBar
                 goal={currentChat.goal}
                 goalRun={currentChat.goalRun}
@@ -3980,10 +4205,11 @@ function App() {
                 requireProject={Boolean(chatDraft.teamTask)} disabled={draftSubmitting || storageBusy || attachmentLoading} onProject={chooseDraftProject}
                 onCreate={trigger => openProjectDialog(chatDraft.id, trigger)} />}
               <div className="composer-status-row">
-                {!chatDraft && currentChat && <span className="composer-project-scope" title={currentProject?.path}
-                  aria-label="聊天所属项目">{currentProject?.name || '此计算机'}</span>}
                 {executorRouteStatus(currentRequest) && <span className="executor-switch-status" role="status">{executorRouteStatus(currentRequest)}</span>}
-                <ConversationContext key={currentChat?.id} messages={messages} showUsage={preferences.showContextWindowUsage !== false} />
+                <ConversationContext key={currentChat?.id} messages={messages} showUsage={preferences.showContextWindowUsage === true}
+                  draftText={prompt} draftAttachmentCount={attachments.length + imageAttachments.length + folderAttachments.filter(item => item.chatId === currentChat?.id).length}
+                  model={currentChat?.model || selectedModel || appState?.connection?.model}
+                  serviceId={currentChat?.modelServiceId || appState?.connection?.directory?.bindings?.[modelMode] || appState?.connection?.serviceId} />
               </div>
               <div className="composer-box">
                 <input ref={attachmentInputRef} type="file" multiple className="visually-hidden" aria-label="选择聊天附件" disabled={!canShareContext || storageBusy || attachmentLoading} onChange={(event) => { attachChatFiles(event.target.files); event.target.value = ''; }} />
@@ -4013,6 +4239,8 @@ function App() {
                   <ComposerTextarea
                     ref={composerInputRef}
                     value={prompt}
+                    skills={composerInWorkspace ? enabledSkills : []}
+                    onSkillMention={skill => selectSkill(skill, { toggle: false })}
                     commands={[
                       ['plan', '计划模式'], ['model', '选择模型'], ['reasoning', '回答深度'], ['goal', '持续目标'],
                       ['skill', '选择技能'], ['search', '搜索文件和聊天'], ['plugins', '插件中心'], ['memory', '学习记忆'],
@@ -4035,13 +4263,14 @@ function App() {
                       if (sending && queueByDefault !== reverseFollowUp) queueCurrentDraft();
                       else sendMessage().catch(error => showNotice(readableError(error)));
                     }}
-                    placeholder={chatDraft ? '输入消息' : '向 Scodex 发送消息'}
+                    placeholder={sending ? '补充当前任务…' : '输入消息'}
                     disabled={!currentChat || draftSubmitting}
                     rows={2}
                     aria-label="输入工作内容"
                   />
                   <DraftOptimizationButton optimization={draftOptimization} />
                 </div>
+                <DraftOptimizationPreview optimization={draftOptimization} />
                 <div className="composer-toolbar">
                   <div className="composer-tools">
                     <ComposerTools
@@ -4084,21 +4313,12 @@ function App() {
                       onChat={addChatContext}
                       onTool={runToolAction}
                       onView={navigateView}
+                      onContextPermission={changeContextPermission}
                       onPermission={changePermissionMode}
                     />
                   </div>
                   <div className="composer-submit">
                     <div className="composer-model-controls">
-                      {appState?.connection?.directory && !appState.localModelActive && !appState.taskIntentPreviewEnabled && !currentChat?.teamTask &&
-                        <button type="button" className="composer-role-button" disabled={storageBusy} onClick={() => {
-                          const picker = executionPickerRef.current;
-                          const roles = picker?.querySelector('.mc-chat-roles');
-                          if (!roles) return;
-                          picker.open = true;
-                          roles.open = true;
-                          roles.querySelector('summary')?.focus({ preventScroll: true });
-                          roles.scrollIntoView({ block: 'nearest' });
-                        }}><UsersRound size={14} aria-hidden="true" />本轮协作</button>}
                       <details ref={executionPickerRef} key={currentChat?.id} className="composer-execution-options"
                         onBlur={(event) => { if (!event.currentTarget.contains(event.relatedTarget)) event.currentTarget.open = false; }}
                         onKeyDown={(event) => {
@@ -4108,9 +4328,9 @@ function App() {
                           event.currentTarget.open = false;
                           event.currentTarget.querySelector('summary')?.focus({ preventScroll: true });
                         }}>
-                        <summary aria-label="模型与执行选项" aria-description={[selectedModel, REASONING_EFFORT_LABELS[reasoningEffort]].filter(Boolean).join("，") || undefined}
+                        <summary aria-label="模型与执行选项" aria-description={[automaticModel && !appState?.localModelActive ? "自动选路" : selectedModel, REASONING_EFFORT_LABELS[reasoningEffort]].filter(Boolean).join("，") || undefined}
                           title={currentRequest?.pendingModelMode ? '模型切换已排队；暂停时在恢复后接续' : '本轮执行'}>
-                          <span className="composer-model-preview">{modelAlias || selectedModel || '选择模型'}</span>
+                          <span className="composer-model-preview">{automaticModel && !appState?.localModelActive ? '自动' : modelAlias || selectedModel || '选择模型'}</span>
                           {reasoningEffort && <span className="composer-effort-preview">{REASONING_EFFORT_LABELS[reasoningEffort] || reasoningEffort}</span>}
                           {quickCollaborationByChat[currentChat?.id] && <span className="composer-effort-preview">{quickCollaborationByChat[currentChat.id].kind === 'review' ? '复核' : '对比'}</span>}
                           <ChevronDown size={14} aria-hidden="true" />
@@ -4119,10 +4339,10 @@ function App() {
                           modelArchitecture, selectChatExecution, automaticFallbackMode, availableReasoningEfforts, storageBusy }}
                           draft={{ prompt, modelSelection, workMode: currentChat?.planMode ? 'plan' : getChatOutput(currentChat?.draftOutputKind, prompt)?.mode || inferWorkMode(prompt),
                             images: imageAttachments, attachments, fileContext: formatAttachedContext(fileContext), fileContextMeta: fileContext?.fileContextMeta,
-                            hasImages: Boolean(imageAttachments.length || videoFormat.hasVideoAttachments(attachments)
-                              || canShareContext && currentChat?.messages?.some(item => item.role === 'user' && videoFormat.hasVideoAttachments(item.attachments))),
+                            hasImages: Boolean(imageAttachments.length || draftHasVideo), hasVideo: draftHasVideo,
                             droppedFolders: folderAttachments.filter(item => item.chatId === currentChat?.id),
-                            skillId: activeSkill?.id, execution: canShareContext, readOnly: composerPermissionPolicy?.sandboxMode === 'read-only' }}
+                            skillId: activeSkill?.id, replyTo: currentChat?.replyTo, messages, execution: canShareContext,
+                            readOnly: composerPermissionPolicy?.sandboxMode === 'read-only', permission: composerPermissionPolicy }}
                           quickCollaboration={quickCollaborationByChat[currentChat?.id]}
                           roleOverride={roleOverrides[currentChat?.id]}
                           setRoleOverride={value => currentChat && setRoleOverrides(current => {
@@ -4157,6 +4377,8 @@ function App() {
               </div>
             </div>
           </section>
+          {currentChat && !chatDraft && <ChatSummaryPanel key={currentChat.id} conversationId={currentChat.id} messages={messages} open={summaryOpen} onDismiss={dismissChatSummary} onLocate={(id) => messageTimelineRef.current?.locateMessage(id)} canAddSource={canShareContext && !sending && !attachmentLoading && !storageBusy} onAddSource={() => attachmentInputRef.current?.click()} canCreateOutput={canCreateSummaryOutput} onCreateOutput={createSummaryOutput} />}
+          </div>
         )}
 
         {activeView === 'desktop' && <DesktopWorkbenchPanel
@@ -4267,8 +4489,8 @@ function App() {
         {activeView === 'tools' && <ToolsPanel inventory={inventory} shortcuts={shortcutBindings} loading={inventoryBusy} error={inventoryError} onRefresh={refreshSkills} onAction={runToolAction} onRevealSource={(id) => window.scodex.revealCapabilitySource(id).catch((error) => showNotice(readableError(error)))} />}
         {activeView === 'tasks' && <ScheduledTasksPanel state={scheduledState} projects={appState?.projects || []} activeProjectId={appState?.activeProjectId || ''} backgroundBusy={scheduledBackgroundBusy} onBackground={setScheduledBackgroundEnabled} onRefresh={refreshScheduledTasks} onCreate={(input) => saveScheduledTask(input)} onUpdate={(id, input) => saveScheduledTask(input, id)} onRemove={removeScheduledTask} onEnable={setScheduledTaskEnabled} onRun={runScheduledTask} />}
         {activeView === 'team' && <TeamPanel onContinue={continueTeamTask} />}
-        {['plugins', 'skills', 'mcp'].includes(activeView) && <PluginCenterPanel key={activeView === 'mcp' ? 'mcp' : 'extensions'} section={activeView} skills={skills} plugins={plugins} preferences={preferences} projectId={composerProjectId} currentMode={composerMode} conversations={library?.conversations} selectedSkill={selectedSkill} activeSkill={activeSkill} onSelectSkill={setSelectedSkill} onToggleSkill={toggleSkill} onRefresh={refreshSkills} onInstallSkill={() => window.scodex.installSkill().then((installed) => installed && refreshSkills()).catch((error) => showNotice(readableError(error)))} onOpenConfig={() => window.scodex.openPluginConfig().catch((error) => showNotice(readableError(error)))} onUseSkill={selectSkill} onUseMcpContext={useMcpContext} />}
-        {activeView === 'settings' && <SettingsPanel onPreviewConfetti={previewConfetti} onAppSync={synchronizeApp} appSyncStatus={appSyncStatus} onImportClaude={importClaudeChats} onSyncClaude={syncClaudeChats} claudeSyncState={claudeSyncState} onOpenWorktree={openManagedWorktree} onOpenMini={() => openTargetWindow('chat', library?.activeId, 'mini')} onEnvironmentSaved={() => setEnvironmentRefreshKey(value => value + 1)} initialCategory={settingsSection} currentChat={currentChat} onModelConnectionSaved={modelConnectionSaved} onSupabaseSyncSaved={supabaseSyncSaved} onOpenSupabaseSync={openSupabaseSync} onModalChange={setSettingsDialogOpen} library={library} chatBusy={anySending || storageBusy} onManageChats={manageStoredChats} appState={appState} workspaceRoot={workspaceRoot} preferences={preferences} resolvedTheme={resolvedTheme} agentSettings={agentSettings} onPreference={savePreferences} onAgentSetting={saveAgentSettings} onPermissionMode={(mode) => changePermissionMode(mode, null)} onIntegrationUpdate={saveIntegrationConfig} onPluginEnabled={setCodexPluginEnabled} onConfigureConversationStorage={configureChatStorage} onOpenCodexConfig={(scope) => window.scodex.openCodexConfig(scope).catch((error) => showNotice(readableError(error)))} onDiagnoseCodex={() => window.scodex.diagnoseCodex()} onOpenCodexDiagnostic={() => window.scodex.openCodexDiagnostic().catch((error) => showNotice(readableError(error)))} onUpdateCodex={() => window.scodex.updateCodex()} onReinstallTools={() => window.scodex.reinstallWorkspaceTools()} onChooseWorkspace={handleChooseWorkspace} onReveal={revealWorkspace} onCopyPath={() => navigator.clipboard.writeText(workspaceRoot).then(() => showNotice('工作区路径已复制')).catch(() => showNotice('复制失败'))} onRefreshSkills={refreshSkills} skills={skills} inventory={inventory} connectionLabel={apiStateLabel(apiState, appState?.hasCredential)} onView={navigateView} />}
+        {['plugins', 'skills', 'mcp'].includes(activeView) && <PluginCenterPanel key={activeView === 'mcp' ? 'mcp' : 'extensions'} section={activeView} skills={skills} plugins={plugins} preferences={preferences} projectId={composerProjectId} currentMode={composerMode} conversations={library?.conversations} selectedSkill={selectedSkill} activeSkill={activeSkill} onSelectSkill={setSelectedSkill} onToggleSkill={toggleSkill} onRefresh={refreshSkills} onInstallSkill={() => window.scodex.installSkill().then((installed) => installed && refreshSkills()).catch((error) => showNotice(readableError(error)))} onUpdateSkill={updateSkill} onRemoveSkill={uninstallSkill} onOpenConfig={() => window.scodex.openPluginConfig().catch((error) => showNotice(readableError(error)))} onUseSkill={selectSkill} onUseMcpContext={useMcpContext} />}
+        {activeView === 'settings' && <SettingsPanel onPreviewConfetti={previewConfetti} onAppSync={synchronizeApp} appSyncStatus={appSyncStatus} onImportClaude={importClaudeChats} onSyncClaude={syncClaudeChats} claudeSyncState={claudeSyncState} onOpenWorktree={openManagedWorktree} onOpenMini={() => openTargetWindow('chat', library?.activeId, 'mini')} onEnvironmentSaved={() => setEnvironmentRefreshKey(value => value + 1)} initialCategory={settingsSection} currentChat={currentChat} onModelConnectionSaved={modelConnectionSaved} onSupabaseSyncSaved={supabaseSyncSaved} onOpenSupabaseSync={openSupabaseSync} onModalChange={setSettingsDialogOpen} library={library} chatBusy={anySending || storageBusy} onManageChats={manageStoredChats} appState={appState} workspaceRoot={workspaceRoot} preferences={preferences} resolvedTheme={resolvedTheme} agentSettings={agentSettings} onPreference={savePreferences} onAgentSetting={saveAgentSettings} onPermissionMode={(mode) => changePermissionMode(mode, null)} onIntegrationUpdate={saveIntegrationConfig} onBrowserCapture={captureCurrentWebpage} onPluginEnabled={setCodexPluginEnabled} onConfigureConversationStorage={configureChatStorage} onOpenCodexConfig={(scope) => window.scodex.openCodexConfig(scope).catch((error) => showNotice(readableError(error)))} onDiagnoseCodex={() => window.scodex.diagnoseCodex()} onOpenCodexDiagnostic={() => window.scodex.openCodexDiagnostic().catch((error) => showNotice(readableError(error)))} onUpdateCodex={() => window.scodex.updateCodex()} onReinstallTools={() => window.scodex.reinstallWorkspaceTools()} onChooseWorkspace={handleChooseWorkspace} onReveal={revealWorkspace} onCopyPath={() => navigator.clipboard.writeText(workspaceRoot).then(() => showNotice('工作区路径已复制')).catch(() => showNotice('复制失败'))} onRefreshSkills={refreshSkills} skills={skills} inventory={inventory} connectionLabel={apiStateLabel(apiState, appState?.hasCredential)} onView={navigateView} />}
         {(bottomDock.open || bottomDock.terminal) && <section className="workbench-bottom-dock" aria-label="底部面板" hidden={!bottomDock.open || activeView === 'settings'}>
           <div className="workbench-bottom-tabs" role="group" aria-label="底部面板标签">
             <button type="button" aria-pressed={bottomDock.kind === 'terminal'} onClick={() => showBottomDock('terminal')}>终端</button>
@@ -4280,7 +4502,7 @@ function App() {
         </section>}
       </main>
       {officeDocument && <DocumentPreview document={officeDocument} onClose={() => setOfficeDocument(null)} />}
-      {modelDialogOpen && <ModelConnectionDialog connection={appState?.cloudConnection || appState?.connection} onSaved={modelConnectionSaved} busy={storageBusy}
+      {modelDialogOpen && <ModelConnectionDialog connection={appState?.cloudConnection || appState?.connection} onSaved={modelConnectionSaved} busy={storageBusy} permission={composerPermissionPolicy}
         initialIntent={modelDialog} onUse={useConnection} onClose={closeModels} projectId={currentChat?.projectId ?? appState?.activeProjectId} />}
       {roleConfirmation && <RoleSendConfirmation confirmation={roleConfirmation} onClose={finishRoleConfirmation} />}
       <BrowserPanel onSupabaseConnected={supabaseProjectConnected} requestedTool={panelRequest} summaryPage={summaryPage} taskResults={taskResults} environmentRun={environmentRun} panelWidth={panelWidth ?? preferences.browserPanelWidth ?? 400} onWidthChange={setPanelWidth} onWidthCommit={(width) => { setPanelWidth(null); savePreferences({ browserPanelWidth: width }); }} preferences={preferences} onAiOpen={() => runToolAction('browser')}
@@ -4330,12 +4552,12 @@ function App() {
         <button type="button" onClick={() => useSelectedText('side')}><MessageSquare size={16} />在侧边聊天中提问</button>
       </div>}
     </div>
-      {contextTarget && <WorkspaceContextMenu key={contextTarget.kind+contextTarget.id} target={contextTarget} entries={contextEntries} theme={resolvedTheme} onAction={runContextAction} onClose={closeContextMenu}/ >}
-      {actionDialog && <WorkspaceActionDialog key={actionDialog.kind+actionDialog.id+actionDialog.type} state={actionDialog} theme={resolvedTheme} onClose={()=>{setActionDialog(null);requestAnimationFrame(()=>actionFocusRef.current?.focus?.());}} onChooseDirectory={()=>window.scodex.chooseExportDirectory()}
+      {contextTarget && <WorkspaceContextMenu key={contextTarget.kind+contextTarget.id} target={contextTarget} entries={contextEntries} appearance={appearance} onAction={runContextAction} onClose={closeContextMenu}/ >}
+      {actionDialog && <WorkspaceActionDialog key={actionDialog.kind+actionDialog.id+actionDialog.type} state={actionDialog} appearance={appearance} onClose={()=>{setActionDialog(null);requestAnimationFrame(()=>actionFocusRef.current?.focus?.());}} onChooseDirectory={()=>window.scodex.chooseExportDirectory()}
         onConfirm={async input=>{ if(actionDialog.type==='export') await exportChat(actionDialog.id,{directory:input.directory.trim(),format:input.format});
           else { await (actionDialog.kind==='chat'?chatAction(actionDialog.type,actionDialog.id,input.value):projectAction(actionDialog.type,actionDialog.id,input.value)); showNotice(actionDialog.type==='delete'?'已永久删除':'名称已更新'); } }}/ >}
       {storageBusy && <div className="storage-operation-overlay" role="status" aria-live="polite"><div><LoaderCircle size={23} className="spin" /><strong>正在更新聊天存储</strong><p>正在保存并核对聊天数据，请稍候…</p></div></div>}
-    </PlainTextEditor.Provider>
+    </ComposerEditorSettings.Provider>
   );
 
   function createBlankTable(kind = 'csv') {
@@ -4457,7 +4679,7 @@ function ComposerAttachments({ attachments, images, fileContext, folderAttachmen
         <img src={item.dataUrl} alt={item.name} /><button type="button" aria-label={`移除图片 ${item.name}`} onClick={remove(onRemoveImage, item)}><X size={13} aria-hidden="true" /></button><span title={item.name}>{item.name}</span>
       </div>;
       if (kind === 'folder') return <ChatFileCard key={cardKey} kind={kind} name={item.name} detail="文件夹"
-        description="发送时读取当前层级，聊天仅保留文件夹名称。" onRemove={remove(onRemoveFolder, item)} />;
+        description="发送时读取清单及受限 Markdown/TXT 正文，聊天仅保留文件夹名称。" onRemove={remove(onRemoveFolder, item)} />;
       if (kind === 'context') return <ChatFileCard key={cardKey} kind={kind} name={attachedContextName(item)}
         detail={`${attachedContextLabel(item)}${item.truncated ? ' · 已截断' : ''}`} onRemove={remove(onRemoveContext, item)} />;
       if (item.kind === 'video') return <ChatFileCard key={cardKey} kind="video" name={item.name} detail={videoDetails(item)}
@@ -4492,7 +4714,32 @@ function AnswerActions({ children }) {
   </details>;
 }
 
-export function MessageBubble({ message, dayMarker, conversationId, copied, onCopy, onFork, onReply, onRetry, onRepair, modelServiceName, openTurnUsage, onStopAuxiliary, onContinue, folderReplayNeeded, onApplyCode, onApproval, onAnswerQuestion, onOpenFile, onMessagePath, onBrowser, onServices, onVisualizationState, onVisualizationFollowUp, onEdit, onImplementPlan, planDetails, canExecute = false, editRequest, onEditCancel, onEditSubmit, actionsDisabled, steeringEntry, onWithdrawSteering, onTaskChangesUndo }) {
+function UserMessageText({ text, onPath }) {
+  if (text.length <= 1500 && text.split('\n', 19).length < 19) {
+    return <div className="user-message-content"><MessagePaths text={text} onPath={onPath} /></div>;
+  }
+  const preview = Array.from(text.slice(0, 480)).slice(0, 240).join('').trimEnd();
+  return <details className="user-message-content message-long-text">
+    <summary><span className="message-long-preview">{preview}…</span><span className="message-long-expand">展开全文</span><span className="message-long-collapse">收起全文</span></summary>
+    <div><MessagePaths text={text} onPath={onPath} /></div>
+  </details>;
+}
+
+export function MessageBubble({ message, dayMarker, conversationId, copied, onCopy, onFork, onReply, onRetry, onRepair, modelServiceName, openTurnUsage, onStopAuxiliary, onContinue, folderReplayNeeded, onApplyCode, onApproval, onOpenFile, onMessagePath, onBrowser, onServices, onVisualizationState, onVisualizationFollowUp, onEdit, onImplementPlan, planDetails, canExecute = false, editRequest, onEditCancel, onEditSubmit, actionsDisabled, steeringEntry, onWithdrawSteering, onTaskChangesUndo,
+  onDeliveryFile, deliveryRevision, deliveryWorkspace, artifactInvalid }) {
+  const [loadedChange, setLoadedChange] = useState(null);
+  const changeId = !message.pending && message.delivery && message.fileChanges?.id;
+  const changeKey = changeId ? JSON.stringify([changeId, conversationId, deliveryWorkspace, deliveryRevision]) : '';
+  useEffect(() => {
+    if (!changeKey || !deliveryWorkspace) return;
+    let active = true;
+    const pending = window.scodex
+      ? window.scodex.taskChangeDetails(changeId, conversationId, { summaryOnly: true, workspaceRoot: deliveryWorkspace })
+      : window.scodexWindow.action({ type: 'change-details', changeId, summaryOnly: true });
+    pending.then(value => { if (active) setLoadedChange({ key: changeKey, value }); },
+      () => { if (active) setLoadedChange({ key: changeKey, value: { unavailable: true } }); });
+    return () => { active = false; };
+  }, [changeKey]);
   if (message.role === 'user') return <>
     {dayMarker && <div className="message-day-marker"><time dateTime={dayMarker.dateTime}>{dayMarker.label}</time></div>}
     <article data-message-id={message.id} className={'user-message' + (dayMarker ? ' user-message-day-start' : '') + (message.images?.length ? ' user-message-with-images' : '') + (editRequest ? ' user-message-editing' : '')}>
@@ -4502,7 +4749,7 @@ export function MessageBubble({ message, dayMarker, conversationId, copied, onCo
       </div>}
       <MessageAttachments message={message} />
       {message.replyTo && <div className="message-reply-reference"><Reply size={13} aria-hidden="true" /><span>回复{message.replyTo.role === 'user' ? '用户消息' : '助手消息'} · {message.replyTo.excerpt}</span></div>}
-      {editRequest ? <InlineMessageEditor request={editRequest} disabled={actionsDisabled} onSubmit={onEditSubmit} onClose={onEditCancel} /> : message.content && <div className="user-message-content"><MessagePaths text={message.content} onPath={onMessagePath} /></div>}
+      {editRequest ? <InlineMessageEditor request={editRequest} disabled={actionsDisabled} onSubmit={onEditSubmit} onClose={onEditCancel} /> : message.content && <UserMessageText text={message.content} onPath={onMessagePath} />}
       {message.skillName && <div className="user-message-meta"><span className="message-context"><BookOpen size={12} />{message.skillName}</span></div>}
       {!editRequest && <div className="user-message-actions">
         {onReply && <button className="icon-button small user-message-reply" aria-label="回复此消息" title="回复此消息" disabled={actionsDisabled} onClick={onReply}><Reply size={14}/></button>}
@@ -4513,39 +4760,53 @@ export function MessageBubble({ message, dayMarker, conversationId, copied, onCo
     </article>
   </>;
 
+  const change = loadedChange?.key === changeKey ? loadedChange.value : message.fileChanges;
+  const awaitingReview = message.turnExecution?.roleCollaboration?.requiredReview;
+  const auxiliariesRunning = message.turnExecution?.roleCollaboration?.pending || message.turnExecution?.collaboration?.status === 'running';
+  const useProcessSummary = hasFinalAnswerBoundary(message) || Boolean(message.delivery && !message.error && !message.cancelled);
+  const isSettledAttention = !message.pending && (message.error || message.cancelled || message.resumable);
+  const implementPlanButton = onImplementPlan && <button className="text-tool implement-plan" aria-label="按此计划执行" disabled={actionsDisabled || !canExecute}
+      title={canExecute ? '确认此方案并按当前权限实施和验证' : '请核对项目执行权限'} onClick={onImplementPlan}>
+      <Play size={15} />按此计划执行
+    </button>;
   return <article data-message-id={message.id} className="assistant-message"><div className="assistant-message-mark"><Sparkles size={15} /></div><div className="assistant-message-main"><div className="assistant-message-label">{message.model || '助手'}</div>
     <AssistantTranscript message={message} onPath={onMessagePath} onApplyCode={onApplyCode} onApproval={onApproval} onOpenFile={onOpenFile} onBrowser={onBrowser} onServices={onServices}
-      question={message.pending && message.inputQuestion && onAnswerQuestion && <InputQuestion key={message.inputQuestion.id} request={message.inputQuestion} onAnswer={onAnswerQuestion} />}
+      workspaceRoot={deliveryWorkspace} onDeliveryFile={onDeliveryFile} deliveryChange={change} artifactInvalid={artifactInvalid}
+      details={(message.turnExecution || !message.pending && message.fileChanges) && <>
+        {!message.pending && message.fileChanges && <TaskFileChanges record={message.fileChanges} conversationId={conversationId} disabled={actionsDisabled} onUndo={onTaskChangesUndo} />}
+        {message.turnExecution && <TurnExecution record={message.turnExecution} context={message.contextUsage} serviceName={modelServiceName}
+          openUsage={openTurnUsage} stopAuxiliary={!message.pending ? onStopAuxiliary : undefined} />}
+      </>}
+      auxiliaryNotice={!message.pending && (auxiliariesRunning || awaitingReview) && <div className="delivery-auxiliary" role="status">
+        <span>{awaitingReview ? '必需复核待验收' : '辅助角色仍在运行'}</span>
+        {auxiliariesRunning && onStopAuxiliary && <button className="text-tool" type="button" onClick={onStopAuxiliary}>停止辅助角色</button>}
+      </div>}
       renderResult={(operation) => ['visualize_render', 'takeover_visualize_render'].includes(operation.name) && operation.status === 'succeeded' && operation.visualization && <VisualizationFrame visualization={operation.visualization}
         onStateChange={(id, widgetState) => onVisualizationState?.(message.id, id, widgetState)}
         onFollowUp={(text) => onVisualizationFollowUp?.(text, conversationId)} />} />
-    {!message.pending && message.fileChanges && <TaskFileChanges record={message.fileChanges} conversationId={conversationId} disabled={actionsDisabled} onUndo={onTaskChangesUndo} />}
     {message.error && !(message.contextAction && message.operations?.some(item => item.name === 'context_compaction' && item.status === 'failed'))
       && <div className="message-error"><CircleAlert size={16} /><span>{message.error}</span>
         {onRepair && <button type="button" className="repair-connection" disabled={actionsDisabled} onClick={onRepair}>修复连接</button>}</div>}
-    {message.turnExecution && <TurnExecution record={message.turnExecution} context={message.contextUsage} serviceName={modelServiceName}
-      openUsage={openTurnUsage} stopAuxiliary={!message.pending ? onStopAuxiliary : undefined} />}
     {message.cancelled && onContinue && <div className="cancelled-label">可以接续此任务。</div>}
     {folderReplayNeeded && <div className="cancelled-label">{FOLDER_REPLAY_MESSAGE}</div>}
-    {onImplementPlan && <section className="plan-review" aria-label="审阅执行计划">
+    {planDetails && implementPlanButton && <section className="plan-review" aria-label="审阅执行计划">
       <dl>
         <dt>目标目录</dt><dd>{planDetails?.workspaceRoot || '当前工作区'}</dd>
         <dt>资料</dt><dd>{planDetails?.sources.join('、') || '当前对话中已确认的要求'}</dd>
-        <dt>产物</dt><dd>{planDetails?.outputs.join('、') || '以计划正文与实际操作为准'}</dd>
       </dl>
-      <button className="text-tool implement-plan" aria-label="按此计划执行" disabled={actionsDisabled || !canExecute}
-        title={canExecute ? '确认此方案并按当前权限实施和验证' : '请核对项目执行权限'} onClick={onImplementPlan}>
-        <Play size={15} />按此计划执行
-      </button>
+      {implementPlanButton}
     </section>}
-    {!message.pending && <div className="message-actions" data-outcome={message.error || message.cancelled ? 'attention' : 'complete'}>
-      {message.content && <button className="icon-button small" title="复制回答" aria-label="复制回答" onClick={onCopy}>{copied ? <Check size={14} /> : <Copy size={14} />}</button>}
+    {!message.pending && <div className="message-actions" data-outcome={isSettledAttention ? 'attention' : 'complete'}>
+      {!planDetails && implementPlanButton}
+      {answerForCopy(message) && <button className="icon-button small" title="复制回答" aria-label="复制回答" onClick={onCopy}>{copied ? <Check size={14} /> : <Copy size={14} />}</button>}
       {(onReply || onFork) && <AnswerActions>
         {onFork && <button className="icon-button small" aria-label="从此回答分支到新聊天" title="从此回答分支到新聊天" disabled={actionsDisabled} onClick={onFork}><GitBranch size={15}/></button>}
         {onReply && <button className="icon-button small" aria-label="回复此消息" title="回复此消息" disabled={actionsDisabled} onClick={onReply}><Reply size={15}/></button>}
       </AnswerActions>}
       {onContinue && <button className="text-tool continue-message" aria-label="接续已停止的任务" title="保留原任务和已完成操作，从中断处继续" disabled={actionsDisabled} onClick={onContinue}><Play size={14} />继续</button>}
       {onRetry && <button className="text-tool retry-message" aria-label="重试" title="重新发送此轮的用户消息" disabled={actionsDisabled} onClick={onRetry}><RotateCw size={14} />重试</button>}
+      {useProcessSummary && Number.isFinite(Date.parse(message.finishedAt)) && <time dateTime={message.finishedAt} className="answer-time"
+        title={new Date(message.finishedAt).toLocaleString('zh-CN')}>{formatMessageClock(Date.parse(message.finishedAt))}</time>}
     </div>}</div></article>;
 }
 

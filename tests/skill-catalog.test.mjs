@@ -10,12 +10,24 @@ async function fixture(t){const base=await fs.mkdtemp(path.join(os.tmpdir(),'sco
  const options={getSkills:async()=>skills,getPreferences:()=>prefs,guard:async()=>{},authorize:async()=>{}};return {base,add,options,getSkills:()=>skills,setPreferences:p=>{prefs=p;},setSkills:v=>{skills=v;},create:extra=>createSkillCatalog({...options,...extra})};}
 test('automatic catalog exists without manual selection and loads installed task prerequisite',async t=>{
  const f=await fixture(t);await f.add('requirement-understanding','每次需求固定前置');await f.add('excel-workbook');const c=await f.create();assert.deepEqual(c.definitions.map(d=>d.function.name),['skill_search','skill_open','skill_list','skill_read']);assert.match(c.instruction,/GUIDANCE-requirement-understanding/);assert.ok(!c.instruction.includes('GUIDANCE-excel-workbook'));
- const found=await c.execute('skill_search',{query:'表格'});assert.equal(found.entries.length,1);assert.equal(found.entries[0].name,'excel-workbook');assert.equal(found.entries[0].content,undefined);
- const opened=await c.execute('skill_open',{skill_id:found.entries[0].id});assert.match(opened.content,/GUIDANCE-excel-workbook/);assert.match(opened.hash,/^[a-f0-9]{64}$/);assert.equal((await c.execute('skill_read',{path:'ref.md'})).content,'REFERENCE-excel-workbook');
+ const found=await c.execute('skill_search',{query:'表格'});assert.equal(found.entries.length,1);assert.equal(found.entries[0].name,'excel-workbook');assert.equal(found.entries[0].content,undefined);assert.equal(found.entries[0].status,'available');assert.equal(found.entries[0].source_scope,'unknown');
+ const opened=await c.execute('skill_open',{skill_id:found.entries[0].id});assert.match(opened.content,/GUIDANCE-excel-workbook/);assert.match(opened.hash,/^[a-f0-9]{64}$/);assert.equal(opened.status,'loaded');assert.ok(opened.source_id);assert.equal((await c.execute('skill_read',{path:'ref.md'})).content,'REFERENCE-excel-workbook');
 });
 test('disabled settings and live package changes are enforced for automatic skills',async t=>{
  const f=await fixture(t),a=await f.add('sample');f.setPreferences({skillsEnabled:false});assert.equal(await f.create(),null);f.setPreferences({skillsEnabled:true,disabledSkillIds:[a.id]});const c=await f.create();assert.equal((await c.execute('skill_search',{})).total,0);await assert.rejects(c.execute('skill_open',{skill_id:a.id}),/未停用/);
  f.setPreferences({skillsEnabled:true});await c.execute('skill_open',{skill_id:a.id});await fs.writeFile(a.absolutePath,'changed');await assert.rejects(c.execute('skill_read',{path:'ref.md'}),/更改/);f.setPreferences({skillsEnabled:false});await assert.rejects(c.execute('skill_search',{}),/停用/);
+});
+test('implicit invocation policy hides a Skill from automatic discovery but keeps explicit and manual selection working', async t => {
+ const f = await fixture(t), blocked = await f.add('explicit-only', '必须点名');
+ blocked.allowImplicitInvocation = false;
+ const automatic = await f.create();
+ assert.equal((await automatic.execute('skill_search', {})).total, 0);
+ const explicit = await f.create({ explicitSkillRequest: { status: 'found', skill: blocked, requested: '$explicit-only' } });
+ assert.equal((await explicit.execute('skill_search', {})).entries[0].id, blocked.id);
+ assert.match(explicit.instruction, /explicit-only/);
+ const selected = await createSkillContext({ skillId: blocked.id, ...f.options });
+ const manual = await f.create({ selected });
+ assert.match(manual.instruction, /GUIDANCE-explicit-only/);
 });
 test('manual selection remains compatible and package scope cannot be broadened',async t=>{
  const f=await fixture(t),a=await f.add('manual');const selected=await createSkillContext({skillId:a.id,...f.options}),c=await f.create({selected});assert.match(c.instruction,/GUIDANCE-manual/);assert.equal((await c.execute('skill_read',{path:'ref.md'})).content,'REFERENCE-manual');await assert.rejects(c.execute('skill_read',{path:'../private'}),/越出/);await assert.rejects(c.execute('skill_open',{skill_id:'C:/private/SKILL.md'}),/先从目录查找/);await assert.rejects(c.execute('skill_search',{query:'x',extra:true}),/参数/);

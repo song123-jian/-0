@@ -60,9 +60,10 @@ function boundedProtocolValue(value) {
   const bytes = Buffer.byteLength(serialized, 'utf8');
   return bytes <= CDP_LIMITS.resultBytes - 64 * 1024 ? value ?? null : { truncated: true, original_bytes: bytes, preview: serialized.slice(0, 32000) };
 }
-function createBrowserTools({ browser, owner, readOnly = false, enabled = () => false, cdpEnabled = () => false, cdpAllowed = () => true, historyAccess = () => 'ask', screenshotAccess = () => 'ask', websiteToolsEnabled = () => false, approveWebsiteTool = async () => { throw new Error('网站工具审批不可用。'); }, confirmShare = async () => { throw new Error('没有浏览内容确认处理器。'); }, policy = () => 'never', fullAccess = () => false, guard = async () => {}, approve = async () => { throw new Error('没有浏览器审批处理器。'); }, urlAllowed = () => false }) {
+function createBrowserTools({ browser, owner, readOnly = false, enabled = () => false, webSearchMode = () => 'disabled', nativeWebSearch = () => false, cdpEnabled = () => false, cdpAllowed = () => true, historyAccess = () => 'ask', screenshotAccess = () => 'ask', websiteToolsEnabled = () => false, approveWebsiteTool = async () => { throw new Error('网站工具审批不可用。'); }, confirmShare = async () => { throw new Error('没有浏览内容确认处理器。'); }, policy = () => 'never', fullAccess = () => false, guard = async () => {}, approve = async () => { throw new Error('没有浏览器审批处理器。'); }, urlAllowed = () => false }) {
   const available = () => enabled() && toolPolicyAllowed(policy(), fullAccess());
   const availableFor = (name) => available() && (!readOnly || !CDP_TOOLS.has(name)) && (!CDP_TOOLS.has(name) || cdpEnabled())
+    && (name !== 'browser_search' || webSearchMode() === 'live' && !nativeWebSearch())
     && (!WEBSITE_TOOLS.has(name) || websiteToolsEnabled()) && (!readOnly || !WRITES.has(name))
     && (name !== 'browser_history' || historyAccess() !== 'block') && (name !== 'browser_screenshot' || screenshotAccess() !== 'block');
   const definitions = available() ? DEFINITIONS.filter((item) => (!readOnly || !WRITES.has(item.function.name)) && availableFor(item.function.name)) : [];

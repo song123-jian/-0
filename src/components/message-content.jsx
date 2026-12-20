@@ -1,12 +1,48 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
-import { Check, Clipboard, FileCode2, FileText, LoaderCircle, Maximize2, MessageSquareText, Pause, ShieldAlert, WrapText, X } from 'lucide-react';
-import { currentPlanStep, formatCompletionTime, formatDuration, messageDisplayEntries, messageProgressLabel, messageProgressState, modelWaitElapsedMs, parseInline, parseMessageBlocks, progressElapsedMs, reviewTranscriptEntry, showTranscriptProgress } from '../lib/message-presentation.js';
+import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
+import { Check, ChevronRight, Clipboard, Code2, FileCode2, FileText, LoaderCircle, Maximize2, MessageSquareText, Pause, ShieldAlert, WrapText, X } from 'lucide-react';
+import { currentPlanStep, formatCompletionTime, formatDuration, hasFinalAnswerBoundary, messageContentParts, messageDisplayEntries, messageElapsedMs, messageProgressLabel, messageProgressState, modelWaitElapsedMs, parseInline, parseMessageBlocks, progressElapsedMs, reviewTranscriptEntry, showTranscriptProgress } from '../lib/message-presentation.js';
 import { AgentApproval, TranscriptOverview, ModelQualityNotice } from './transcript-events.jsx';
 import { HighlightedCode } from './highlighted-code.jsx';
 import { ActivityTimeline } from './activity/ActivityTimeline.jsx';
 import { messagePathName, parseLocalPaths, sourceLocationLabel } from '../lib/message-paths.js';
+import { deliveryPresentation, formatDeliveryDuration } from '../lib/delivery-report.js';
+import { taskFile } from '../lib/task-results.js';
+import { DeliveryReport } from './DeliveryReport.jsx';
+
+const DeliveryPathContext = createContext(null);
+
+function DeliveryArtifactButton({ artifact }) {
+  if (!artifact.open) return <span className="delivery-unavailable" title={artifact.title}>{artifact.label}</span>;
+  return <button type="button" className="delivery-artifact-link" title={artifact.title} aria-label={'预览交付文件 ' + artifact.title} onClick={artifact.open}>
+    <FileText size={15} aria-hidden="true" /><span>{artifact.label}</span>
+  </button>;
+}
+
+function linkedDeliveryPaths(content, pathOf) {
+  const found = new Set();
+  const inline = tokens => {
+    for (const token of tokens) {
+      const path = token.type === 'path' && pathOf(token);
+      if (path) found.add(path);
+      if (token.children && token.type !== 'link') inline(token.children);
+    }
+  };
+  const blocks = content => {
+    for (const block of content) {
+      if (block.type === 'quote') blocks(block.children);
+      else if (block.type === 'list') block.items.forEach(blocks);
+      else if (block.type === 'table') [block.header, ...block.rows].forEach(row => row.forEach(cell => inline(parseInline(cell))));
+      else if (block.type !== 'rule' && block.type !== 'code') inline(parseInline(block.text));
+    }
+  };
+  blocks(parseMessageBlocks(content));
+  return found;
+}
 
 function PathButton({ token, onPath }) {
+  const resolveArtifact = useContext(DeliveryPathContext);
+  const artifact = resolveArtifact?.(token);
+  if (artifact) return <DeliveryArtifactButton artifact={artifact} />;
   const name = token.label || messagePathName(token.path);
   if (!onPath) return token.code ? <code>{name}</code> : name;
   const { path, line, endLine, column } = token;
@@ -46,10 +82,10 @@ function CodeBlock({ block, onApplyCode }) {
     catch { setError('复制失败，请选择代码后复制'); }
   };
   return <div className="message-code-block">
-    <div className="message-code-toolbar"><span>{block.language || '代码'}</span><div>
-      <button type="button" className="text-tool" aria-label="代码自动换行" aria-pressed={wrapped} title="代码自动换行" onClick={() => setWrapped(value => !value)}><WrapText size={15} aria-hidden="true" />换行</button>
-      <button type="button" className="text-tool" aria-label="复制代码" onClick={copy}>{copied ? <Check size={15} /> : <Clipboard size={15} />}{copied ? '已复制' : '复制'}</button>
-      {onApplyCode && block.closed && <button type="button" className="text-tool apply-code" onClick={() => onApplyCode(block.text, block.language)}><FileCode2 size={15} />放入编辑器</button>}
+    <div className="message-code-toolbar"><span><Code2 size={16} aria-hidden="true" />{['text', 'plaintext', 'txt'].includes(block.language) ? '纯文本' : block.language || '代码'}</span><div>
+      <button type="button" className="text-tool" aria-label="代码自动换行" aria-pressed={wrapped} title="代码自动换行" onClick={() => setWrapped(value => !value)}><WrapText size={15} aria-hidden="true" /><span className="code-action-label">换行</span></button>
+      <button type="button" className="text-tool" aria-label={copied ? '已复制代码' : '复制代码'} title={copied ? '已复制' : '复制代码'} onClick={copy}>{copied ? <Check size={15} /> : <Clipboard size={15} />}<span className="code-action-label">{copied ? '已复制' : '复制'}</span></button>
+      {onApplyCode && block.closed && <button type="button" className="text-tool apply-code" aria-label="放入编辑器" title="放入编辑器" onClick={() => onApplyCode(block.text, block.language)}><FileCode2 size={15} /><span className="code-action-label">放入编辑器</span></button>}
     </div></div>
     <pre className={wrapped ? 'message-code-wrapped' : undefined} tabIndex={0} aria-label="代码内容"><code data-language={block.language || undefined}><HighlightedCode text={block.text} language={block.language} complete={block.closed} /></code></pre>
     {error && <p className="message-copy-error" role="alert">{error}</p>}
@@ -185,33 +221,78 @@ function ReviewComments({ comments, onPath }) {
   </details>;
 }
 
-export function AssistantTranscript({ message, onApplyCode, onPath, onApproval, onOpenFile, onBrowser, onServices, renderResult, question }) {
-  const { entries, comments } = useMemo(() => {
+export function AssistantTranscript({ message, onApplyCode, onPath, onApproval, onOpenFile, onBrowser, onServices, renderResult, question,
+  details, deliveryChange, artifactInvalid, workspaceRoot, onDeliveryFile, auxiliaryNotice }) {
+  const separate = hasFinalAnswerBoundary(message) || Boolean(message.delivery && !message.error && !message.cancelled);
+  const { entries, answer, comments } = useMemo(() => {
     const comments = new Map();
-    const entries = messageDisplayEntries(message).map(entry => {
-      if (entry.type !== 'text') return entry;
+    const parse = entry => {
       const parsed = reviewTranscriptEntry(message, entry);
       for (const comment of parsed.comments) if (comments.size < 50) comments.set(JSON.stringify(comment), comment);
       return { ...entry, text: parsed.text };
-    });
-    return { entries, comments: Array.from(comments.values()) };
-  }, [message.content, message.operations, message.pending, message.finalContentOffset, message.error, message.cancelled]);
+    };
+    const entries = messageDisplayEntries(message).map(entry => entry.type === 'text' && (!separate || !entry.final) ? parse(entry) : entry);
+    const answer = separate ? parse({ type: 'text', text: messageContentParts(message).answer, final: true }).text : '';
+    return { entries, answer, comments: Array.from(comments.values()) };
+  }, [message.content, message.operations, message.pending, message.finalContentOffset, message.error, message.cancelled, separate]);
+
   const progress = showTranscriptProgress(message);
-  return <div className="assistant-transcript">
-    {!message.pending && <MessageProgress message={message} />}
+  const settled = !message.pending;
+  const interrupted = settled && Boolean(message.error || message.cancelled || message.resumable);
+  const duration = settled && formatDeliveryDuration(messageElapsedMs(message));
+  const evidence = deliveryPresentation(message, deliveryChange, artifactInvalid);
+  const knownArtifacts = useMemo(() => new Map((message.delivery?.artifacts || [])
+    .map(value => taskFile(workspaceRoot, value.path)).filter(Boolean).map(file => [file.key, file.relative])), [message.delivery, workspaceRoot]);
+  const visibleArtifacts = new Set((evidence?.artifacts || []).map(artifact => taskFile(workspaceRoot, artifact.path)?.key));
+  const pathOf = token => token.line ? '' : knownArtifacts.get(taskFile(workspaceRoot, token.path)?.key) || '';
+  const artifactPath = evidence && (token => {
+    const path = pathOf(token);
+    if ((!path && !token.label) || token.line) return null;
+    return { label: token.label || messagePathName(token.path), title: path || token.path,
+      ...(path && visibleArtifacts.has(taskFile(workspaceRoot, path)?.key) && onDeliveryFile && { open: () => onDeliveryFile(path) }) };
+  });
+  const inline = useMemo(() => knownArtifacts.size ? linkedDeliveryPaths(answer, token => token.line ? '' :
+    knownArtifacts.get(taskFile(workspaceRoot, token.path)?.key) || '') : new Set(), [answer, knownArtifacts, workspaceRoot]);
+  const artifacts = evidence && onDeliveryFile && evidence.artifacts.filter(file => !inline.has(file.path));
+  const renderText = content => <MessageContent content={content} onPath={onPath} onApplyCode={!message.error && !message.cancelled ? onApplyCode : undefined} />;
+  const renderActivity = entries => <>
+    {progress && !interrupted && <MessageProgress message={message} />}
     <ModelQualityNotice operations={message.operations} pending={message.pending} />
     {message.reasoningSummaries?.length > 0 && <details className="message-reasoning-summary">
       <summary>推理摘要</summary>
       {message.reasoningSummaries.map(item => <p key={item.id}>{item.text}</p>)}
     </details>}
-    <ActivityTimeline key={message.id} message={message} entries={entries} onOpenFile={onOpenFile}
-      onBrowser={onBrowser} onServices={onServices} renderResult={renderResult}
+    <ActivityTimeline key={message.id} message={message} entries={entries} expandAll onOpenFile={onOpenFile}
+      onBrowser={onBrowser} onServices={onServices} renderResult={!separate ? renderResult : undefined}
       renderText={entry => entry.text && <MessageContent key={'text-' + entry.start} content={entry.text}
         onPath={onPath} onApplyCode={entry.final && !message.error ? onApplyCode : undefined} />} />
     {message.operations?.length > 0 && <TranscriptOverview operations={message.operations} onOpenFile={onOpenFile} />}
-    <ReviewComments comments={comments} onPath={onPath} />
+    {details}
+  </>;
+  const activityEntries = separate ? entries.filter(entry => entry.type !== 'text' || !entry.final) : entries;
+  const compactActivity = separate || message.pending || interrupted;
+  const hasActivity = progress || activityEntries.length > 0 || message.reasoningSummaries?.length > 0 || Boolean(details);
+  const measured = Number.isFinite(message.elapsedMs) || Number.isFinite(message.stoppedAfter);
+  return <div className="assistant-transcript">
+    {interrupted && <MessageProgress message={message} />}
     {message.approval && <AgentApproval key={message.approval.id} approval={message.approval} onApproval={onApproval} />}
     {question}
-    {progress && <MessageProgress message={message} />}
+    {compactActivity ? hasActivity || separate && duration ? <details key={settled ? 'settled' : 'active'} className={'assistant-activity' + (interrupted ? ' assistant-activity-interrupted' : '')}
+      data-state={interrupted ? 'interrupted' : settled ? 'complete' : 'active'} open>
+      <summary aria-label={duration ? '执行过程，用时 ' + duration : '执行过程'}
+        title={!duration ? undefined : measured ? '本条回复的实际处理时长' : '根据历史操作记录估算'}>
+        <span>{duration ? '用时 ' + duration + (measured ? '' : '（操作记录）') : '执行过程'}</span><ChevronRight size={14} aria-hidden="true" />
+      </summary>
+      <div className="assistant-activity-body">{hasActivity ? renderActivity(activityEntries) : <p>没有其他执行记录。</p>}</div>
+    </details> : null : renderActivity(activityEntries)}
+    {auxiliaryNotice}
+    <ReviewComments comments={comments} onPath={onPath} />
+    {separate && (message.operations || []).filter(item => item.visualization).map(item => <React.Fragment key={item.id}>{renderResult?.(item)}</React.Fragment>)}
+    {evidence ? <DeliveryPathContext.Provider value={artifactPath}>
+      <DeliveryReport answer={separate ? answer : ''} evidence={evidence} renderText={renderText}
+        artifacts={artifacts?.length > 0 && <ul className="delivery-artifacts" aria-label="本轮交付文件">
+          {artifacts.map(file => <li key={file.path}><DeliveryArtifactButton artifact={{ label: messagePathName(file.path), title: file.path, open: () => onDeliveryFile(file.path) }} /></li>)}
+        </ul>} />
+    </DeliveryPathContext.Provider> : separate && answer && renderText(answer)}
   </div>;
 }

@@ -65,13 +65,9 @@ export function describePlan(plan, workspaceRoot) {
     ...(item.folderAttachments || []).map(folder => folder.name),
     ...(item.fileContext ? [item.fileContextMeta?.name || '附加上下文'] : []),
   ]);
-  const outputPattern = /[\p{L}\p{N}_-][\p{L}\p{N}._-]{0,95}\.(?:docx|xlsx|pptx|pdf|csv|txt|md)\b/giu;
-  const outputNames = messages.concat(plan.proposal).flatMap(item => Array.from(String(item.content || '').matchAll(outputPattern), match => match[0]));
-  const sourceKeys = new Set(names.filter(Boolean).map(name => name.toLowerCase()));
   return {
     workspaceRoot,
     sources: [...new Set(names.filter(Boolean))],
-    outputs: [...new Set(outputNames.filter(name => !sourceKeys.has(name.toLowerCase())))].slice(0, 12),
   };
 }
 

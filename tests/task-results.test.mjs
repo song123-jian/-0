@@ -9,6 +9,18 @@ const operation = (name, path, status = 'succeeded') => ({ name, path, status })
 const assistant = (operations = [], id) => ({ role: 'assistant', operations, ...(id && { fileChanges: { id } }) });
 const file = (path, kind) => ({ path, kind });
 
+test('a turn filter returns only current, declared artifacts, including no-op and revoked outcomes', () => {
+  const earlier = { ...assistant([operation('write_file', 'old.md')]), id: 'old' };
+  const current = { ...assistant([operation('write_file', 'report.md'), operation('write_file', 'temp.md')], report),
+    id: 'current', delivery: { artifacts: [{ path: 'report.md', size: 5, mtimeMs: 1 }] } };
+  const messages = [earlier, current];
+  const options = { turnId: current.id };
+  assert.deepEqual(collectTaskResults(messages, new Map(), project, options).map(item => item.name), ['report.md']);
+  assert.deepEqual(collectTaskResults(messages, new Map([[report, { undone: true }]]), project, options), []);
+  assert.deepEqual(collectTaskResults(messages, new Map(), project, { turnId: 'missing' }), []);
+  assert.deepEqual(collectTaskResults(messages, new Map(), project).map(item => item.name), ['temp.md', 'report.md', 'old.md']);
+});
+
 test('only recorded writes become file results, without duplicate Windows paths', () => {
   const messages = [
     { role: 'user', operations: [operation('write_file', 'input.md')] },

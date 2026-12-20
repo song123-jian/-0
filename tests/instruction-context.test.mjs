@@ -117,3 +117,32 @@ test('explicit personal rule source is read-only, lowest priority, and changes i
   await fs.writeFile(file, '修改后的个人规则');
   await assert.rejects(context.assertCurrent(), /生效 AGENTS\.md 已变化.*已暂停/);
 });
+
+test('a Scodex home that equals the workspace is classified as the project rule source', async t => {
+  const f = await fixture(t);
+  await fs.writeFile(path.join(f.root, 'AGENTS.md'), 'PROJECT-ROOT');
+  const context = await createInstructionContext({ workspaceRoot: f.root, scodexRoot: f.root });
+  assert.deepEqual(context.entries.map(entry => entry.scope), ['project']);
+  assert.equal(context.registry.describe()[0].scopeLabel, '当前项目规则');
+  assert.match(context.fingerprint, /^[a-f0-9]{64}$/);
+});
+
+test('identical rule bodies load once at their last scope while every source stays guarded', async t => {
+  const f = await fixture(t);
+  const personal = path.join(f.base, 'AGENTS.md');
+  const project = path.join(f.root, 'AGENTS.md');
+  await fs.writeFile(personal, '同文唯一正文');
+  await fs.writeFile(project, '同文唯一正文');
+  await fs.writeFile(path.join(f.global, 'AGENTS.md'), '中间作用域');
+  const context = await createInstructionContext({ workspaceRoot: f.root, scodexRoot: f.global, personalRulesFile: personal });
+  assert.equal(context.entries.length, 3);
+  assert.equal(context.content.split('同文唯一正文').length - 1, 1);
+  assert.ok(context.content.indexOf('中间作用域') < context.content.indexOf('同文唯一正文'));
+  assert.equal(context.registry.describe()[0].bodySource, project);
+  assert.equal(context.registry.describe()[0].sharedBody, true);
+  await fs.writeFile(personal, '变化后的个人正文');
+  await assert.rejects(context.assertCurrent(), /已变化/);
+  const reloaded = await createInstructionContext({ workspaceRoot: f.root, personalRulesFile: personal });
+  assert.match(reloaded.content, /变化后的个人正文/);
+  assert.match(reloaded.content, /同文唯一正文/);
+});

@@ -65,7 +65,7 @@ async function stop() {
 }
 
 const evaluate = expression => page.evaluate(expression);
-const click = selector => evaluate('(() => { const item = document.querySelector(' + JSON.stringify(selector) + '); if (!item || item.disabled) throw Error("Missing button: " + ' + JSON.stringify(selector) + '); item.click(); return true; })()');
+const click = selector => evaluate('(async () => { const target = ' + JSON.stringify(selector) + '; if (target.startsWith(".activity-rail")) { const back = document.querySelector(".main-panel [aria-label=\\"返回聊天\\"]"); if (back) { back.click(); return true; } const toggle = document.querySelector(".app-menu-navigation button[aria-controls=\\"workbench-sidebar\\"]"); if (toggle && toggle.getAttribute("aria-expanded") !== "true") { if (toggle.disabled) throw Error("Sidebar navigation is unavailable"); toggle.click(); await new Promise(requestAnimationFrame); } const more = document.querySelector(".sidebar-feature-navigation button[aria-controls=\\"activity-more-menu\\"]"); if (!more) throw Error("Missing sidebar navigation"); if (!document.querySelector("#activity-more-menu")) { more.click(); await new Promise(requestAnimationFrame); } const home = document.querySelector("#activity-more-menu [data-view=\\"assistant\\"]"); if (!home) throw Error("Missing project navigation"); home.click(); return true; } const item = document.querySelector(target); if (!item || item.disabled) throw Error("Missing button: " + target); item.click(); return true; })()');
 const input = (selector, value) => evaluate('(() => { const item = document.querySelector(' + JSON.stringify(selector) + '); if (!item) throw Error("Missing field"); const proto = item instanceof HTMLTextAreaElement ? HTMLTextAreaElement.prototype : HTMLInputElement.prototype; Object.getOwnPropertyDescriptor(proto, "value").set.call(item, ' + JSON.stringify(value) + '); item.dispatchEvent(new Event("input", { bubbles: true })); return true; })()');
 const select = (selector, value) => evaluate('(() => { const item = document.querySelector(' + JSON.stringify(selector) + '); if (!item) throw Error("Missing select"); item.value = ' + JSON.stringify(value) + '; item.dispatchEvent(new Event("change", { bubbles: true })); return true; })()');
 const browserAction = action => evaluate('window.scodex.browserAction(' + JSON.stringify(action) + ')');
@@ -135,9 +135,7 @@ async function checkScreenshotPreference(port, url) {
   const readField = () => evaluate('document.querySelector(' + JSON.stringify(field) + ')?.value');
   const liveImage = () => evaluate('document.querySelector(".composer-image-preview-list img")?.naturalWidth > 0');
   const activeChat = () => evaluate('document.querySelector("[data-chat-id][aria-current=true]")?.dataset.chatId');
-  const previousChat = await activeChat();
-  await click('[aria-label="新聊天"]');
-  const sourceChat = await wait(async () => { const id = await activeChat(); return id !== previousChat && id; }, 'Project chat ready');
+  const sourceChat = await wait(activeChat, 'Seeded project chat ready');
   await wait(() => evaluate('window.scodex.getAppState().then(s => s.library.conversations.some(c => c.projectId === "first" && c.id === ' + JSON.stringify(sourceChat) + '))'), 'First project owns the source chat');
   await openBrowserSettings();
   assert.equal(await readField(), 'annotate');
@@ -745,7 +743,7 @@ async function checkWebsiteTools(port, base) {
   const settingsSwitch = (selector, expected) => wait(() => evaluate('document.querySelector(' + JSON.stringify(selector) + ')?.getAttribute("aria-checked") === ' + JSON.stringify(String(expected))), 'Settings switch ' + selector + ' is ' + expected);
   const disk = async () => JSON.parse(await fs.readFile(path.join(profile, 'settings.json'), 'utf8')).preferences;
   const chat = async (name, approval) => {
-    await wait(() => evaluate('Boolean(document.querySelector(' + JSON.stringify(homeButton) + '))'), 'Home entry ready');
+    await wait(() => evaluate('Boolean(document.querySelector(".app-menu-navigation button[aria-controls=\\"workbench-sidebar\\"]"))'), 'Sidebar entry ready');
     await click(homeButton);
     await click('[aria-label="新聊天"]');
     await input('[aria-label="输入工作内容"]', 'SCODEX_WEBSITE_TOOL:' + name + '\n运行网站工具');
@@ -883,6 +881,12 @@ async function main() {
     { id: 'second', name: '第二个项目', path: second, createdAt: now, updatedAt: now },
   ], preferences: { contextAccess: 'manual', closeConfirmation: 'never', closeToTray: false, browserPanelOpen: true,
     browserAskBeforeDownload: false, browserDownloadDirectory: downloads } }));
+  if (screenshotPreferenceOnly) await fs.writeFile(path.join(profile, 'conversations.json'), JSON.stringify({
+    version: 2, activeId: 'screenshot-first', conversations: [{
+      id: 'screenshot-first', title: '网页截图验收', projectId: 'first', mode: 'answer', createdAt: now, updatedAt: now,
+      messages: [{ id: 'screenshot-user', role: 'user', content: '验收截图加入草稿', createdAt: now }],
+    }],
+  }));
   await fs.writeFile(path.join(home, 'codex-settings.json'), JSON.stringify({ sandboxMode: 'danger-full-access', approvalPolicy: 'never' }));
   server = http.createServer(async (request, response) => {
     if (websiteToolsOnly && request.url === '/v1/chat/completions') {

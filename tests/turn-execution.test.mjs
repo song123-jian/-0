@@ -10,6 +10,35 @@ const { runModelTask } = runtime;
 const { createModelFetch } = fetchModule;
 const { createModelRecovery, parseRetryAfter } = recoveryModule;
 const { normalizeTurnExecution } = executionModule;
+
+test('optional execution policy retains safe provenance and excludes secrets', () => {
+  const digest = 'a'.repeat(64);
+  const input = { version: 1, task: 'code', tools: true, readOnly: false,
+    explicitPlanMode: false, sandboxMode: 'workspace-write', approvalPolicy: 'on-request',
+    fingerprint: digest, proposalId: 'proposal-1', sourceId: 'source-1', scope: '1-9',
+    apiKey: 'secret', endpoint: 'https://private.invalid', rules: [
+      { path: 'E:\\Scodex\\AGENTS.md', hash: digest, scope: 'project', content: 'private rule text' },
+      { path: 'https://private.invalid/AGENTS.md', hash: digest, scope: 'project' },
+      { path: 'bad.md', hash: 'wrong', scope: 'project' }, null,
+    ] };
+  const safe = executionModule.normalizeTurnPolicy(input);
+  assert.equal(safe.rules.length, 1);
+  assert.deepEqual(safe.rules[0], { path: 'E:\\Scodex\\AGENTS.md', hash: digest, scope: 'project' });
+  assert.equal(safe.scope, '1-9');
+  assert.equal(safe.apiKey, undefined);
+  assert.equal(safe.endpoint, undefined);
+  assert.equal(executionModule.normalizeTurnPolicy({ ...input, scope: '执行额外步骤' }).scope, '');
+  assert.equal(executionModule.normalizeTurnPolicy(undefined), null);
+  assert.equal(executionModule.normalizeTurnPolicy({ version: 2 }), null);
+});
+
+test('delivery basis only persists known fields and bounded counts', () => {
+  const safe = executionModule.normalizeDeliveryBasis({ kind: 'plan', status: 'ready', writes: -1,
+    verifiedWrites: 2, reads: 3, commands: NaN, issues: 0, ui: true, output: 'secret' });
+  assert.deepEqual(safe, { kind: 'plan', status: 'ready', writes: 0, verifiedWrites: 2,
+    reads: 3, commands: 0, issues: 0, ui: true });
+  assert.equal(executionModule.normalizeDeliveryBasis({ kind: 'plan', status: 'made-up' }), null);
+});
 const endpoint = 'https://loopback.invalid/v1/chat/completions';
 const answer = () => Response.json({ choices: [{ message: { content: 'fixture answer' } }] });
 const errorWith = code => Object.assign(new Error(code), { code });

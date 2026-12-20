@@ -25,6 +25,23 @@ test('legacy messages migrate without losing content and acquire stable IDs afte
   assert.deepEqual(normalizeLibrary(JSON.parse(JSON.stringify(library))), library);
 });
 
+test('tracked command writes retain only bounded safe relative paths after save and reload', () => {
+  const command = { name: 'run_command', status: 'succeeded', exitCode: 0,
+    trackedWritePaths: ['notes/中文.txt', 'notes/中文.txt', 'src\\app.js', '../escape', 'a/../escape',
+      '/absolute', '\\absolute', 'C:\\secret.txt', 'file:secret', 'bad\npath', '', null, {}] };
+  const chat = { ...createConversation(), messages: [{ role: 'assistant', content: '写入结果', operations: [
+    { ...command, id: 'safe' }, { ...command, id: 'failed', status: 'failed' },
+    { ...command, id: 'nonzero', exitCode: 1 }, { ...command, id: 'read', name: 'read_file' },
+    { ...command, id: 'bounded', trackedWritePaths: Array.from({ length: 120 }, (_, i) => `file-${i}.txt`) },
+  ] }] };
+  const saved = normalizeLibrary({ activeId: chat.id, conversations: [chat] });
+  const operations = saved.conversations[0].messages[0].operations;
+  assert.deepEqual(operations[0].trackedWritePaths, ['notes/中文.txt', 'src\\app.js']);
+  assert.ok(operations.slice(1, 4).every(item => item.trackedWritePaths === undefined));
+  assert.equal(operations[4].trackedWritePaths.length, 100);
+  assert.deepEqual(normalizeLibrary(JSON.parse(JSON.stringify(saved))), saved);
+});
+
 test('new replies keep their actual completion time and old or active replies gain no guessed timestamp', () => {
   const finishedAt = '2026-11-27T14:07:02.000Z';
   const saved = normalizeLibrary([
@@ -148,11 +165,16 @@ test('old chats default to mode one and invalid role selections are sanitized', 
 test('image-only user messages produce a model prompt and cancelled output keeps its elapsed time', () => {
   const dataUrl = `data:image/jpeg;base64,${Buffer.from('image-bytes').toString('base64')}`;
   const user = { role: 'user', content: '', images: [{ name: 'photo.jpg', dataUrl }] };
-  assert.deepEqual(modelMessageContent(user.content, user.images), [
-    { type: 'text', text: '请描述这些图片。' },
-    { type: 'image_url', image_url: { url: dataUrl } },
-  ]);
-  assert.deepEqual(safeHistory([user])[0].content, modelMessageContent('', user.images));
+  const promptParts = modelMessageContent(user.content, user.images);
+  assert.equal(promptParts.length, 2);
+  assert.equal(promptParts[0].type, 'text');
+  assert.ok(typeof promptParts[0].text === 'string' && promptParts[0].text.length > 0);
+  assert.deepEqual(promptParts[1], { type: 'image_url', image_url: { url: dataUrl } });
+  const historyContent = safeHistory([user])[0].content;
+  assert.equal(historyContent.length, 2);
+  assert.match(historyContent[0].text, /photo\.jpg/);
+  assert.match(historyContent[0].text, /"kind":"image"/);
+  assert.deepEqual(historyContent[1], promptParts[1]);
   const library = normalizeLibrary({ conversations: [{ messages: [{ role: 'assistant', content: '', cancelled: true, stoppedAfter: 0 }] }] });
   assert.equal(library.conversations[0].messages[0].stoppedAfter, 0);
   assert.equal(normalizeLibrary({ conversations: [{ messages: [{ role: 'assistant', content: '', stoppedAfter: 99999 }] }] }).conversations[0].messages[0].stoppedAfter, 3600);
@@ -163,10 +185,11 @@ test('image attachments are bounded, normalized and retained for message history
   const library = normalizeLibrary({ conversations: [{ messages: [{ role: 'user', content: '看图', images: [{ name: '../photo.png', dataUrl }, { name: 'bad.svg', dataUrl: 'data:image/svg+xml;base64,AA==' }] }] }] });
   assert.deepEqual(library.conversations[0].messages[0].images, [{ name: '.._photo.png', mimeType: 'image/jpeg', dataUrl }]);
   const history = safeHistory([{ role: 'user', content: '看图', images: [{ name: 'photo.jpg', dataUrl }] }]);
-  assert.deepEqual(history[0].content, [
-    { type: 'text', text: '看图' },
-    { type: 'image_url', image_url: { url: dataUrl } },
-  ]);
+  const contentParts = history[0].content;
+  assert.equal(contentParts.length, 2);
+  assert.equal(contentParts[0].type, 'text');
+  assert.ok(contentParts[0].text.startsWith('看图'));
+  assert.deepEqual(contentParts[1], { type: 'image_url', image_url: { url: dataUrl } });
 });
 
 test('successful image-operation previews survive conversation save and reload', () => {

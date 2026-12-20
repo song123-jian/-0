@@ -4,6 +4,9 @@ import directoryModel from '../../electron/model-directory.cjs';
 import capabilities from '../../electron/model-capabilities.cjs';
 import execution from '../../electron/model-execution-policy.cjs';
 import quick from '../../electron/quick-collaboration.cjs';
+import continuationPolicy from '../../electron/chat-continuation.cjs';
+import chatPolicy from '../../electron/chat-task-intent.cjs';
+import permissionNetwork from '../../electron/network-policy.cjs';
 
 export const { quickCollaborationTargets, QUICK_INPUT_CHARS, QUICK_OUTPUT_TOKENS } = quick;
 
@@ -63,6 +66,7 @@ export function discoveryPayload(config, keys, id, service) {
     modelChannel: id,
     [modeField(id, 'apiProtocol')]: field(config, id, 'apiProtocol'),
     directory: {
+      network: config.directory.network,
       services: [{ id: serviceId, name: service.name.trim() || '模型服务', baseUrl, proxyUrl: service.proxyUrl || '' }],
       bindings: Object.fromEntries(modes.map(({ id: mode }) => [mode, serviceId])),
     },
@@ -71,18 +75,38 @@ export function discoveryPayload(config, keys, id, service) {
 }
 
 export function preview(config, prompt, options = {}) {
-  const { selectedMode = config.directory.defaultMode, modelSelection, modelArchitecture, model, workMode = 'answer',
-    images, attachments, fileContext, fileContextMeta, droppedFolders, skillId, hasImages, execution, readOnly, compactOnly } = options;
-  const attached = Boolean(hasImages || images?.length || attachments?.length || fileContext || droppedFolders?.length || skillId);
-  const attachedTextOnly = workMode === 'answer' && !hasImages && !compactOnly
+  const { selectedMode = config.directory?.defaultMode || 'main', modelSelection, modelArchitecture, model, workMode = 'answer',
+    images, attachments, fileContext, fileContextMeta, droppedFolders, skillId, hasImages, hasVideo, execution, readOnly, compactOnly,
+    messages, replyTo, permission } = options;
+  const attached = Boolean(hasImages || hasVideo || images?.length || attachments?.length || fileContext || droppedFolders?.length || skillId);
+  const newAttachment = images?.length || attachments?.length || fileContext || droppedFolders?.length;
+  const continuation = !compactOnly && !newAttachment ? continuationPolicy.continuationSource(prompt, messages) : null;
+  if (continuation) {
+    const bound = continuation.interrupted.turnExecution?.route;
+    return { model: bound?.model || continuation.interrupted.model || model, mode: bound?.mode || selectedMode,
+      task: routing.TASK_NAMES[bound?.task] || '继续任务', reason: '沿用已绑定的续接路线' };
+  }
+  const attachedTextOnly = workMode === 'answer' && !hasImages && !hasVideo && !compactOnly
     && routing.isResolvedAttachmentTextRequest(prompt, { images, attachments, fileContext, fileContextMeta, droppedFolders, skillId });
+  const inlineText = attachedTextOnly || (!attached && workMode === 'answer' && routing.isInlineTextRequest(prompt));
+  const confirmation = !compactOnly && !inlineText ? continuationPolicy.resolvePlanTurn(prompt, workMode, messages, replyTo) : null;
+  if (confirmation?.kind === 'clarify') return null;
+  const mode = confirmation?.kind === 'confirmed' ? 'code' : confirmation?.kind === 'plan' ? 'plan' : workMode;
+  const implementation = !inlineText && chatPolicy.requiresToolExecution(prompt, mode, confirmation);
   const plan = routing.resolveTurnRoute(config, { selectedMode, modelSelection, modelArchitecture, model,
-    hasImages: Boolean(hasImages || images?.length), attachedTextOnly,
-    inlineText: attachedTextOnly || (!attached && workMode === 'answer' && routing.isInlineTextRequest(prompt)),
-    taskInput: { prompt, mode: workMode, attached }, options: { readOnly, toolsEnabled: execution, compactOnly } });
+    hasImages: Boolean(hasImages || hasVideo || images?.length), hasVideo, attachedTextOnly, inlineText,
+    requiresTools: execution && implementation,
+    eligible: profile => {
+      const proxy = serviceFor(config.directory, profile.mode)?.proxyUrl;
+      if (!proxy) return true;
+      try { return permissionNetwork.networkAllowed(permission, new URL(proxy).hostname); } catch { return false; }
+    },
+    taskInput: { prompt, mode, attached, technical: implementation, pinned: Boolean(confirmation) },
+    options: { readOnly: readOnly || chatPolicy.isClearlyReadOnlyRequest(prompt, mode, null, confirmation),
+      toolsEnabled: execution, compactOnly, confirmedPlan: confirmation?.kind === 'confirmed' } });
   const route = plan.selectedArchitecture;
   return { task: routing.TASK_NAMES[plan.task], mode: plan.mode, model: plan.model, purpose: routeNames[route?.type || plan.route?.type || 'current'],
-    reason: route ? routing.ROUTE_REASON_NAMES[route.reason] : modelSelection === 'manual' ? '手动指定' : hasImages ? '图片或视频保持当前模型'
+    reason: route ? routing.ROUTE_REASON_NAMES[route.reason] : modelSelection === 'manual' ? '手动指定' : hasImages || hasVideo ? '图片或视频保持当前模型'
       : plan.forcedImplementation ? '使用已指定的实施模型' : plan.automatic ? '使用默认模型' : '自动选路已关闭' };
 }
 

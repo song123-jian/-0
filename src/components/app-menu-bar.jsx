@@ -196,7 +196,7 @@ export function AppMenuBar({ onAction, onOpenChange, shortcuts, disabled = false
     const commands = MENU_SHORTCUTS.filter((command) => command.action === id);
     const binding = commands.find((command) => shortcuts[command.id]);
     const hint = commands.length ? formatShortcut(binding && shortcuts[binding.id]) : defaultHint;
-    return <button type="button" role="menuitem" key={id} onPointerEnter={inBrowserMenu ? undefined : () => setBrowserMenuOpen(false)} onClick={(event) => activate(id, event)}><span>{label}</span>{hint && <kbd>{hint}</kbd>}</button>;
+    return <button type="button" role="menuitem" key={id} data-menu-action={id} onPointerEnter={inBrowserMenu ? undefined : () => setBrowserMenuOpen(false)} onClick={(event) => activate(id, event)}><span>{label}</span>{hint && <kbd>{hint}</kbd>}</button>;
   };
   const sidebarOpen = sidebarAvailable && sidebarExpanded;
   const sidebarLabel = sidebarOpen ? '收起侧栏' : '展开侧栏';
@@ -224,7 +224,7 @@ export function AppMenuBar({ onAction, onOpenChange, shortcuts, disabled = false
         {menu.items.map((item, index) => {
           if (!item) return <div className="app-menu-divider" role="separator" key={`divider-${index}`} />;
           const [id, label] = item;
-          if (id === 'browser-submenu') return <button type="button" role="menuitem" key={id} ref={browserTrigger} aria-haspopup="menu" aria-expanded={browserMenuOpen} aria-controls={browserMenuOpen ? browserMenuId : undefined}
+          if (id === 'browser-submenu') return <button type="button" role="menuitem" key={id} data-menu-action={id} ref={browserTrigger} aria-haspopup="menu" aria-expanded={browserMenuOpen} aria-controls={browserMenuOpen ? browserMenuId : undefined}
             onPointerEnter={(event) => { if (event.pointerType === 'mouse') openBrowserMenu(); }} onClick={(event) => openBrowserMenu(event.detail === 0)}><span>{label}</span><ChevronRight size={14} aria-hidden="true" /></button>;
           return renderAction(item);
         })}

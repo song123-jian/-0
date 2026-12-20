@@ -1,10 +1,11 @@
 import React, { useEffect, useState } from 'react';
+import { applyReferenceIntegration } from '../../electron/reference-application.mjs';
 
 const labels = { browserCdpEnabled: '完整网页调试访问', browserApprovalMode: '浏览器操作审批', browserAskBeforeDownload: '下载前询问', browserAiEnabled: 'AI 网页操作', computerControlEnabled: '电脑操控', computerAccentColor: '操控提示颜色', computerLocale: '操控提示语言', codexReferenceDirectory: '技能来源目录', approvalPolicy: '审批策略', sandboxMode: '文件访问范围', webSearch: '网页搜索', outputDetail: '回复详细程度', reasoningSummary: '推理摘要', defaultReasoningEffort: '默认推理强度', availableReasoningEfforts: '可用推理强度' };
 const choices = { true: '开启', false: '关闭', never_ask: '遵循项目权限，不额外询问', always_ask: '每次询问', never: '从不询问', 'on-request': '按需询问', 'danger-full-access': '完整访问', 'workspace-write': '工作区写入', 'read-only': '只读', live: '实时搜索', cached: '缓存搜索', indexed: '索引搜索', disabled: '停用', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最大', ultra: '最高', auto: '自动', concise: '简洁', detailed: '详细', none: '关闭', 'zh-CN': '简体中文', 'en-US': '英语' };
 const display = value => Array.isArray(value) ? value.map(item => choices[String(item)] || String(item)).join('、') : choices[String(value)] || String(value);
 
-export function ReferenceSettings({ category, projectId, preferences, onPreference, onAgentSetting, onRefreshSkills, busy }) {
+export function ReferenceSettings({ category, projectId, preferences, onPreference, onAgentSetting, onIntegrationUpdate, onRefreshSkills, busy }) {
   const [root, setRoot] = useState(preferences.codexReferenceDirectory || 'E:\\GDP\\.codex');
   const [snapshot, setSnapshot] = useState(null);
   const [working, setWorking] = useState(false);
@@ -24,10 +25,21 @@ export function ReferenceSettings({ category, projectId, preferences, onPreferen
   const apply = () => run(async () => {
     const result = await read(); const values = result.categories[category];
     if (!values || !Object.keys(values).length) throw Error('参考目录没有此项的兼容配置。');
+    if (category === 'browser' || category === 'computer') {
+      const feedback = await applyReferenceIntegration(category, values, {
+        saveIntegration: update => onIntegrationUpdate(update, { referenceRoot: result.root, withStatus: true }),
+        savePreferences: onPreference, followsTheme: preferences.computerFollowTheme !== false,
+      });
+      setFeedback(feedback);
+      return;
+    }
     if (category === 'agent') { if (!await onAgentSetting(values, 'workspace')) throw Error('配置保存失败。'); }
     else if (!await onPreference(values)) throw Error('设置保存失败。');
-    if (category === 'skills') await onRefreshSkills();
-    setFeedback('已应用参考配置；原目录保持只读。');
+    if (category === 'skills') {
+      try { await onRefreshSkills(); }
+      catch { setFeedback('参考目录已保存，技能列表尚未刷新。请重新打开技能设置。'); return; }
+    }
+    setFeedback('已应用参考配置。原目录保持只读。');
   });
   return <section className="settings-section reference-settings" aria-label="Codex 参考配置">
     <h2>Codex 参考配置</h2><p>读取本机 .codex 中此项的兼容设置；不会导入个人 AGENTS.md、密钥或聊天记录。</p>
@@ -76,8 +88,9 @@ export function ReferenceSettings({ category, projectId, preferences, onPreferen
         })}>查看当前生效规则</button>
       </div>
       {preferences.codexPersonalRulesFile && <details><summary>已选文件详情</summary><code>{preferences.codexPersonalRulesFile}</code></details>}
-      {rulePreview && (rulePreview.length ? <ol>{rulePreview.map(({ scope, path, hash }) => <li key={path}>
+      {rulePreview && (rulePreview.length ? <ol>{rulePreview.map(({ scope, path, hash, sharedBody, bodySource }) => <li key={path}>
         <details><summary>{{ 'codex-personal': '现有个人规则', personal: '工作台个人规则', ancestor: '项目上级规则', project: '当前项目规则' }[scope]}</summary><code>{path}</code><br /><code>{hash}</code></details>
+        {sharedBody && <p>相同正文已合并加载，作用域与变更检测保留。正文来源 <code>{bodySource}</code></p>}
       </li>)}</ol> : <p>当前没有可用规则。</p>)}
     </div>}
     {feedback && <p role="status">{feedback}</p>}

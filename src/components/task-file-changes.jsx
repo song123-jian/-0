@@ -28,7 +28,7 @@ export function TaskFileChanges({ record, conversationId, disabled, workspaceRoo
     if (!window.confirm(question)) return;
     setBusy(true); setError('');
     try { const value = window.scodex ? await window.scodex.undoTaskChanges(record.id, conversationId) : await window.scodexWindow.action({ type: 'change-undo', changeId: record.id }); setData(previous => ({ ...previous, ...value, files: previous.files })); onUndo?.(); }
-    catch (cause) { setError(String(cause.message || cause).replace(/^Error invoking remote method '[^']+': /, '')); try { setData(await details()); } catch {} }
+    catch (cause) { setError(String(cause.message || cause).replace(/^Error invoking remote method '[^']+': /, '')); try { setData(await details()); } catch {} onUndo?.(); }
     finally { setBusy(false); }
   }
   if (!data) return <div className="task-changes-notice" role="status">{error || '正在读取文件修改…'}</div>;

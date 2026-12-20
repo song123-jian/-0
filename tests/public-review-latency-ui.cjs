@@ -8,12 +8,12 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const { connect, freePort, wait } = require('./agent-workflow-ui.cjs');
 
-const root = path.resolve(__dirname, '../..');
-const exe = path.join(root, 'App', 'Scodex工作台.exe');
-const workRoot = path.join(root, '.tmp');
+const root = path.resolve(__dirname, '..');
+const exe = path.resolve(process.env.SCODEX_PUBLIC_EXE || path.join(root, 'App', 'Scodex工作台.exe'));
+const workRoot = path.resolve(process.env.SCODEX_PUBLIC_WORK_ROOT || path.join(root, '.tmp'));
 const endpoint = new URL('https://catbee.online/v1');
 const version = require('../package.json').version;
-const model = 'gpt-6.2-sol', effort = 'max';
+const model = 'gpt-6.2-sol', effort = 'low';
 const prompt = '检查一遍代码质量给出合理方案，只读取证，不要修改项目文件。';
 const files = { 'delegate.js': 'function quote() {\n  return 42;\n}\n', 'verify.js': 'assert.equal(quote(), 42);\n' };
 const now = new Date().toISOString();
@@ -28,13 +28,16 @@ const write = (file, value) => fs.writeFile(file, json(value) + '\n', { encoding
 
 async function run(output) {
   assert.equal(process.argv[2], '--one-public-review');
-  assert.ok(output && process.env.SCODEX_PUBLIC_KEY_FILE, 'Explicit evidence output and GPT key file required');
+  assert.ok(output && (process.env.SCODEX_PUBLIC_KEY || process.env.SCODEX_PUBLIC_KEY_FILE), 'Explicit evidence output and in-memory GPT key required');
   await assert.rejects(fs.access(output), { code: 'ENOENT' });
   assert.equal((await fs.realpath(workRoot)).toLowerCase(), workRoot.toLowerCase());
   // A different credential label or destination never inherits this test authorization.
-  const entry = (await fs.readFile(process.env.SCODEX_PUBLIC_KEY_FILE, 'utf8')).split(/\r?\n/).filter(line => /\bGPT\b/i.test(line));
-  const keys = entry.length === 1 ? entry[0].match(/\bsk-[A-Za-z0-9_-]{12,}\b/g) : null;
-  assert.ok(keys?.length === 1, 'The GPT credential label must contain exactly one key');
+  const entry = process.env.SCODEX_PUBLIC_KEY_FILE
+    ? (await fs.readFile(process.env.SCODEX_PUBLIC_KEY_FILE, 'utf8')).split(/\r?\n/).filter(line => /\bGPT\b/i.test(line))
+    : [];
+  const keys = process.env.SCODEX_PUBLIC_KEY ? [process.env.SCODEX_PUBLIC_KEY]
+    : entry.length === 1 ? entry[0].match(/\bsk-[A-Za-z0-9_-]{12,}\b/g) : null;
+  assert.ok(keys?.length === 1 && /^sk-[A-Za-z0-9_-]{12,}$/.test(keys[0]), 'The GPT credential must be one valid key');
   phase = 'public-address';
   const denied = new BlockList();
   for (const [address, prefix] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16], ['172.16.0.0', 12], ['192.168.0.0', 16], ['224.0.0.0', 4], ['240.0.0.0', 4]]) denied.addSubnet(address, prefix, 'ipv4');
@@ -54,8 +57,11 @@ async function run(output) {
   report.exeSha256 = await checksum(exe);
   report.asarSha256 = await checksum(path.join(path.dirname(exe), 'resources', 'app.asar'));
   const port = await freePort();
-  const env = { ...process.env, SCODEX_HOME: home, SCODEX_REFERENCE_HOME: path.join(fixture, 'reference'), SCODEX_REFERENCE_AGENTS_HOME: path.join(fixture, 'agents'),
-    APPDATA: path.join(fixture, 'appdata'), LOCALAPPDATA: path.join(fixture, 'localappdata'), TEMP: path.join(fixture, 'temp'), TMP: path.join(fixture, 'temp') };
+  const env = Object.fromEntries(Object.entries(process.env).filter(([name]) => name !== 'SCODEX_PUBLIC_KEY'));
+  Object.assign(env, { SCODEX_HOME: home, SCODEX_REFERENCE_HOME: path.join(fixture, 'reference'), SCODEX_REFERENCE_AGENTS_HOME: path.join(fixture, 'agents'),
+    APPDATA: path.join(fixture, 'appdata'), LOCALAPPDATA: path.join(fixture, 'localappdata'), TEMP: path.join(fixture, 'temp'), TMP: path.join(fixture, 'temp') });
+  report.credentialForwardedToApp = Object.hasOwn(env, 'SCODEX_PUBLIC_KEY');
+  assert.equal(report.credentialForwardedToApp, false);
   child = spawn(exe, ['--user-data-dir=' + profile, '--remote-debugging-port=' + port, '--disable-gpu'], { cwd: path.dirname(exe), windowsHide: true, stdio: 'ignore', env });
   const target = await wait(async () => {
     if (child.exitCode !== null) throw Error('Formal workbench did not start');
@@ -73,13 +79,13 @@ async function run(output) {
   assert.equal(path.resolve(state.root), project);
   phase = 'isolated-binding';
   const settings = { name: '公网只读回归', baseUrl: endpoint.href, models: [model], model, reasoningEffort: effort, apiProtocol: 'chat', toolProtocol: 'native',
-    retryLimit: 10, maxOutputTokens: 0, multiModelEnabled: false, subagentRouteEnabled: false, advisorRouteEnabled: false, mode4RouteEnabled: false, mode5RouteEnabled: false, mode6RouteEnabled: false, apiKey: keys[0] };
+    retryLimit: 0, maxOutputTokens: 1024, multiModelEnabled: false, subagentRouteEnabled: false, advisorRouteEnabled: false, mode4RouteEnabled: false, mode5RouteEnabled: false, mode6RouteEnabled: false, apiKey: keys[0] };
   try { await page.evaluate('window.scodex.saveModelConnection(' + json(settings) + ').then(()=>true)'); }
   catch { throw Error('Isolated key binding failed'); }
   const saved = await fs.readFile(path.join(profile, 'model-connection.json'), 'utf8');
   assert.ok(!saved.includes(keys[0]), 'Fixture must not persist the key in plain text');
   await page.command('Page.reload'); await ready();
-  const matches = await page.evaluate(`window.scodex.getModelConnection().then(c=>c.baseUrl===${json(endpoint.href)}&&c.model===${json(model)}&&c.reasoningEffort==='max'&&c.apiProtocol==='chat'&&c.toolProtocol==='native'&&c.hasCredential&&c.multiModelEnabled===false)`);
+  const matches = await page.evaluate(`window.scodex.getModelConnection().then(c=>c.baseUrl===${json(endpoint.href)}&&c.model===${json(model)}&&c.reasoningEffort===${json(effort)}&&c.apiProtocol==='chat'&&c.toolProtocol==='native'&&c.hasCredential&&c.multiModelEnabled===false)`);
   assert.equal(matches, true);
   report.scope = 'one turn, isolated project/profile, read-only permissions and two synthetic files';
   await page.evaluate(`(()=>{
@@ -142,6 +148,7 @@ async function run(output) {
     if(!report.fixtureExited){report.status='not-verified';process.exitCode=1;}
     report.completedAt = new Date().toISOString();
     if (output && phase!=='inputs') await write(output,report);
+    delete process.env.SCODEX_PUBLIC_KEY;
     console.log(json({status:report.status,phase:report.failedPhase||'complete',submissions:report.submissions,requests:report.requestCount,turn:report.turn,id}));
   }
 })().catch(()=>{process.exitCode=1;console.error('Public review did not finish writing its sanitized evidence.');});

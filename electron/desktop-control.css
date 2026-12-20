@@ -1,20 +1,14 @@
-:root { color-scheme: dark; font-family: "Microsoft YaHei UI", "Segoe UI", sans-serif; }
+:root { color-scheme: dark; font-family: var(--ui-font-family, system-ui, sans-serif); font-weight: var(--ui-font-weight, 400); font-style: var(--ui-font-style, normal); --paper:#181818; --ink:#fff; --accent:#339cff; }
+:root[data-theme="light"] { color-scheme: light; --paper:#fff; --ink:#1a1c1f; }
 * { box-sizing: border-box; }
-body { margin: 0; background: #171b23; color: #f6f7fb; }
-main { height: 66px; display: flex; align-items: center; gap: 12px; padding: 10px 16px; border: 1px solid #566173; border-radius: 10px; }
-.indicator { width: 10px; height: 10px; flex: none; border-radius: 50%; background: var(--accent, #a7c7ff); }
+body { margin: 0; background: var(--paper); color: var(--ink); }
+main { height: 66px; display: flex; align-items: center; gap: 12px; padding: 10px 16px; border: 1px solid color-mix(in srgb, var(--ink) 20%, var(--paper)); }
+.indicator { width: 9px; height: 9px; flex: none; border-radius: 50%; background: var(--accent); }
 .message { display: flex; flex-direction: column; gap: 4px; flex: 1; min-width: 0; -webkit-app-region: drag; }
-strong { font-size: 14px; line-height: 20px; font-weight: 600; }
-#hint { color: #c4cddd; font-size: 12px; line-height: 16px; }
-button { flex: none; padding: 8px 18px; border: 1px solid #a4b7d6; border-radius: 7px; background: #29364b; color: #fff; font: inherit; font-size: 13px; cursor: pointer; }
-button:hover { background: #364967; }
-button:focus-visible { outline: 2px solid #b7d1ff; outline-offset: 2px; }
+strong { font-size: 14px; line-height: 20px; font-weight: max(600, var(--ui-font-weight, 400)); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+#hint { color: color-mix(in srgb, var(--ink) 76%, var(--paper)); font-size: 12px; line-height: 16px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+button { flex: none; padding: 8px 16px; border: 1px solid transparent; border-radius: 18px; background: var(--ink); color: var(--paper); font: inherit; font-size: 13px; cursor: pointer; }
+button:hover:not(:disabled) { background: color-mix(in srgb, var(--ink) 84%, var(--paper)); }
+button:focus-visible { outline: 2px solid var(--accent); outline-offset: 2px; }
 button:disabled { opacity: .7; cursor: default; }
-:root[data-theme="light"] { color-scheme: light; }
-:root[data-theme="light"] body { background: #ffffff; color: #1b2825; }
-:root[data-theme="light"] main { border-color: #d9e2de; }
-:root[data-theme="light"] #hint { color: #53645e; }
-:root[data-theme="light"] button { border-color: #cbd7d2; background: #f4f8f6; color: #1b2825; }
-:root[data-theme="light"] button:hover { background: #e8f1ec; }
-button:focus-visible { outline-color: var(--accent, #b7d1ff); }
 @media (max-width: 380px) { main { gap: 8px; padding-inline: 10px; } strong { font-size: 12px; } button { padding-inline: 10px; } }

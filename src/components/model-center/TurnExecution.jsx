@@ -15,9 +15,13 @@ const collaborationLabels = { planned: '等待开始', running: '进行中', suc
 const collaborationDetails = { unavailable: '参与模型与目前路线不匹配或不可用', empty: '没有可发送的文字或未收到有效内容',
   timeout: '超过等待时间', 'primary-failed': '主回复未完成', interrupted: '重开后未自动重发' };
 const groupLabels = { primary: '主请求', collaboration: '协作', compact: '压缩' };
+const taskLabels = { answer: '问答', plan: '只读方案', code: '实施', office: '办公' };
+const permissionLabels = { 'read-only': '只读', 'workspace-write': '项目内写入', 'danger-full-access': '完整访问' };
+const approvalLabels = { never: '无需逐项确认', 'on-request': '按需确认', 'on-failure': '失败后确认', untrusted: '仅信任操作直接执行' };
+const deliveryLabels = { ready: '交付使用', partial: '部分交付', pending: '尚未完成交付', incomplete: '尚未完成交付' };
 
 export function TurnExecution({ record, context, serviceName, openUsage, stopAuxiliary }) {
-  const { route, scope, elapsedMs, status, changes, contextStatus, usage, collaboration, roleCollaboration } = record;
+  const { route, scope, elapsedMs, status, changes, contextStatus, usage, collaboration, roleCollaboration, policy, deliveryBasis } = record;
   const failure = status === 'failed' ? usage?.failure : null;
   const materials = [scope.history > 0 && `历史 ${scope.history} 条`, scope.attachments > 0 && `附件 ${scope.attachments} 个`,
     scope.images > 0 && `图片 ${scope.images} 张`, scope.folders > 0 && `文件夹 ${scope.folders} 个`, scope.fileContext && '引用资料', scope.tools && '项目工具可用'].filter(Boolean);
@@ -25,8 +29,19 @@ export function TurnExecution({ record, context, serviceName, openUsage, stopAux
     <summary aria-label="本轮执行详情">本轮执行 · {statusLabels[status]}{roleCollaboration?.requiredReview && ' · 待验收'}
       {status === 'succeeded' && (roleCollaboration?.pending || collaboration?.status === 'running') && ' · 辅助角色仍在运行'}</summary>
     <dl>
+      {policy && <>
+        <div><dt>本轮任务</dt><dd>{taskLabels[policy.task]}{policy.explicitPlanMode && ' · 用户开启规划模式'}</dd></div>
+        <div><dt>实际权限</dt><dd>{!policy.tools ? '仅对话' : policy.readOnly ? '本轮只读' : '允许按授权实施'}
+          {policy.sandboxMode && ` · ${permissionLabels[policy.sandboxMode]}`}{policy.approvalPolicy && ` · ${approvalLabels[policy.approvalPolicy]}`}</dd></div>
+        {policy.proposalId && <div><dt>承接方案</dt><dd>消息 {policy.proposalId} · {policy.scope || '当前方案全部步骤'}
+          {policy.sourceId && <small> · 原需求 {policy.sourceId}</small>}</dd></div>}
+        <div><dt>规则依据</dt><dd>{policy.fingerprint ? `${policy.rules.length} 份已加载 · ${policy.fingerprint.slice(0, 12)}` : '本轮未记录规则加载依据'}</dd></div>
+      </>}
+      {deliveryBasis && <div><dt>交付依据</dt><dd>{deliveryBasis.kind === 'plan' && deliveryBasis.status === 'ready' ? '交付使用（只读方案）' : deliveryLabels[deliveryBasis.status]}
+        {` · 文件 ${deliveryBasis.verifiedWrites}/${deliveryBasis.writes} 已核对 · 回读 ${deliveryBasis.reads} · 验证命令 ${deliveryBasis.commands}`}
+        {deliveryBasis.ui && ' · 有界面验收记录'}{deliveryBasis.issues > 0 && ` · 待核对 ${deliveryBasis.issues} 项`}</dd></div>}
       <div><dt>所用模型</dt><dd>{route.model} · {protocols[route.protocol] || (route.protocol === 'local-process' ? '本地' : '协议待定')}</dd></div>
-      <div><dt>选路</dt><dd>{TASK_NAMES[route.task]} · {reasons[route.reason]}{changes > 0 && ` · 接续 ${changes} 次`}</dd></div>
+      <div><dt>选路</dt><dd>{TASK_NAMES[route.task]} · {reasons[route.reason]}{route.automatic && ' · 自动'}{changes > 0 && ` · 接续 ${changes} 次`}</dd></div>
       {route.serviceId && <div><dt>连接</dt><dd>{serviceName || route.serviceId} · {route.proxy ? '独立代理' : '默认网络'}</dd></div>}
       <div><dt>计划中的资料</dt><dd>{materials.length ? materials.join('、') : '本轮输入'}</dd></div>
       {(route.requestedEffort || route.effectiveKnown) && <div><dt>推理强度</dt><dd>所选 {effortLabels[route.requestedEffort] || '服务默认'}
@@ -47,6 +62,10 @@ export function TurnExecution({ record, context, serviceName, openUsage, stopAux
       {Number.isFinite(usage?.firstTextMs) && <div><dt>请求首字</dt><dd>{(usage.firstTextMs / 1000).toFixed(2)} 秒</dd></div>}
       {Number.isFinite(elapsedMs) && <div><dt>总耗时</dt><dd>{(elapsedMs / 1000).toFixed(2)} 秒</dd></div>}
     </dl>
+    {policy?.rules.length > 0 && <details className="turn-execution-rules">
+      <summary>已加载的 AGENTS.md</summary>
+      <ul>{policy.rules.map(rule => <li key={rule.path}><span>{rule.path}</span><small>SHA-256 {rule.hash}</small></li>)}</ul>
+    </details>}
     {collaboration && <section className="turn-execution-collaboration" aria-label="只读协作结果">
       <strong>{collaboration.kind === 'review' ? '加复核' : '并行对比'} · {collaboration.model} · {collaborationLabels[collaboration.status]}</strong>
       {collaboration.detail && <p>{collaborationDetails[collaboration.detail]}</p>}

@@ -1,5 +1,6 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
+const { normalizeServiceLimits } = require('./service-limits.cjs');
 const crypto = require('node:crypto');
 const { MODEL_MODES } = require('./model-modes.cjs');
 const { MODEL_TIMEOUT_LABELS } = require('./model-execution-policy.cjs');
@@ -8,7 +9,7 @@ const USAGE_ROLES = new Set(MODEL_MODES.map(mode => mode.role));
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const isUsageId = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 const groups = ['primary', 'collaboration', 'compact'];
-const failureStages = ['credentials', 'rate-limit', 'endpoint', 'proxy', 'connection', 'unknown-delivery', 'rejected', 'request'];
+const failureStages = ['credentials', 'rate-limit', 'endpoint', 'proxy', 'connection', 'unknown-delivery', 'rejected', 'response-format', 'request'];
 const transports = ['proxy', 'direct', 'system'];
 const cost = value => Number.isFinite(value) && value >= 0 ? value : null;
 const tokens = ['inputTokens', 'outputTokens', 'totalTokens'];
@@ -43,7 +44,7 @@ function normalizeUsage(value) {
     reasoningOutputTokens: value.completion_tokens_details?.reasoning_tokens ?? value.output_tokens_details?.reasoning_tokens ?? value.reasoningOutputTokens,
   };
   return { inputTokens, outputTokens, totalTokens: count(value.total_tokens ?? value.totalTokens) ?? inputTokens + outputTokens,
-    ...Object.fromEntries(Object.entries(details).filter(([, tokens]) => count(tokens) !== null)) };
+    ...Object.fromEntries(Object.entries(details).filter(([key, tokens]) => count(tokens) !== null && (key !== 'cachedInputTokens' || tokens <= inputTokens))) };
 }
 function createTurnUsage(previous) {
   const seen = new Set();
@@ -85,6 +86,8 @@ function createUsageLedger(file) {
         if (input.retry === true) record.retry = true;
         if (input.transportFallback) record.transportFallback = true;
         if (transports.includes(input.transport)) record.transport = input.transport;
+        const limits = normalizeServiceLimits(input.serviceLimits);
+        if (limits) record.serviceLimits = limits;
         const failure = normalizeFailure(input);
         if (failure) Object.assign(record, failure);
         const pricing = normalizePricing(input.pricing);
@@ -111,11 +114,24 @@ function createUsageLedger(file) {
         finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
       }); queue = operation.catch(() => {}); return operation;
     },
-    async get({ all = false, turnId } = {}) {
+    async get({ all = false, turnId, serviceId, model, since } = {}) {
       await queue; await ensure();
-      const selected = turnId == null ? records : isUsageId(turnId) ? records.filter(row => row.turnId === turnId) : [];
+      const selected = records.filter(row => (turnId == null || isUsageId(turnId) && row.turnId === turnId)
+        && (serviceId === undefined || row.serviceId === serviceId) && (model === undefined || row.model === model)
+        && (since === undefined || Date.parse(row.at) >= since));
       const summary = { requests: selected.length, succeeded: 0, unknownUsage: 0, inputTokens: 0, outputTokens: 0, totalTokens: 0, records: selected.slice(all ? 0 : -30).reverse() };
       for (const record of selected) { if (record.status === 'succeeded') summary.succeeded++; const usage = normalizeUsage(record.usage); if (usage) for (const key of ['inputTokens', 'outputTokens', 'totalTokens']) summary[key] += usage[key]; else summary.unknownUsage++; }
+      const cache = { inputTokens: 0, cachedInputTokens: 0, reportedRequests: 0, requests: selected.length };
+      for (const row of selected) {
+        const usage = normalizeUsage(row.usage);
+        if (usage?.cachedInputTokens === undefined) continue;
+        cache.reportedRequests++;
+        cache.inputTokens += usage.inputTokens;
+        cache.cachedInputTokens += usage.cachedInputTokens;
+      }
+      summary.cache = { ...cache, rate: cache.inputTokens > 0 ? cache.cachedInputTokens / cache.inputTokens : null };
+      summary.serviceLimits = selected.map(row => normalizeServiceLimits(row.serviceLimits)).findLast(Boolean) || null;
+      summary.range = { from: selected[0]?.at || null, to: selected.at(-1)?.at || null, retainedLimit: 1000 };
       return summary;
     },
     flush: () => queue,

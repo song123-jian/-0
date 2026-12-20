@@ -14,6 +14,8 @@ const [exe, version, evidence] = process.argv.slice(2);
 const devSource = exe === '--source-dev';
 const fromSource = devSource || exe === '--source';
 const entryLayoutOnly = process.argv.includes('--entry-layout-only');
+const cardOnly = process.argv.includes('--card-only');
+const cardBaseline = process.argv.includes('--card-baseline');
 const artifactOnly = process.argv.includes('--role-artifact-only');
 const rolesOnly = artifactOnly || process.argv.includes('--roles-only');
 const executable = fromSource ? require('electron') : path.resolve(exe);
@@ -32,6 +34,7 @@ const roleArtifactName = 'role-artifact.txt';
 const roleArtifactText = '角色协作写入验收\n';
 const roleArtifactPrompt = '请写入验收文件 ' + roleArtifactName + '，内容为“角色协作写入验收”。';
 const pendingTests = new Set();
+const catalogGate = { pending: null };
 const requests = [];
 const proxyAttempts = { allowed: 0, blocked: 0 };
 const report = { executable, version, platform: process.platform, os: os.release(), arch: process.arch,
@@ -60,6 +63,7 @@ async function setControl(scope, label, value) {
   assert.ok(await render((scope, label, value) => {
     const container = document.querySelector(scope);
     const control = label ? [...container.querySelectorAll('label')].find(node =>
+      node.firstChild?.textContent.trim() === label)?.control || [...container.querySelectorAll('label')].find(node =>
       node.firstChild?.textContent.trim() === label)?.querySelector('input, select') : container;
     if (!control || control.matches(':disabled')) return false;
     const select = control instanceof HTMLSelectElement;
@@ -153,7 +157,10 @@ async function prepareSource(temporary) {
     name: 'scodex-model-center-test', version: require('../package.json').version, main: 'start.cjs',
   }), { flag: 'wx' });
   await fs.writeFile(path.join(launcher, 'start.cjs'), `
-    const { BrowserWindow } = require('electron');
+    const { BrowserWindow, clipboard } = require('electron');
+    ${cardOnly ? `// Keep the system clipboard untouched during fixture acceptance.
+    clipboard.writeText = value => require('node:fs').writeFileSync(${JSON.stringify(path.join(output, 'clipboard-receipt.json'))},
+      JSON.stringify({ fixtureMatched: ${JSON.stringify(Object.values(syntheticKeys))}.includes(value), copied: true }));` : ''}
     const load = BrowserWindow.prototype.loadURL;
     BrowserWindow.prototype.loadURL = function (url, ...args) {
       return load.call(this, url === 'http://127.0.0.1:4178' ? ${JSON.stringify(origin)} : url, ...args);
@@ -191,9 +198,26 @@ async function start(profile, executableContext) {
   await page.command('Emulation.setFocusEmulationEnabled', { enabled: true });
 }
 
-const more = '.activity-rail button[aria-label="更多"]';
-const menu = '#activity-more-menu';
-const railButton = label => '.activity-rail button[aria-label=' + JSON.stringify(label) + ']';
+const search = '.brand-row button[aria-label="搜索工具与聊天"]';
+const menu = '.command-palette[open]';
+async function openCommands() {
+  if (!await isOpen(true)) await key('P', 80, 10);
+  await wait(() => isOpen(true), 'Command search opens');
+}
+async function command(id, query) {
+  await openCommands();
+  await setControl(menu + ' input[role="combobox"]', null, query);
+  await pointer('#command-tool-' + id.replaceAll(':', '\\:'));
+  await wait(() => isOpen(false), 'Command search closes');
+}
+async function backToChat() {
+  if (await render(() => Boolean(document.querySelector('.settings-return')))) {
+    await click('.settings-return');
+    return;
+  }
+  if (await render(() => Boolean(document.querySelector('.task-chat-view')))) return;
+  await command('assistant', '项目工作台');
+}
 const isOpen = (open) => render((selector, open) => Boolean(document.querySelector(selector)) === open, menu, open);
 async function pointer(selector) {
   const point = await wait(() => render(async selector => {
@@ -227,57 +251,45 @@ async function pointer(selector) {
     });
   }
 }
-async function key(key, keyCode) {
+async function key(key, keyCode, modifiers = 0) {
   for (const type of ['keyDown', 'keyUp']) await page.command('Input.dispatchKeyEvent',
-    { type, key, code: key, windowsVirtualKeyCode: keyCode,
+    { type, key, code: key, windowsVirtualKeyCode: keyCode, modifiers,
       ...(type === 'keyDown' && key === 'Enter' ? { text: '\r', unmodifiedText: '\r' } : {}) });
 }
 const focused = selector => render(selector => document.activeElement?.matches(selector), selector);
 
 async function testWorkbenchNavigation() {
-  await pointer(more);
-  await wait(() => isOpen(true), 'More opens by pointer');
-  const groups = await render(selector => [...document.querySelectorAll(selector + ' [role="group"]')].map(group =>
-    [group.getAttribute('aria-label'), [...group.querySelectorAll('button')].map(button => button.textContent.trim())]), menu);
-  assert.deepEqual(groups, [
-    ['协作', ['团队任务']],
-    ['文件与创作', ['文件与代码', '版本控制', '表格', '图片']],
-    ['扩展与工具', ['插件', '技能', '工具与操作']],
-    ['快捷操作', ['搜索工具与聊天', '标签工作台', '打开项目文件夹']],
-  ]);
-  const direct = await render(() => [...document.querySelectorAll('.activity-rail .activity-button')]
-    .map(button => button.getAttribute('aria-label')));
-  assert.deepEqual(direct, ['主页', '最近', '定时任务', '电脑工作台', '更多', '设置']);
-  assert.equal(await render(selector => document.querySelector(selector).getAttribute('aria-controls'), more), 'activity-more-menu');
-  await key('Tab', 9);
-  await wait(() => focused(menu + ' [data-view="team"]:focus-visible'), 'Tab to first grouped entry');
+  const direct = await render(() => [...document.querySelectorAll('.reference-new-chat, .sidebar-feature-link, .rail-settings-entry')]
+    .map(button => button.textContent.trim()));
+  assert.deepEqual(direct, ['新聊天', '定时任务', '插件', '设置']);
+  assert.equal(await render(() => Boolean(document.querySelector('.activity-more'))), false);
+  await pointer(search);
+  await wait(() => isOpen(true), 'Command search opens by pointer');
+  const entries = await render(selector => [...document.querySelectorAll(selector + ' [role="option"]')].map(node => node.id), menu);
+  for (const id of ['assistant','recent','tasks','team','desktop','files','git','tables','images','plugins','skills','tools','browser','reveal-project']) {
+    assert.ok(entries.includes('command-tool-' + id), 'Professional entry preserved ' + id);
+  }
+  assert.equal(await focused(menu + ' input[role="combobox"]'), true);
   await key('Escape', 27);
-  await wait(() => isOpen(false), 'Escape dismisses More');
-  assert.equal(await focused(more), true);
-  await key('Enter', 13);
-  await wait(() => isOpen(true), 'Enter reopens More');
-  await key('Tab', 9);
+  await wait(() => isOpen(false), 'Escape dismisses command search');
+  assert.equal(await focused(search), true);
+  await openCommands();
+  await setControl(menu + ' input[role="combobox"]', null, '团队任务');
   await key('Enter', 13);
   await wait(() => render(() => Boolean(document.querySelector('.team-panel'))), 'Team view via keyboard');
   assert.equal(await isOpen(false), true);
-  assert.equal(await focused(more), true);
-  assert.equal(await textOf('#activity-current-view'), '当前页面：团队任务');
-  await pointer(more);
-  await wait(() => isOpen(true), 'More shows current page');
-  assert.equal(await render(() => document.querySelector('#activity-more-menu button[aria-current="page"]')?.dataset.view), 'team');
-  await pointer(menu + ' [data-view="files"]');
+  await command('files', '文件与代码');
   await wait(async () => (await textOf('.breadcrumb strong')) === '文件与代码', 'Files view via pointer');
   await pointer('.app-menu-bar button[aria-label="后退"]');
-  await wait(async () => (await textOf('#activity-current-view')) === '当前页面：团队任务', 'History restores Team');
+  await wait(() => render(() => document.querySelector('.app-shell').dataset.workbenchView === 'team'), 'History restores Team');
   await pointer('.app-menu-bar button[aria-label="前进"]');
-  await wait(async () => (await textOf('#activity-current-view')) === '当前页面：文件与代码', 'History restores Files');
-  await pointer(more);
-  await pointer('.breadcrumb strong');
-  await wait(() => isOpen(false), 'Outside pointer dismisses More');
-  assert.equal(await textOf('#activity-current-view'), '当前页面：文件与代码');
-  await pointer(railButton('主页'));
-  await wait(() => render(selector => document.querySelector(selector)?.getAttribute('aria-current') === 'page', railButton('主页')), 'Home restored');
-  check('主导航直达、更多分组、键盘焦点、当前页和前进后退', { direct, groups, escapeRestoredFocus: true, pointerOutsideDismissed: true });
+  await wait(() => render(() => document.querySelector('.app-shell').dataset.workbenchView === 'files'), 'History restores Files');
+  await openCommands();
+  for (const type of ['mousePressed','mouseReleased']) await page.command('Input.dispatchMouseEvent', { type, x: 2, y: 2, button: 'left', clickCount: 1 });
+  await wait(() => isOpen(false), 'Outside pointer dismisses command search');
+  await backToChat();
+  await wait(() => render(() => Boolean(document.querySelector('.task-chat-view'))), 'Chat view restored');
+  check('主导航直达、工具搜索、键盘焦点和前进后退', { direct, entries, escapeRestoredFocus: true, pointerOutsideDismissed: true });
 }
 
 async function quit() {
@@ -307,6 +319,7 @@ async function fixtureRequest(request, response) {
     return sendJson(response, { error: { message: 'Fixture rejected credential.' } }, 401);
   }
   if (request.method === 'GET') {
+    if (catalogGate.pending) await catalogGate.pending;
     if (request.url.includes('/manual/')) return sendJson(response, { error: { message: 'Fixture has no model directory.' } }, 404);
     return sendJson(response, { data: [...modelIds, 'catalog-' + account].map(id => ({ id })) });
   }
@@ -555,7 +568,22 @@ async function testRoutes() {
   const prompt = '.mc input[placeholder^="例如，翻译"]';
   async function preview(promptText, routeText, model) {
     await setControl(prompt, null, promptText);
-    await wait(async () => (await textOf('.mc-section [role="status"]')).includes('→ ' + routeText + ' → ' + model), 'Preview ' + routeText);
+    try {
+      await wait(async () => (await textOf('.mc-section [role="status"]')).includes('→ ' + routeText + ' → ' + model), 'Preview ' + routeText);
+    } catch (error) {
+      report.routePreview = await render(() => ({
+        text: document.querySelector('.mc-section [role="status"]')?.textContent,
+        automatic: document.querySelector('.mc-more-content .mc-line [role="switch"]')?.checked,
+        purposes: [...document.querySelectorAll('.mc-more-content select[aria-label]')].map(select => ({ label: select.ariaLabel, value: select.value })),
+      }));
+      const connection = await state();
+      report.routePreview.saved = { architectureRoutingEnabled: connection.architectureRoutingEnabled,
+        routes: connection.directory.routes, bindings: connection.directory.bindings,
+        services: connection.directory.services.map(({ id, proxyUrl }) => ({ id, proxyUrl })),
+        credentials: modes.map(id => ({ id, available: connection[modeField(id, 'hasApiKey')] })) };
+      console.error(report.routePreview);
+      throw error;
+    }
   }
   await preview('你好', '默认', modelIds[0]);
   const routes = [
@@ -661,10 +689,19 @@ const pick = async (mode, model) => {
   assert.equal(await render(() => document.querySelector('.composer-execution-options').open), false);
   assert.match(await textOf(opener), new RegExp(model));
 };
+const automaticDefault = async model => {
+  assert.equal(await textOf('.composer-model-preview'), '自动');
+  await pointer(opener);
+  assert.equal(await render(() => document.querySelector('.mc-auto-choice').ariaPressed), 'true');
+  await pointer(chooser + ' .mc-execution-more > summary');
+  await setControl(chooser + ' [aria-label="执行路线"]', null, 'configured');
+  await key('Escape', 27);
+  assert.match(await textOf(opener), new RegExp(model), 'Automatic fallback retains the new chat default');
+};
 async function testChat(secondary, workspace) {
   await click('[aria-label="新聊天"]');
   await wait(() => textOf(opener), 'Chat composer');
-  assert.match(await textOf(opener), new RegExp(modelIds[0]));
+  await automaticDefault(modelIds[0]);
   await page.command('Emulation.setFocusEmulationEnabled', { enabled: true });
   await pick('mode4', modelIds[3]);
   await submitChat('请回复一句问候');
@@ -749,10 +786,10 @@ async function testChat(secondary, workspace) {
 
   await openSettings();
   await chooseDefault('mode5');
-  await click('[aria-label="主页"]');
+  await backToChat();
   assert.match(await textOf(opener), new RegExp(modelIds[1]));
   await click('[aria-label="新聊天"]');
-  await wait(async () => (await textOf(opener)).includes(modelIds[4]), 'New chat follows the changed default');
+  await automaticDefault(modelIds[4]);
   const pendingDraft = '未发送的草稿保留原来选择的模型';
   await setControl(composerInput, null, pendingDraft);
   await pointer(opener);
@@ -794,7 +831,7 @@ async function testRoutedChats() {
       await setControl(general, null, 'subagent');
       await save();
     }
-    if (await render(() => Boolean(document.querySelector('.settings-category')))) await click('[aria-label="主页"]');
+    if (await render(() => Boolean(document.querySelector('.settings-category')))) await backToChat();
     await click('[aria-label="新聊天"]');
     const first = requests.length;
     await setControl('[aria-label="输入工作内容"]', null, prompt);
@@ -819,6 +856,7 @@ async function testRoutedChats() {
       assert.equal(item.account, account, name);
       assert.equal(item.viaProxy, account === 'rotated', name + ' per-service proxy');
     }
+    await revealLastActivity();
     await pointer('.assistant-message:last-child .turn-execution summary');
     const execution = await textOf('.assistant-message:last-child .turn-execution');
     assert.ok(execution.includes(modelIds[index]) && execution.includes('总耗时') && execution.includes('已完成'), execution);
@@ -843,7 +881,13 @@ async function updateSandboxConnection(change) {
 }
 const lastReply = '.message-list .assistant-message:last-child';
 const lastDetails = lastReply + ' .turn-execution';
+async function revealLastActivity() {
+  const summary = lastReply + ' .assistant-activity:not([open]) > summary';
+  if (await render(selector => Boolean(document.querySelector(selector)), summary)) await pointer(summary);
+}
 async function settleDetails(label) {
+  await wait(() => render(() => !document.querySelector('[aria-label="停止生成"]')), 'Turn finished before inspecting details', 20000);
+  await revealLastActivity();
   await wait(async () => (await textOf(lastDetails + ' summary')).includes(label)
     && await render(() => !document.querySelector('[aria-label="停止生成"]')), 'Turn completed: ' + label, 20000);
   await click(lastDetails + ':not([open]) > summary');
@@ -1021,7 +1065,8 @@ async function testRoleCollaboration(accounts, profile, executableContext, works
   const roleResult = lastDetails + ' [aria-label="角色协作结果"]';
   const confirm = 'dialog.mc-role-confirm[open]';
   const openRoles = async () => {
-    await pointer('.composer-role-button');
+    if (!await render(() => Boolean(document.querySelector('.composer-execution-options[open]')))) await pointer(opener);
+    if (!await render(() => Boolean(document.querySelector('.mc-chat-roles[open]')))) await pointer('.mc-chat-roles > summary');
     await wait(() => render(selector => Boolean(document.querySelector(selector)), picker + ' ' + chooser), 'Composer role selector');
   };
   const tier = async value => {
@@ -1043,7 +1088,7 @@ async function testRoleCollaboration(accounts, profile, executableContext, works
     return textOf(roleResult);
   };
 
-  await click(railButton('主页'));
+  await backToChat();
   if (artifactOnly) {
     await newManualMain();
     await tier(5);
@@ -1462,24 +1507,33 @@ async function testDiagnosticsAndLayout(primary, secondary) {
   await fs.writeFile(path.join(output, 'routing-dark.png'), Buffer.from(screenshot.data, 'base64'), { flag: 'wx' });
   check('深色、窄视口和减少动效下路由页面可用', layout);
   await page.command('Emulation.setDeviceMetricsOverride', { width: 650, height: 420, deviceScaleFactor: 1.25, mobile: false });
-  await pointer(more);
+  await backToChat();
+  await openCommands();
+  await render(() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(() => resolve(true)))));
   const menuLayout = await render(selector => {
-    const el = document.querySelector(selector), box = el.getBoundingClientRect();
+    const el = document.querySelector(selector), box = el.getBoundingClientRect(), list = el.querySelector('.command-list');
     return { viewport: [innerWidth, innerHeight], menu: [box.left, box.top, box.right, box.bottom],
-      client: [el.clientWidth, el.clientHeight], scroll: [el.scrollWidth, el.scrollHeight],
+      client: [list.clientWidth, list.clientHeight], scroll: [list.scrollWidth, list.scrollHeight],
+      options: [...el.querySelectorAll('[role="option"]')].map(option => option.id),
       theme: document.querySelector('.reference-shell').dataset.theme,
       color: getComputedStyle(el).color, background: getComputedStyle(el).backgroundColor };
   }, menu);
+  report.lastMenuLayout = menuLayout;
   assert.equal(menuLayout.theme, 'dark');
   assert.deepEqual(menuLayout.viewport, [650, 420]);
   assert.ok(menuLayout.menu[0] >= 0 && menuLayout.menu[1] >= 0 && menuLayout.menu[2] <= 650 && menuLayout.menu[3] <= 420);
   assert.ok(menuLayout.scroll[0] <= menuLayout.client[0] + 1 && menuLayout.scroll[1] > menuLayout.client[1]);
-  for (let i = 0; i < 11; i++) await key('Tab', 9);
-  assert.equal(await focused(menu + ' [role="group"]:last-child button:last-child'), true);
+  const { TOOL_CATALOG } = await import('../src/lib/tool-catalog.js');
+  assert.deepEqual(menuLayout.options.sort(), TOOL_CATALOG.map(tool => 'command-tool-' + tool.id).sort(), 'Every registered tool has one command search entry');
+  await key('ArrowUp', 38);
+  await wait(() => render(selector => {
+    const el = document.querySelector(selector), options = [...el.querySelectorAll('[role="option"]')], last = options.at(-1);
+    const list = el.querySelector('.command-list').getBoundingClientRect(), box = last.getBoundingClientRect();
+    return el.querySelector('input').getAttribute('aria-activedescendant') === last.id && box.top >= list.top - 1 && box.bottom <= list.bottom + 1;
+  }, menu), 'Last search result reachable by keyboard');
   await key('Escape', 27);
-  await wait(() => isOpen(false), 'More closes after narrow-view keyboard traversal');
-  assert.equal(await focused(more), true);
-  check('深色短窗口的更多菜单可滚动且末项键盘可达', menuLayout);
+  await wait(() => isOpen(false), 'Command search closes after narrow-view keyboard traversal');
+  check('深色短窗口的工具搜索可滚动且末项键盘可达', menuLayout);
 }
 
 async function testComposerDialogLayout(baseUrl) {
@@ -1629,6 +1683,17 @@ async function main() {
     const blockedProxyUrl = 'http://127.0.0.1:' + blockedProxyServer.address().port;
     if (fromSource) await prepareSource(temporary);
     await start(profile, executableContext);
+    if (cardOnly || cardBaseline) {
+      const accounts = cardBaseline ? null : await seedRoleConnections(baseUrl, proxyUrl);
+      await openSettings();
+      await require('./model-card-scenarios.cjs')({ render, page, state, button, click, pointer, setControl, feedback,
+        category, openSettings, useModelPage, quit, start, check, requests, proxyAttempts, accounts, baseUrl, proxyUrl,
+        blockedProxyUrl, syntheticKeys, modelIds, output, report, profile, executableContext, catalogGate, backToChat,
+        clipboardMode: fromSource ? 'fixture' : 'native', baseline: cardBaseline });
+      await quit();
+      report.status = 'passed';
+      return;
+    }
     if (entryLayoutOnly) {
       await testComposerDialogLayout(baseUrl);
       await quit();
@@ -1660,7 +1725,7 @@ async function main() {
     await openSettings();
     assert.equal(await textOf('.mc-default-model small'), modelIds[0]);
     assert.equal(reopened.directory.defaultMode, 'main');
-    await click(railButton('主页'));
+    await backToChat();
     assert.doesNotMatch(await fs.readFile(path.join(profile, 'model-connection.json'), 'utf8'), /fixture-account/);
     check('退出重开后模型、路由、密钥版本和高级参数一致', { cleanExit: true, plaintextKeyOnDisk: false });
     await testChat(accounts.secondary, workspace);

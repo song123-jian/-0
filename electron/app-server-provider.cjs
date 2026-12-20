@@ -462,9 +462,9 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
         }, onUsage: value => { stepUsage = value; }, usageGraceMs: codexTransport || reportUsage ? 150 : 0, nativeResponses: codexTransport });
       if (reply.finishReason === 'length') throw new ModelResponseError('App Server: 模型输出达到长度上限，正文可能不完整。', { code: 'APP_SERVER_INCOMPLETE' });
       if (requestProtocol() === 'json') {
-        if (reply.tool_calls?.length) throw new Error('App Server: 兼容通道混入了原生工具调用，未执行。');
-        try { reply = structuredReply(reply); }
-        catch (error) { throw new Error('App Server: ' + error.message); }
+        if (reply.tool_calls?.length) throw new ModelResponseError('App Server: JSON 工具兼容响应不能混入原生工具调用。', { code: 'APP_SERVER_INCOMPLETE' });
+        try { reply = structuredReply(reply); } catch (error) { throw new ModelResponseError('App Server: ' + error.message, { code: 'APP_SERVER_INCOMPLETE' }); }
+        if (!reply) throw new ModelResponseError('App Server: JSON 工具兼容响应无效。', { code: 'APP_SERVER_INCOMPLETE' });
         if (reply.content) onText(reply.content);
       }
       const calls = reply.tool_calls || [];
@@ -508,10 +508,13 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
       } else {
         failed = true;
         networkErrorCode = watch.signal.reason?.code || failure?.networkCode || null;
+        const localError = error instanceof ModelResponseError ? error
+          : String(error?.message || '').startsWith('App Server:')
+            ? new ModelResponseError(error.message, { code: 'APP_SERVER_INCOMPLETE' }) : null;
+        if (localError) providerError = localError;
         onFailure(watch.signal.aborted ? stopReason(watch.signal)
           : failure ? publicReadError(failure.kind, httpStatus)
-            : error instanceof ModelResponseError ? error
-              : new Error(String(error?.message || '').startsWith('App Server:') ? error.message : 'App Server: 模型请求或响应协议失败。'));
+            : localError || new Error('App Server: 本机模型适配器启动失败。'));
       }
       if (!res.headersSent) res.writeHead(502).end(); else res.destroy();
     } finally {

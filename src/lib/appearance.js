@@ -1,10 +1,10 @@
 import config from '../../electron/appearance-defaults.json' with { type: 'json' };
-import codeThemes from '../../electron/code-themes.json';
+import codeThemes from '../../electron/code-themes.json' with { type: 'json' };
 import appearancePresets from '../../electron/appearance-presets.json' with { type: 'json' };
-import { activeTheme, themeKeys, themeSubset, knownPreset, NEUTRAL_ACCENT, resolveAccentColor, resolveAppearancePreset, windowBackdropChoices, resolveWindowBackdrop } from '../../electron/appearance-theme.mjs';
+import { activeTheme, activePresetFont, appearanceTypography, fontStacks, themeKeys, themeSubset, knownPreset, NEUTRAL_ACCENT, resolveAccentColor, restoreChatGptFonts, visualTheme, windowBackdropChoices, resolveWindowBackdrop } from '../../electron/appearance-theme.mjs';
 import { normalizeFontChoice } from '../../electron/font-choice.mjs';
 
-export { activeTheme, resolveWindowBackdrop };
+export { activeTheme, activePresetFont, fontStacks, restoreChatGptFonts, visualTheme, resolveWindowBackdrop };
 
 export const appearanceDefaults = config.defaults;
 export const codeFonts = config.codeFonts;
@@ -18,37 +18,12 @@ const presetFontKeys = { fontFamily: 'ui', contentFontFamily: 'content', codeFon
 export const appearancePresetOptions = mode => Object.entries(appearancePresets).flatMap(([id, preset]) =>
   preset[mode] ? [[id, preset.label]] : []);
 
-export const appearancePresetLabel = value => knownPreset(value) ? appearancePresets[value].label : 'Scodex 默认';
-export const codeThemeOptions = [['default', 'Scodex 默认'], ...Object.entries(codeThemes).map(([id, theme]) => [id, theme.label])];
+export const appearancePresetLabel = value => knownPreset(value) ? appearancePresets[value].label : '默认';
+export const codeThemeOptions = [['default', '默认'], ...Object.entries(codeThemes).map(([id, theme]) => [id, theme.label])];
 const themeShareKeys = ['themeMode', 'themeStyle', ...themeKeys, 'separateThemePalettes', 'themePalettes'];
-
-function uiFontStack(value) {
-  if (value === 'system') return 'system-ui, "Microsoft YaHei", sans-serif';
-  return `"${value}", "Microsoft YaHei", "微软雅黑", ${['Consolas', 'Courier New'].includes(value) ? 'monospace' : 'sans-serif'}`;
-}
 
 export function appearancePreferences(preferences) {
   return themeSubset(preferences, Object.keys(appearanceDefaults));
-}
-
-export function visualTheme(theme, mode) {
-  const preset = resolveAppearancePreset(theme.appearancePreset, mode);
-  if (!preset) return theme;
-  const { id, variant } = preset;
-  const colors = Object.fromEntries(presetColorKeys.map(key => [key, theme.appearancePresetColors?.[key] ?? variant[key]]));
-  const presetFonts = Object.fromEntries(Object.entries(presetFontKeys).flatMap(([key, role]) => variant.fonts?.[role] ? [[key, variant.fonts[role]]] : []));
-  const selectedFonts = Object.fromEntries(Object.keys(presetFonts).map(key => [key, theme.appearancePresetFonts?.[key] ?? theme[key]]));
-  return { ...theme, ...colors, ...selectedFonts, presetFonts, resolvedPreset: id, diffAdded: variant.diffAdded, diffRemoved: variant.diffRemoved };
-}
-
-export function activePresetFont(theme, key) {
-  return theme.appearancePresetFonts?.[key] == null ? theme.presetFonts?.[key] : undefined;
-}
-
-function presetFontStack(font, code = false) {
-  if (code) return font + ', "Cascadia Mono", Consolas, "Microsoft YaHei", monospace';
-  if (/(?:^|,)\s*(?:sans-serif|monospace)$/.test(font)) return font;
-  return font + ', "Segoe UI", "Microsoft YaHei", system-ui, sans-serif';
 }
 
 export function themeText(preferences) {
@@ -109,6 +84,7 @@ export function parseThemeText(text, preferences, mode) {
     }
     const keys = themeKeys.filter(key => Object.hasOwn(colors, key));
     const palette = themeSubset(colors, keys);
+    if (!Object.hasOwn(colors, 'appearancePreset')) palette.appearancePreset = 'scodex';
     completePresetOverrides(palette);
     return preferences.separateThemePalettes ? { themePalettes: { [mode]: palette } } : palette;
   }
@@ -120,8 +96,50 @@ export function parseThemeText(text, preferences, mode) {
   }
   const importedKeys = themeShareKeys.filter(key => !legacyOptionalThemeKeys.includes(key) || Object.hasOwn(colors, key));
   const update = themeSubset(colors, importedKeys);
+  if (!Object.hasOwn(colors, 'appearancePreset')) update.appearancePreset = 'scodex';
+  for (const palette of Object.values(update.themePalettes)) {
+    if (!Object.hasOwn(palette, 'appearancePreset') && presetColorKeys.some(key => palette[key] != null)) palette.appearancePreset = 'scodex';
+  }
   for (const palette of [update, update.themePalettes.light, update.themePalettes.dark]) completePresetOverrides(palette);
   return update;
+}
+
+function colorLuminance(color) {
+  return color.slice(1).match(/../g).map(value => parseInt(value, 16) / 255)
+    .reduce((sum, channel, index) => sum
+      + (channel <= .04045 ? channel / 12.92 : ((channel + .055) / 1.055) ** 2.4) * [.2126, .7152, .0722][index], 0);
+}
+
+const mixColor = (color, target, weight) => '#' + color.slice(1).match(/../g).map((value, index) =>
+  Math.round(parseInt(value, 16) * (1 - weight) + parseInt(target.slice(1 + index * 2, 3 + index * 2), 16) * weight)
+    .toString(16).padStart(2, '0')).join('');
+const colorContrast = (a, b) => (Math.max(colorLuminance(a), colorLuminance(b)) + .05)
+  / (Math.min(colorLuminance(a), colorLuminance(b)) + .05);
+
+function readableSurface(paper, ink, weight) {
+  let result = mixColor(paper, ink, weight);
+  while (weight > .001 && colorContrast(ink, result) < 4.5) {
+    weight /= 2;
+    result = mixColor(paper, ink, weight);
+  }
+  return result;
+}
+
+// Resolve the display palette without changing the user's stored colour choices.
+function readableColor(color, backgrounds, minimum) {
+  const contrast = candidate => Math.min(...backgrounds.map(background => {
+    const a = colorLuminance(candidate), b = colorLuminance(background);
+    return (Math.max(a, b) + .05) / (Math.min(a, b) + .05);
+  }));
+  if (contrast(color) >= minimum) return color;
+  const target = contrast('#000000') > contrast('#FFFFFF') ? '#000000' : '#FFFFFF';
+  let low = 0, high = 1;
+  for (let step = 0; step < 14; step++) {
+    const middle = (low + high) / 2;
+    if (contrast(mixColor(color, target, middle)) >= minimum) high = middle;
+    else low = middle;
+  }
+  return mixColor(color, target, high);
 }
 
 export function appearancePresentation(preferences, mode, backdropSupported = false) {
@@ -132,18 +150,17 @@ export function appearancePresentation(preferences, mode, backdropSupported = fa
   const codePalette = Object.hasOwn(codeThemes, theme.codeTheme) ? codeThemes[theme.codeTheme][dark ? 'dark' : 'light'] : null;
   const highContrast = preferences.themeStyle === 'high-contrast';
   const fontSize = preferences.fontSize ?? appearanceDefaults.fontSize;
-  const codeFont = normalizeFontChoice('codeFontFamily', theme.codeFontFamily);
-  const uiVariant = fontVariants[theme.fontVariant] || fontVariants.default;
-  const contentVariant = fontVariants[theme.contentFontVariant] || fontVariants.default;
-  const codeVariant = fontVariants[theme.codeFontVariant] || fontVariants.default;
-  const presetUi = activePresetFont(theme, 'fontFamily');
-  const presetContent = activePresetFont(theme, 'contentFontFamily');
-  const presetCode = activePresetFont(theme, 'codeFontFamily');
-  const uiFont = normalizeFontChoice('fontFamily', theme.fontFamily) ?? appearanceDefaults.fontFamily;
-  const contentFont = normalizeFontChoice('contentFontFamily', theme.contentFontFamily);
-  const hasContentFont = Boolean(presetContent || (contentFont && contentFont !== 'inherit'));
-  const paper = (theme.resolvedPreset && backgroundColor) || (dark ? '#202526' : '#FFFFFF');
-  const ink = foregroundColor || (dark ? '#E5EBE8' : '#1B2825');
+  const typography = appearanceTypography(theme);
+  const paper = (theme.resolvedPreset && backgroundColor) || (dark ? '#181818' : '#FFFFFF');
+  const ink = readableColor(foregroundColor || (dark ? '#F2F2F2' : '#1A1C1F'), [paper], 4.8);
+  const paperLuminance = colorLuminance(paper);
+  const darkSurface = paperLuminance < .179;
+  const secondary = highContrast ? (darkSurface ? '#E1E1E1' : '#444444') : (darkSurface ? '#A6A6A6' : '#686868');
+  const secondaryLuminance = colorLuminance(secondary);
+  const secondaryContrast = (Math.max(paperLuminance, secondaryLuminance) + .05) / (Math.min(paperLuminance, secondaryLuminance) + .05);
+  const muted = secondaryContrast >= 4.5 ? secondary : darkSurface ? '#FFFFFF' : '#000000';
+  const chatStyle = theme.resolvedPreset === 'chatgpt';
+  const luminance = colorLuminance(accentColor);
   const contrast = theme.contrast - appearanceDefaults.contrast;
   const tone = (base, darker, lighter) => {
     if (!contrast) return base;
@@ -151,6 +168,10 @@ export function appearancePresentation(preferences, mode, backdropSupported = fa
     const percentage = Math.abs(contrast) * (contrast > 0 ? darker : lighter);
     return `color-mix(in srgb, ${base}, ${target} ${percentage}%)`;
   };
+  const softSurface = readableSurface(paper, ink, dark ? .08 : .04);
+  const textSurfaces = [paper, softSurface];
+  const disabledSurface = readableSurface(paper, ink, .07);
+  const accentHover = mixColor(accentColor, '#000000', .12);
   return {
     attributes: {
       'data-theme': mode,
@@ -173,31 +194,39 @@ export function appearancePresentation(preferences, mode, backdropSupported = fa
       '--font-step': (fontSize - 16) + 'px',
       '--chat-input-font-size': (preferences.chatInputFontSize ?? 13) + 'px',
       '--chat-output-font-size': (preferences.chatOutputFontSize ?? 14) + 'px',
-      '--ui-font-family': presetUi ? presetFontStack(presetUi) : uiFontStack(uiFont),
-      '--ui-font-weight': uiVariant.weight,
-      '--ui-font-style': uiVariant.style,
-      '--content-font-family': presetContent ? presetFontStack(presetContent) : hasContentFont ? uiFontStack(contentFont) : undefined,
-      '--content-font-weight': contentVariant.weight ?? (hasContentFont ? 400 : uiVariant.weight),
-      '--content-font-style': contentVariant.style ?? (hasContentFont ? 'normal' : uiVariant.style),
-      '--code-font-family': presetCode ? presetFontStack(presetCode, true) : codeFont && codeFont !== 'default' ? `"${codeFont}", Consolas, "Microsoft YaHei", monospace` : undefined,
-      '--code-font-weight': codeVariant.weight,
-      '--code-font-style': codeVariant.style,
-      '--code-font-size': codeSizes.includes(preferences.codeFontSize) ? preferences.codeFontSize + 'px' : undefined,
+      '--ui-font-family': typography.uiFamily,
+      '--ui-font-weight': typography.uiWeight,
+      '--ui-font-style': typography.uiStyle,
+      '--content-font-family': typography.contentFamily,
+      '--content-font-weight': typography.contentWeight,
+      '--content-font-style': typography.contentStyle,
+      '--code-font-family': typography.codeFamily,
+      '--mono-font': typography.codeFamily,
+      '--code-font-weight': typography.codeWeight,
+      '--code-font-style': typography.codeStyle,
+      '--code-font-size': codeSizes.includes(preferences.codeFontSize) ? preferences.codeFontSize + 'px' : chatStyle ? '13px' : undefined,
       '--action-cursor': preferences.pointerCursor === false ? 'default' : 'pointer',
       '--accent': accentColor,
-      '--accent-fill-ink': accentColor === '#FFFFFF' ? '#1B2825' : '#FFFFFF',
+      '--accent-fill-ink': luminance > .179 ? '#000000' : '#FFFFFF',
+      '--accent-hover': accentHover,
+      '--accent-hover-ink': colorLuminance(accentHover) > .179 ? '#000000' : '#FFFFFF',
+      '--focus-ring': readableColor(accentColor, textSurfaces, 3.2),
+      '--disabled-surface': disabledSurface,
+      '--disabled-ink': readableColor(muted, [...textSurfaces, disabledSurface], 4.5),
+      '--error-ink': readableColor('#AA4038', textSurfaces, 4.8),
       '--green': accentColor,
       '--green-hover': `color-mix(in srgb, ${accentColor} 82%, #000)`,
       '--green-wash': `color-mix(in srgb, ${accentColor} 12%, ${paper})`,
       '--ink': ink,
       '--paper': paper,
-      '--surface': backgroundColor || (dark ? '#15191A' : '#F5F7F6'),
-      '--surface-strong': theme.resolvedPreset ? `color-mix(in srgb, ${paper}, ${ink} ${dark ? 8 : 4}%)` : (dark ? '#292F30' : '#EDF2EF'),
+      '--surface': backgroundColor || (dark ? '#181818' : '#F7F8FA'),
+      '--sidebar-paper': chatStyle ? (dark ? '#141414' : '#F7F8FA') : `color-mix(in srgb, ${paper}, ${ink} 3%)`,
+      '--surface-strong': softSurface,
       '--preset-diff-added': theme.diffAdded,
       '--preset-diff-removed': theme.diffRemoved,
-      '--muted': tone(highContrast ? (dark ? '#D3DAD6' : '#48564F') : (dark ? '#B2BDB8' : '#607267'), 0.8, 0.2),
-      '--line': tone(highContrast ? (dark ? '#7C8883' : '#8B9690') : (dark ? '#3B4444' : '#DFE6E3'), 0.9, 0.7),
-      '--line-strong': tone(highContrast ? (dark ? '#A4AEA9' : '#65716A') : (dark ? '#515B5A' : '#CDD8D3'), 0.7, 0.5),
+      '--muted': readableColor(muted, textSurfaces, 4.8),
+      '--line': tone(highContrast ? (dark ? '#858585' : '#929292') : (dark ? '#343434' : '#E5E5E5'), 0.9, 0.7),
+      '--line-strong': readableColor(highContrast ? (dark ? '#AAAAAA' : '#707070') : (dark ? '#505050' : '#D2D2D2'), textSurfaces, 3.2),
     },
   };
 }

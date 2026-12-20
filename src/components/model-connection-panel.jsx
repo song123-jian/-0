@@ -3,6 +3,7 @@ import { LoaderCircle, Plus } from 'lucide-react';
 import { diagnoseModelFailure } from '../lib/model-diagnostics.js';
 import { boundModes, draftFor, field, modes, project } from '../lib/model-center.js';
 import { checkIdentity, defaultChoice, saveAndRead } from '../lib/model-setup.js';
+import { changeConnection, connectionTrials, saveConnectionDraft } from '../lib/model-connection-draft.js';
 import { DefaultModel, Models } from './model-center/Models.jsx';
 import { ConnectionEditor } from './model-center/ConnectionEditor.jsx';
 import { Connections } from './model-center/Connections.jsx';
@@ -16,7 +17,7 @@ const more = { '选路与协作': Routing, '用量与诊断': Diagnostics, '请�
 const latestTrials = new Map();
 const messageOf = error => String(error?.message || error).replace(/^Error invoking remote method '[^']+': (Error: )?/, '');
 
-export function ModelConnectionPanel({ connection, onSaved, busy, onDirty, onWorking, initialIntent, onUse, onReturn, projectId }) {
+export function ModelConnectionPanel({ connection, onSaved, busy, onDirty, onWorking, initialIntent, onUse, onReturn, permission, projectId }) {
   const [saved, setSaved] = useState(() => connection && draftFor(connection));
   const [draft, setDraft] = useState(null);
   const [roleDrafts, setRoleDrafts] = useState({});
@@ -33,6 +34,11 @@ export function ModelConnectionPanel({ connection, onSaved, busy, onDirty, onWor
   const [resultsByMode, setChecks] = useState({});
   const [records, setRecords] = useState(null);
   const lock = useRef(false);
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => { active.current = false; };
+  }, []);
   const dirty = Boolean(draft) || changed || Object.keys(roleDrafts).length > 0;
   useEffect(() => { onDirty?.(dirty); }, [dirty, onDirty]);
   useEffect(() => {
@@ -58,15 +64,17 @@ export function ModelConnectionPanel({ connection, onSaved, busy, onDirty, onWor
     setNotice(null);
     try {
       const text = await job();
-      if (text) setNotice({ text });
+      if (active.current && text) setNotice({ text });
     } catch (error) {
-      const text = messageOf(error);
-      if (/重新载入|重新读取服务目录/.test(text)) setNeedsReload(true);
-      setNotice({ text, error: true });
-    } finally { lock.current = false; onWorking?.(false); setWorking(''); }
+      if (active.current) {
+        const text = messageOf(error);
+        if (/重新载入|重新读取服务目录/.test(text)) setNeedsReload(true);
+        setNotice({ text, error: true });
+      }
+    } finally { lock.current = false; onWorking?.(false); if (active.current) setWorking(''); }
   };
   if (!saved) return <p role="status">{notice?.text || '正在读取模型配置…'}</p>;
-  const config = project(draft || saved, saved);
+  const config = project(draft || saved, saved, draft?.serviceKeys || {});
   if (records) config.reasoningCapabilities = records;
   const directory = config.directory;
   const selected = mode || directory.defaultMode;
@@ -109,6 +117,8 @@ export function ModelConnectionPanel({ connection, onSaved, busy, onDirty, onWor
       return next;
     });
   };
+  const editConnection = (serviceId, patch) => edit(next => changeConnection(next, serviceId, patch));
+  const pendingTrials = connectionTrials(config, saved, selected);
   const accept = value => {
     setSaved(draftFor(value));
     setNeedsReload(false);
@@ -124,8 +134,11 @@ export function ModelConnectionPanel({ connection, onSaved, busy, onDirty, onWor
     return '已恢复到保存的配置';
   });
   const save = () => perform('保存配置', async () => {
-    accept(await saveAndRead(window.scodex, config));
-    return '已保存配置';
+    const result = await saveConnectionDraft(window.scodex, config, saved, selected, () => active.current);
+    if (!result) return;
+    accept(result.verified);
+    for (const trial of result.trials) latestTrials.set(trial.mode, checkIdentity(result.verified, trial.mode));
+    return result.trials.length ? '对话试发通过，已保存配置' : '已保存配置';
   });
   const saveRoleProfile = (id, profile) => perform('保存协作默认', async () => {
     const revision = saved.roleProfilesRevision ?? 0;
@@ -205,21 +218,29 @@ export function ModelConnectionPanel({ connection, onSaved, busy, onDirty, onWor
     }
     if (full && (!only || only === '图片识别') && (!only ? results[0]?.ok : true)) {
       await sample('图片识别', { checkVision: true }, data => '样例通过 · ' + data.latencyMs + ' ms');
+      if (!draft && !setup) {
+        const current = await window.scodex.getModelConnection();
+        if (current.revision === saved.revision && current.roleProfilesRevision === saved.roleProfilesRevision) {
+          setSaved(previous => ({ ...previous, visionModels: current.visionModels }));
+          onSaved?.(current);
+        }
+      }
     }
     const failure = results.find(item => !item.ok);
     if (failure) throw Error(failure.label + ' · ' + failure.category + ' · ' + failure.text);
     return field(config, id, 'model') + ' · 检测通过 ' + results.filter(item => item.ok).length + ' / ' + results.length;
   });
-  const props = { ModelParameters, config, directory, saved, edit, dirty, selected, setMode, perform, accept, check, checks, busy, openSetup, disabled,
-    projectId, roleDrafts, setRoleDrafts, saveRoleProfile, roleSavingDisabled: disabled || Boolean(draft) || changed };
+  const props = { ModelParameters, config, directory, saved, edit, editConnection, dirty, selected, setMode, perform, accept, check, checks, busy, openSetup, disabled,
+    permission, projectId, roleDrafts, setRoleDrafts, saveRoleProfile, roleSavingDisabled: disabled || Boolean(draft) || changed };
   return <div ref={home} className="mc" data-page={setup ? '连接编辑' : page || '模型与连接'}>
     {(draft || conflict) && <div className="mc-head">
-      <span>{conflict ? '已有更新' : '有未保存的修改'}</span>
+      <span>{conflict ? '已有更新' : pendingTrials.length ? '连接修改需试发成功后保存' : '有未保存的修改'}</span>
       <div className="mc-actions">
         <button disabled={!!working} onClick={refresh}>{conflict ? '重新载入' : '放弃修改'}</button>
-        {draft && <button className="mc-primary" disabled={disabled} onClick={save}>保存配置</button>}
+        {draft && <button className="mc-primary" disabled={disabled} onClick={save}>{pendingTrials.length ? '试发并保存配置' : '保存配置'}</button>}
       </div>
     </div>}
+    {draft && pendingTrials.length > 0 && <small className="mc-trial-notice">将向 {pendingTrials.length} 条修改过的连接各发送一次“你好”，可能产生用量。全部通过后保存。</small>}
     {(working || notice || conflict || saved.error) && <div className="mc-feedback" role={notice?.error || conflict || saved.error ? 'alert' : 'status'}>
       {working && <LoaderCircle size={15} className="mc-spin" />}
       {saved.error || (conflict ? '其他窗口更新了配置，请重新载入。' : working ? working + '…' : notice?.text)}

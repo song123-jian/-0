@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import fs from 'node:fs';
 import test from 'node:test';
+import { answerForCopy } from '../src/lib/delivery-report.js';
 import { formatMessageClock, messageContentParts, messageDisplayEntries, messageProgressLabel, messageProgressState, messageTranscript, operationSummary, rebaseOperationOffsets, recordMessageOperation, settledTiming } from '../src/lib/message-presentation.js';
 
 test('silent model phases and operation summaries name observed activity without misleading status', () => {
@@ -45,6 +46,13 @@ test('settling a response stores a stable completion timestamp alongside its ela
   assert.equal(timing.elapsedMs, 49 * 60_000 + 2_000);
   assert.match(formatMessageClock(Date.parse(timing.finishedAt)), /^\d{2}:\d{2}$/);
   assert.equal(messageProgressState({ ...timing, pending: false }), 'complete');
+});
+
+test('the final boundary at the end means no final answer was produced', () => {
+  const content = '已读取文件，仍在等待结果。';
+  assert.deepEqual(messageContentParts({ content, finalContentOffset: content.length }), { activity: content, answer: '' });
+  assert.deepEqual(messageContentParts({ content, finalContentOffset: 0 }), { activity: '', answer: content });
+  assert.deepEqual(messageContentParts({ content, cancelled: true }), { activity: '', answer: content });
 });
 
 test('mixed operations retain order and identity as prose arrives', () => {
@@ -123,6 +131,38 @@ test('completed progress is compact and recorded commentary is separated from th
 
 const item = (id, contentOffset, name = 'run_command') => ({ id, contentOffset, name, status: 'succeeded' });
 const order = (message) => messageTranscript(message).map(entry => entry.type === 'text' ? entry.text : entry.operation.id);
+
+test('a legacy streamed preface is kept in activity and excluded from both the report and clipboard', () => {
+  const activity = '已阅读AGENTS.md文档。\r\n我先核对项目，再验证改动。';
+  const answer = '## 方案交付\r\n正文\r\n\r\n## 验证结果\r\n通过';
+  const content = activity + '\r\n\r\n' + answer;
+  const source = { role: 'assistant', content, finalContentOffset: 0, delivery: { kind: 'implementation' },
+    operations: [item('read', activity.length, 'read_file'), item('check', activity.length)] };
+  for (const message of [source, { ...source, finalContentOffset: undefined }, JSON.parse(JSON.stringify(source))]) {
+    assert.deepEqual(messageContentParts(message), { activity, answer });
+    assert.equal(answerForCopy(message), answer);
+    assert.deepEqual(messageDisplayEntries(message).map(row => row.type === 'text' ? [row.final, row.text] : row.type),
+      [[false, activity], 'steps', [true, answer]]);
+  }
+  assert.equal(answerForCopy({ ...source, role: 'user' }), content);
+  assert.equal(answerForCopy({ ...source, pending: true }), '');
+  for (const state of [{ cancelled: true }, { error: '中断' }]) assert.equal(answerForCopy({ ...source, ...state }), content);
+  assert.equal(source.finalContentOffset, 0);
+});
+
+test('delivery boundaries protect examples, ordinary text, explicit offsets and an empty final response', () => {
+  const source = { role: 'assistant', finalContentOffset: 0, delivery: { kind: 'implementation' } };
+  for (const content of ['引言\n\n~~~md\n## 方案交付\n~~~\n示例说明', '引言\n\n    ## 方案交付\n缩进示例',
+    '先核对。\n\n## 方案交付方式\n正文', '引言\n\n## 方案交付\n', '引言\n\n> ## 方案交付\n示例']) {
+    assert.deepEqual(messageContentParts({ ...source, content }), { activity: '', answer: content });
+  }
+  const prefix = '先核对。\n\n';
+  const answer = '重要引言\n\n## 方案交付\n正文';
+  const content = prefix + answer;
+  assert.equal(answerForCopy({ ...source, content, finalContentOffset: prefix.length }), answer);
+  assert.equal(answerForCopy({ ...source, content, finalContentOffset: content.length }), '');
+  assert.equal(answerForCopy({ role: 'assistant', content }), content);
+});
 
 test('operations anchor to their first event while status and output keep updating', () => {
   const first = recordMessageOperation({ content: '先检查' }, { id: 'first', name: 'read_file', status: 'running' });

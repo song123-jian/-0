@@ -11,10 +11,12 @@ const [target, outputArg, expected] = process.argv.slice(2);
 if (!target || !outputArg || !expected) throw Error('Usage: node tests/chat-reference-parity-ui.cjs EXE OUTPUT_DIR VERSION');
 const exe = path.resolve(target), output = path.resolve(outputArg), q = JSON.stringify;
 const sourceCheck = process.env.SCODEX_PARITY_SOURCE === '1';
+const fullInterface = process.env.SCODEX_PARITY_SCOPE === 'sidebar';
 const now = new Date(new Date().setHours(18, 33, 0, 0)).toISOString();
 const title = '聊天界面参考验收';
 const userText = '请按参考图分别核对顶栏按钮、聊天气泡、图片排列、时间、复制操作和运行状态。窄窗口也应保留可读性。';
 const opening = '先核对工具记录和失败状态。\n\n';
+const longMessage = '这是一段用于检查长中文折叠和阅读位置的合成文本。'.repeat(100);
 const middle = '已经核对参考页面。\n\n';
 const answerText = opening + middle + '查看摘要不会重置会话。';
 const registrationError = '片段依据须逐字引用对应模型的有效候选。';
@@ -148,10 +150,15 @@ async function setup() {
   const profile = path.join(fixture, 'profile'), workspace = path.join(fixture, 'project'), home = path.join(fixture, 'home');
   await Promise.all([profile, workspace, home, ...['appdata', 'localappdata'].map(name => path.join(fixture, name))].map(dir => fs.mkdir(dir)));
   await fs.writeFile(path.join(profile, 'settings.json'), q({ workspaceRoot: workspace, activeProjectId: 'fixture',
-    projects: [{ id: 'fixture', name: '界面夹具', path: workspace }], preferences: { railCollapsed: true, showNavigationPanel: false,
+    projects: [{ id: 'fixture', name: '界面夹具', path: workspace }], preferences: { railCollapsed: true, showNavigationPanel: fullInterface,
       browserPanelOpen: false, trayEnabled: false, closeConfirmation: 'never', themeMode: 'light', chatSummaryPinned: false,
       notifyOnComplete: false, notifyOnIssues: false, notifyOnPermissions: false, notifyOnQuestions: false } }), { flag: 'wx' });
-  await fs.writeFile(path.join(profile, 'conversations.json'), q({ version: 2, activeId: chat.id, conversations: [chat] }), { flag: 'wx' });
+  const extraChats = fullInterface ? Array.from({ length: 4 }, (_, index) => ({
+    id: 'extra-chat-' + index, projectId: 'fixture', mode: 'answer', title: '隔离会话 ' + (index + 1),
+    createdAt: now, updatedAt: new Date(Date.parse(now) - (index + 1) * 1000).toISOString(), unreadResult: index === 0,
+    draft: '保留独立草稿 ' + (index + 1), messages: [{ id: 'extra-user-' + index, role: 'user', content: index === 0 ? longMessage : '独立会话内容', createdAt: now }],
+  })) : [];
+  await fs.writeFile(path.join(profile, 'conversations.json'), q({ version: 2, activeId: chat.id, conversations: [chat, ...extraChats] }), { flag: 'wx' });
   await fs.writeFile(path.join(profile, 'agent-runs.json'), q({ version: 1, tasks: [
     { id: 'agent-a', parentId: chat.id, title: '界面验收子任务', status: 'complete', createdAt: now },
     { id: 'agent-other', parentId: 'another-chat', title: '其他聊天的子任务', status: 'complete', createdAt: now },
@@ -441,7 +448,7 @@ async function sidebarChecks() {
   await click(moreButton);
   await until(() => exists('#activity-more-menu'), 'More opens for keyboard dismissal');
   await val(`document.querySelector('#activity-more-menu [data-view="assistant"]').focus()`);
-  await val(`document.querySelector('#activity-more-menu [data-view="assistant"]').dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))`);
+  await key('Escape', 27);
   await until(async () => !(await exists('#activity-more-menu')), 'Escape closes the feature menu');
   assert.equal(await val(`document.activeElement.matches(${q(moreButton)})`), true);
   record('Escape closes More and restores keyboard focus');
@@ -451,6 +458,91 @@ async function sidebarChecks() {
   record('Plugins remains a direct sidebar shortcut');
   await click(moreButton);
   await click('#activity-more-menu [data-view="assistant"]');
+  await click('.sidebar-project-toggle');
+  assert.equal(await val('document.querySelector(".reference-project-chats").hidden'), true);
+  await click('.sidebar-project-toggle');
+  await click('.sidebar-show-chats');
+  assert.equal(await val('document.querySelectorAll(".reference-project-chats [data-project-chat-id]").length'), 5);
+  assert.equal(await val(`document.querySelector('[data-project-chat-id="extra-chat-0"]').querySelector('[aria-label="未读"]') !== null
+    && document.querySelector('[data-chat-id="extra-chat-0"]').querySelector('[aria-label="未读"]') !== null`), true);
+  record('Project disclosure, show more and unread display work in both lists');
+
+  await val('document.querySelector(".conversation-scroll").scrollTop = 0');
+  await until(() => exists('.jump-to-latest'), 'the reference chat can be read above the latest messages');
+  await click('[data-project-chat-id="extra-chat-0"]');
+  await until(() => exists('[data-message-id="extra-user-0"]'), 'the side conversation opens');
+  assert.equal(await val('document.querySelector("[aria-label=输入工作内容]").value'), '保留独立草稿 1');
+  const disclosure = '[data-message-id="extra-user-0"] .message-long-text';
+  assert.equal(await val(`document.querySelector(${q(disclosure)}).open`), false);
+  await click(disclosure + ' > summary');
+  assert.equal(await val(`document.querySelector(${q(disclosure + '[open] > div')}).textContent`), longMessage);
+  await click(disclosure + ' > summary');
+  assert.equal(await val(`document.querySelector(${q(disclosure)}).open`), false);
+  record('Long Chinese messages expand to the complete original text and collapse again');
+  await click('[data-project-chat-id="parity-chat"]');
+  await until(() => exists('[data-message-id="sample-user"]'), 'original conversation opens');
+  await until(() => val('document.querySelector(".conversation-scroll").scrollTop < 8'), 'restore the original reading location');
+  await click('.jump-to-latest');
+  await closed('.jump-to-latest');
+  record('Returning to the chat restores the reading position and keeps drafts separate');
+
+  await click('.rail-settings-entry');
+  await until(() => exists('.settings-view'), 'settings opens from the sidebar');
+  const categories = await val('Array.from(document.querySelectorAll(".settings-category"), button => button.textContent.trim())');
+  assert.equal(categories.length, 22);
+  for (const [index, label] of categories.entries()) {
+    const category = `.settings-category-list .settings-category-group[data-rewrite-group] .settings-category[data-rewrite-index="${index}"]`;
+    await val(`Array.from(document.querySelectorAll('.settings-category')).forEach((button, index) => {
+      button.dataset.rewriteIndex = index;
+      button.parentElement.dataset.rewriteGroup = '';
+    })`);
+    await click(category);
+    await until(() => val(`document.querySelector('.settings-category[aria-current="page"]')?.textContent.trim() === ${q(label)}`), label);
+  }
+  record('All 22 settings categories open without leaving the settings navigation', categories);
+
+  await click('.settings-category[data-rewrite-index="' + categories.indexOf('外观') + '"]');
+  await click('.settings-mode-choices button:nth-child(3)');
+  await until(() => val('document.querySelector(".reference-shell").dataset.theme === "dark"'), 'dark theme applies');
+  await click('button[aria-label="拼写检查"]');
+  await until(() => val('window.scodex.getAppState().then(state => state.preferences.chatSpellCheck === false)'), 'spelling setting is saved');
+  await click('.settings-return');
+  await until(() => exists('.composer-box textarea'), 'return to the conversation from settings');
+  assert.equal(await val('document.querySelector(".composer-box textarea").spellcheck'), false);
+  record('Dark appearance and the saved spelling switch apply to the real composer');
+
+  const matrix = [];
+  for (const [width, height] of [[1278, 950], [1080, 700], [1366, 768], [1920, 1080]]) {
+    for (const zoom of [1, 1.25, 1.5]) {
+      await page.command('Emulation.setDeviceMetricsOverride', { width: Math.floor(width / zoom), height: Math.floor(height / zoom), deviceScaleFactor: zoom, mobile: false });
+      await nextPaint();
+      const result = await val(`(() => {
+        const composer = document.querySelector('.composer-box');
+        const box = composer.getBoundingClientRect();
+        const controls = [...composer.querySelectorAll('.composer-toolbar button, .composer-execution-options > summary')].filter(control => control.getClientRects().length);
+        return { viewport: [innerWidth, innerHeight], visible: box.width > 0 && box.left >= 0 && box.right <= innerWidth + 1
+          && controls.every(control => control.getBoundingClientRect().right <= innerWidth + 1) };
+      })()`);
+      assert.equal(result.visible, true, `${width}×${height} at ${zoom * 100}%`);
+      matrix.push({ requested: [width, height], zoom, ...result });
+    }
+  }
+  record('Chat composer remains inside the emulated viewports', matrix);
+  await page.command('Emulation.setDeviceMetricsOverride', { width: 650, height: 420, deviceScaleFactor: 1.25, mobile: false });
+  await click(moreButton);
+  await nextPaint();
+  const shortMenu = await val(`(() => {
+    const popup = document.querySelector('#activity-more-menu');
+    const trigger = document.querySelector(${q(moreButton)});
+    const rail = document.querySelector('#workbench-sidebar');
+    return { popup: popup.getBoundingClientRect().toJSON(), trigger: trigger.getBoundingClientRect().toJSON(),
+      rail: rail.getBoundingClientRect().toJSON(), viewport: [innerWidth, innerHeight], maxHeight: getComputedStyle(popup).maxHeight };
+  })()`);
+  report.lastMenuLayout = shortMenu;
+  assert.ok(shortMenu.popup.top >= 0 && shortMenu.popup.left >= 0 && shortMenu.popup.bottom <= 421 && shortMenu.popup.right <= 651, q(shortMenu));
+  await key('Escape', 27);
+  record('More is fully contained at 650 × 420 with 125% emulation', shortMenu);
+  await page.command('Emulation.setDeviceMetricsOverride', { width: 1278, height: 950, deviceScaleFactor: 1, mobile: false });
   await nextPaint();
   const capture = await page.command('Page.captureScreenshot', { format: 'png', fromSurface: true });
   await fs.writeFile(path.join(output, 'sidebar-layout.png'), Buffer.from(capture.data, 'base64'), { flag: 'wx' });
@@ -485,7 +577,8 @@ async function checks() {
   })()`);
   const referenceLabels = layout.labels.filter(label => label !== '查看任务结果');
   assert.ok(layout.labels.includes('查看任务结果'), 'the existing task results shortcut remains available');
-  assert.deepEqual(referenceLabels, ['聊天选项', '聊天摘要', '打开第三工作台'], 'chat header retains the reference controls');
+  assert.deepEqual(referenceLabels, ['聊天摘要', '打开第三工作台'], 'chat header retains the right-hand controls');
+  assert.equal(await exists('.breadcrumb .chat-title-trigger[aria-label="聊天选项"]'), true);
   assert.equal(layout.title, title);
   assert.equal(layout.header.height, 48);
   assert.ok(layout.boxes.every(b => b.width === 28 && Math.abs(b.y - layout.boxes[0].y) < 1));
@@ -597,10 +690,12 @@ async function checks() {
   assert.equal(composerControls.routeVisible, false);
   assert.equal(composerControls.effortVisible, false);
   assert.equal(composerControls.permissionVisible, true);
-  assert.equal(composerControls.radius, '16px');
+  assert.equal(composerControls.radius, '22px');
   await val("document.querySelector('.composer-execution-options > summary').focus()");
   await key('Enter', 13);
-  await until(() => exists('.composer-execution-options[open] .composer-architecture'), 'execution options open with Enter');
+  await until(() => exists('.composer-execution-options[open] .mc-chooser'), 'model and execution options open with Enter');
+  await click('.mc-execution-more > summary');
+  await until(() => exists('.composer-execution-options[open] .composer-architecture'), 'the advanced execution route is visible');
   assert.equal(await val("document.querySelector('.composer-architecture').checkVisibility()"), true);
   await key('Escape', 27);
   await closed('.composer-execution-options[open]');
@@ -651,7 +746,7 @@ async function checks() {
   await page.command('Emulation.setDeviceMetricsOverride', { width: 390, height: 660, deviceScaleFactor: 1, mobile: false });
   await nextPaint();
   await click('.composer-execution-options > summary');
-  await until(() => exists('.composer-execution-options[open] .composer-architecture'), 'narrow execution options');
+  await until(() => exists('.composer-execution-options[open] .mc-chooser'), 'narrow execution options');
   const narrowControls = await val(`(() => {
     const box = document.querySelector('.composer-box').getBoundingClientRect();
     const panel = document.querySelector('.composer-execution-popover').getBoundingClientRect();

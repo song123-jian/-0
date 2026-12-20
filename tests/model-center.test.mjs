@@ -418,3 +418,39 @@ test('legacy accounts also bind execution state to the effective credential and 
   await reopened.save({ ...legacy, apiKey: 'fixture-a-new' });
   assert.notEqual((await reopened.request()).accountBinding, primary.accountBinding);
 });
+
+test('preview shares media and proxy exclusions with execution, and keeps continuation bindings', () => {
+  const config = { ...legacy, architectureRoutingEnabled: true,
+    hasCredential: true, hasMode4Credential: true, mode4BaseUrl: legacy.baseUrl,
+    visionModels: { mode4: 'code-a' },
+    modelArchitectures: { mode4: { model: 'code-a', baseUrl: legacy.baseUrl, type: 'decoder-only' } } };
+  config.directory = legacyDirectory(config);
+  config.directory.services.push({ id: 'svc-proxy', name: '代理候选', baseUrl: legacy.baseUrl, proxyUrl: 'http://127.0.0.1:33601', models: ['code-a'] });
+  config.directory.bindings.mode4 = 'svc-proxy';
+  const auto = { model: 'chat-a', selectedMode: 'main', modelSelection: 'auto', hasImages: true, workMode: 'plan' };
+  const forecast = permission => preview(config, '请给出图片中的改造方案', { ...auto, permission });
+  assert.equal(preview({ ...config, directory: undefined }, '请修改项目文件。', { modelSelection: 'auto' }).mode, 'mode4');
+  assert.equal(forecast({ sandboxMode: 'workspace-write', allowLocalBinding: false }).mode, 'main');
+  assert.equal(forecast({ sandboxMode: 'workspace-write', allowLocalBinding: true }).mode, 'mode4');
+  assert.equal(preview(config, '请给出画面中的改造方案', {
+    ...auto, hasVideo: true, permission: { allowLocalBinding: true }
+  }).mode, 'main');
+  const messages = [{ role: 'user', content: '请写入结果文件。', mode: 'code' }, {
+    id: 'interrupted', role: 'assistant', cancelled: true, mode: 'code', turnExecution: { route: { model: 'bound', mode: 'mode5' } }
+  }];
+  assert.equal(preview(config, '继续', { selectedMode: 'main', messages }).model, 'bound');
+});
+
+test('a verified image result is process-local and a failed rerun revokes it', async t => {
+  let colour = '红';
+  const { service, file } = await fixture(t, { runConnectionTask: async () => ({ text: colour }) });
+  const saved = await service.save(legacy);
+  assert.deepEqual((await service.get()).visionModels, {});
+  assert.equal((await service.test({ ...saved, checkVision: true }, 'main')).status, 'succeeded');
+  assert.equal((await service.get()).visionModels.main, legacy.model);
+  assert.deepEqual((await createModelConnection(file, { encryption }).get()).visionModels, {});
+  colour = '绿';
+  await assert.rejects(service.test({ ...saved, checkVision: true }, 'main'), /识别结果不符/);
+  assert.deepEqual((await service.get()).visionModels, {});
+});
+

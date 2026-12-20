@@ -1,5 +1,5 @@
 import React, { useEffect, useRef, useState } from 'react';
-import { Check, Plus, Settings2, Star } from 'lucide-react';
+import { Check, Plus, Settings2, Sparkles, Star } from 'lucide-react';
 import { chatModel, connectionModels, modelModeError } from '../../lib/model-list.js';
 import { modes, field, protocols, routeNames, serviceFor, preview, quickCollaborationTargets, QUICK_INPUT_CHARS, QUICK_OUTPUT_TOKENS } from '../../lib/model-center.js';
 import setup from '../../../electron/role-collaboration.cjs';
@@ -17,11 +17,13 @@ export function Chooser({ appState, currentChat, currentRequest, modelMode, sele
       setVisible(menu.open);
       if (menu.open) return;
       setSearch('');
-      menu.querySelector('.mc-execution-more').open = false;
+      const more = menu.querySelector('.mc-execution-more');
+      if (more) more.open = false;
       const roles = menu.querySelector('.mc-chat-roles');
       if (roles) roles.open = false;
-      menu.querySelector('.mc-quick-list').scrollTop = 0;
-      picker.current.scrollTop = 0;
+      const list = menu.querySelector('.mc-quick-list');
+      if (list) list.scrollTop = 0;
+      if (picker.current) picker.current.scrollTop = 0;
     };
     // A native toggle event can merge a quick Escape + Enter into a single open event.
     const clearOnEscape = event => {
@@ -38,7 +40,8 @@ export function Chooser({ appState, currentChat, currentRequest, modelMode, sele
   const directory = connection?.directory;
   const useRoles = directory && !appState.localModelActive && !currentChat?.teamTask && !appState.taskIntentPreviewEnabled;
   const roleProfile = useRoles && (roleOverride || setup.savedRoleProfile(connection, currentChat?.projectId));
-  const planned = visible && !roleProfile && draft && directory && !appState.localModelActive && preview(connection, draft.prompt, { ...draft,
+  const planned = visible && !roleProfile && draft?.prompt.trim() && connection && !appState.localModelActive && !appState.taskIntentPreviewEnabled
+    && preview(connection, draft.prompt, { ...draft,
     selectedMode: modelMode, model: selectedModel, modelArchitecture, compactOnly: draft.prompt.trim() === '/compact' });
   const blocked = !currentChat || storageBusy;
   const previewMode = planned?.mode || modelMode;
@@ -61,6 +64,10 @@ export function Chooser({ appState, currentChat, currentRequest, modelMode, sele
       close();
       onPicked();
     }
+  };
+  const chooseAutomatic = () => {
+    const model = chatModel(appState, currentChat, automaticFallbackMode);
+    if (selectChatExecution(automaticFallbackMode, model, reasoningEffort, 'auto', '')) { close(); onPicked(); }
   };
   const manage = add => { close(); openSettings(add); };
   const defaultMode = directory?.defaultMode || 'main';
@@ -99,6 +106,19 @@ export function Chooser({ appState, currentChat, currentRequest, modelMode, sele
       <button type="button" className="icon-button" aria-label="模型与连接" title="模型与连接" disabled={storageBusy} onClick={() => manage(false)}><Settings2 size={17} /></button>
     </div>
     {currentRequest && <small>当前任务继续运行，点“接续当前任务”才会切换。</small>}
+    {!appState?.localModelActive && !appState?.taskIntentPreviewEnabled && <button type="button" className="mc-auto-choice"
+      aria-label="自动选路" aria-pressed={automaticModel} disabled={blocked || Boolean(modelModeError(appState, automaticFallbackMode))} onClick={chooseAutomatic}>
+      <Sparkles size={16} aria-hidden="true" /><span><strong>自动</strong><small>按任务和已配置的模型能力选择</small></span>
+      {automaticModel && <Check size={16} aria-hidden="true" />}
+    </button>}
+    {availableReasoningEfforts.length > 1 && <label className="mc-reasoning-control">
+      <span>回答深度 <strong>{labels[reasoningEffort] || '默认'}</strong></span>
+      <input type="range" aria-label="回答深度" aria-valuetext={labels[reasoningEffort] || '默认'}
+        min={0} max={availableReasoningEfforts.length - 1} step={1}
+        value={Math.max(0, availableReasoningEfforts.indexOf(reasoningEffort))} disabled={blocked}
+        onChange={event => selectChatExecution(modelMode, selectedModel, availableReasoningEfforts[Number(event.target.value)], automaticModel ? 'auto' : 'manual')} />
+      <small><span>{labels[availableReasoningEfforts[0]] || '默认'}</span><span>{labels[availableReasoningEfforts.at(-1)] || availableReasoningEfforts.at(-1)}</span></small>
+    </label>}
     {useRoles && <details className="mc-chat-roles">
       <summary>本轮协作{roleProfile && ' · ' + roleCountLabel(roleProfile.count)}</summary>
       {visible && <RoleSelection config={connection} profile={roleProfile || setup.rolePreset(1)} unselected={!roleProfile} primary={primaryRoleTarget(connection, modelMode, selectedModel)}
@@ -119,9 +139,9 @@ export function Chooser({ appState, currentChat, currentRequest, modelMode, sele
       </button>}
       {!entries.length && <small>{search ? '没有匹配的模型' : '添加连接后即可选择模型'}</small>}
       {entries.slice(0, 80).map(item => <button type="button" key={item.id + '/' + item.model} disabled={blocked} data-mode={item.id} data-id={item.model}
-        aria-pressed={item.id === modelMode && item.model === selectedModel} onClick={() => choose(item.id, item.model)}>
+        aria-pressed={!automaticModel && item.id === modelMode && item.model === selectedModel} onClick={() => choose(item.id, item.model)}>
         <span><strong>{item.favorite && <Star size={12} fill="currentColor" />} {item.title}</strong><small>{item.detail}</small></span>
-        {item.id === modelMode && item.model === selectedModel && <Check size={16} />}
+        {!automaticModel && item.id === modelMode && item.model === selectedModel && <Check size={16} aria-hidden="true" />}
       </button>)}
       {entries.length > 80 && <small>请继续输入以缩小范围</small>}
     </div>
@@ -152,10 +172,6 @@ export function Chooser({ appState, currentChat, currentRequest, modelMode, sele
           Object.hasOwn(routeNames, route) ? route : '');
       }}><option value="auto">自动选路</option><option value="configured">按模型配置</option>
       {Object.entries(routeNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}</select></label>
-    {availableReasoningEfforts.length > 1 && <label className="composer-execution-option">回答深度<select aria-label="回答深度" value={reasoningEffort}
-      disabled={blocked} onChange={e => selectChatExecution(modelMode, selectedModel, e.target.value, automaticModel ? 'auto' : 'manual')}>
-      {availableReasoningEfforts.map(effort => <option key={effort} value={effort}>{labels[effort] || effort}</option>)}
-    </select></label>}
     </details>
   </div>;
 }

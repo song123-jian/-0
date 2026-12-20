@@ -37,15 +37,21 @@ async function readReferenceSettings(root) {
   const config = tomlSettings(await read('config.toml'));
   const browser = tomlSettings(await read('browser/config.toml'));
   const computerText = await read('computer-use/config.json');
-  let computer = {}; if (computerText) { try { computer = JSON.parse(computerText); } catch { throw Error('电脑操控参考配置不是有效 JSON。'); } }
+  let computer = {};
+  if (computerText) {
+    try {
+      computer = JSON.parse(computerText);
+      if (!computer || typeof computer !== 'object' || Array.isArray(computer)) throw new Error('Invalid object');
+    } catch { throw Error('电脑操控参考配置不是有效 JSON 对象。'); }
+  }
   const agent = {};
   const mapping = { approval_policy: ['approvalPolicy', ['never', 'on-request']], sandbox_mode: ['sandboxMode', ['read-only', 'workspace-write', 'danger-full-access']], web_search: ['webSearch', ['disabled', 'cached', 'indexed', 'live']], model_verbosity: ['outputDetail', ['low', 'medium', 'high']], model_reasoning_summary: ['reasoningSummary', ['auto', 'concise', 'detailed', 'none']] };
   for (const [source, [target, allowed]] of Object.entries(mapping)) if (allowed.includes(config[source])) agent[target] = config[source];
   if (['low', 'medium', 'high', 'xhigh', 'max', 'ultra'].includes(config.model_reasoning_effort)) { agent.defaultReasoningEffort = config.model_reasoning_effort; agent.availableReasoningEfforts = ['low', 'medium', 'high', 'xhigh', 'max', 'ultra']; }
   const browserPreferences = {};
   if (typeof browser.full_cdp_access_enabled === 'boolean') browserPreferences.browserCdpEnabled = browser.full_cdp_access_enabled;
-  if (['never_ask', 'always_ask'].includes(browser.approval_mode)) browserPreferences.browserApprovalMode = browser.approval_mode;
-  if (['never_ask', 'always_ask'].includes(browser.download_approval_mode)) browserPreferences.browserAskBeforeDownload = browser.download_approval_mode !== 'never_ask';
+  if (['never_ask', 'ask', 'always_ask'].includes(browser.approval_mode)) browserPreferences.browserApprovalMode = browser.approval_mode === 'never_ask' ? 'never_ask' : 'always_ask';
+  if (['never_ask', 'ask', 'always_ask'].includes(browser.download_approval_mode)) browserPreferences.browserAskBeforeDownload = browser.download_approval_mode !== 'never_ask';
   if (typeof config.browser_enabled === 'boolean') browserPreferences.browserAiEnabled = config.browser_enabled;
   const computerPreferences = {};
   if (typeof config['computer-use_enabled'] === 'boolean') computerPreferences.computerControlEnabled = config['computer-use_enabled'];

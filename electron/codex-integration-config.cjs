@@ -1,6 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
+const TOML = require('@iarna/toml');
 
 const DEFAULT_BROWSER = Object.freeze({ approvalMode: 'ask', downloadApprovalMode: 'ask', fullCdpAccessEnabled: false });
 const DEFAULT_COMPUTER = Object.freeze({
@@ -39,24 +40,29 @@ async function readFile(file) {
   catch (error) { if (error.code === 'ENOENT') return ''; throw error; }
 }
 
-function tomlValue(text, key, fallback) {
-  const match = String(text).match(new RegExp(`^\\s*${key}\\s*=\\s*([^#\\r\\n]+)`, 'mi'));
-  if (!match) return fallback;
-  const value = match[1].trim().replace(/^['"]|['"]$/g, '');
-  return value || fallback;
+function parseBrowser(text) {
+  try { return TOML.parse(text); }
+  catch { throw new Error('浏览器配置不是有效 TOML。原文件已保留，请修复后重试。'); }
 }
 
-function tomlBoolean(text, key, fallback) {
-  const value = tomlValue(text, key, '');
-  return value === 'true' ? true : value === 'false' ? false : fallback;
+function parseComputer(text) {
+  if (!text) return {};
+  try {
+    const value = JSON.parse(text);
+    if (!value || typeof value !== 'object' || Array.isArray(value)) throw new Error('Invalid object');
+    return value;
+  } catch { throw new Error('电脑操控配置不是有效 JSON 对象。原文件已保留，请修复后重试。'); }
 }
 
 function replaceTomlKey(text, key, value) {
   const serialized = typeof value === 'boolean' ? String(value) : JSON.stringify(String(value));
-  const expression = new RegExp(`^([ \\t]*)${key}\\s*=.*$`, 'mi');
-  if (expression.test(text)) return String(text).replace(expression, `$1${key} = ${serialized}`);
-  const suffix = String(text).trimEnd();
-  return (suffix ? suffix + '\n' : '') + `${key} = ${serialized}\n`;
+  const firstTable = text.search(/^[ \t]*\[/m);
+  const head = firstTable < 0 ? text : text.slice(0, firstTable);
+  const tail = firstTable < 0 ? '' : text.slice(firstTable);
+  const eol = text.includes('\r\n') ? '\r\n' : '\n';
+  const expression = new RegExp('^([ \\t]*)' + key + '[ \\t]*=[ \\t]*(?:true|false|"[^"\\r\\n]*"|\'[^\'\\r\\n]*\')([ \\t]*(?:#[^\\r\\n]*)?)(?=\\r?$)', 'm');
+  if (expression.test(head)) return head.replace(expression, (_match, indent, comment) => indent + key + ' = ' + serialized + comment) + tail;
+  return head + (head && !head.endsWith('\n') ? eol : '') + key + ' = ' + serialized + eol + tail;
 }
 
 function pluginHeader(name, provider) {
@@ -96,20 +102,22 @@ async function readIntegrationConfig(root) {
   const resolvedRoot = path.resolve(root);
   const browserPath = path.join(resolvedRoot, 'browser', 'config.toml');
   const computerPath = path.join(resolvedRoot, 'computer-use', 'config.json');
-  const browserText = await readFile(browserPath);
-  const computerText = await readFile(computerPath);
-  let computer = {};
-  if (computerText) { try { computer = JSON.parse(computerText); } catch { computer = {}; } }
+  const [browserResult, computerResult] = await Promise.allSettled([readFile(browserPath).then(text => ({ text, config: parseBrowser(text) })),
+    readFile(computerPath).then(text => ({ text, config: parseComputer(text) }))]);
+  const browser = browserResult.value?.config || {};
+  const computer = computerResult.value?.config || {};
+  const issue = (result, name) => result.status === 'fulfilled' ? '' : result.reason.code
+    ? '无法读取' + name + '配置。请检查该配置目录的读取权限。' : result.reason.message;
   return {
     root: resolvedRoot,
     browser: {
       ...normalizeBrowserConfig({
-        approvalMode: tomlValue(browserText, 'approval_mode', DEFAULT_BROWSER.approvalMode),
-        downloadApprovalMode: tomlValue(browserText, 'download_approval_mode', DEFAULT_BROWSER.downloadApprovalMode),
-        fullCdpAccessEnabled: tomlBoolean(browserText, 'full_cdp_access_enabled', DEFAULT_BROWSER.fullCdpAccessEnabled),
-      }), path: browserPath, exists: Boolean(browserText),
+        approvalMode: browser.approval_mode,
+        downloadApprovalMode: browser.download_approval_mode,
+        fullCdpAccessEnabled: browser.full_cdp_access_enabled === true,
+      }), path: browserPath, exists: Boolean(browserResult.value?.text), issue: issue(browserResult, '浏览器'),
     },
-    computer: { ...normalizeComputerConfig(computer), path: computerPath, exists: Boolean(computerText) },
+    computer: { ...normalizeComputerConfig(computer), path: computerPath, exists: Boolean(computerResult.value?.text), issue: issue(computerResult, '电脑操控') },
   };
 }
 
@@ -130,19 +138,23 @@ async function writeIntegrationConfigNow(root, update = {}) {
   const browser = normalizeBrowserConfig({ ...current.browser, ...browserUpdate });
   let rawComputer = {};
   if (Object.keys(computerUpdate).length) {
-    try {
-      const parsed = JSON.parse(await readFile(current.computer.path));
-      if (parsed && typeof parsed === 'object' && !Array.isArray(parsed)) rawComputer = parsed;
-    } catch {}
+    if (current.computer.issue) throw new Error(current.computer.issue);
+    if (Object.hasOwn(computerUpdate, 'locale') && !/^[A-Za-z]{2,8}(?:-[A-Za-z0-9]{2,8})*$/.test(computerUpdate.locale)) {
+      throw new Error('请输入有效的语言区域，例如 zh-CN 或 en-US。');
+    }
+    rawComputer = parseComputer(await readFile(current.computer.path));
   }
   const normalizedComputer = normalizeComputerConfig({ ...rawComputer, ...computerUpdate, strings: { ...rawComputer.strings, ...(computerUpdate.strings || {}) } });
   const rawStrings = rawComputer.strings && typeof rawComputer.strings === 'object' && !Array.isArray(rawComputer.strings) ? rawComputer.strings : {};
   const computer = { ...rawComputer, ...normalizedComputer, strings: { ...rawStrings, ...normalizedComputer.strings } };
   if (Object.keys(browserUpdate).length) {
+    if (current.browser.issue) throw new Error(current.browser.issue);
     let text = await readFile(current.browser.path);
-    text = replaceTomlKey(text, 'approval_mode', browser.approvalMode);
-    text = replaceTomlKey(text, 'download_approval_mode', browser.downloadApprovalMode);
-    text = replaceTomlKey(text, 'full_cdp_access_enabled', browser.fullCdpAccessEnabled);
+    const original = parseBrowser(text);
+    const fields = { approval_mode: browser.approvalMode, download_approval_mode: browser.downloadApprovalMode, full_cdp_access_enabled: browser.fullCdpAccessEnabled };
+    for (const [key, value] of Object.entries(fields)) if (original[key] !== value) text = replaceTomlKey(text, key, value);
+    const updated = parseBrowser(text);
+    if (!require('node:util').isDeepStrictEqual(updated, { ...original, ...fields })) throw new Error('浏览器配置无法保留其余字段，暂未写入。');
     await atomicWrite(current.browser.path, text);
   }
   if (Object.keys(computerUpdate).length) await atomicWrite(current.computer.path, JSON.stringify({ ...rawComputer, ...computer }, null, 2) + '\n');

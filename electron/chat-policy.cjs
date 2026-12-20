@@ -6,14 +6,24 @@ const MODE_INSTRUCTIONS = {
 };
 const { normalizeChatImages, modelMessageContent } = require('./chat-images.cjs');
 const { chatAttachmentContext, normalizeAttachmentRecords, modelMessageWithVideo } = require('./chat-attachments.cjs');
-const { continuationSource, isImplementationRequest, isPlanExecutionRequest, isReadOnlyIntent, isTextOnlyIntent, resolvePlanTurn } = require('./chat-continuation.cjs');
+const { continuationSource, isReadOnlyIntent, isTextOnlyIntent, resolvePlanTurn } = require('./chat-continuation.cjs');
+const { isClearlyReadOnlyRequest, requiresToolExecution } = require('./chat-task-intent.cjs');
+const { deliveryInstruction } = require('./delivery-policy.cjs');
 
 function modeInstruction(mode) {
   return MODE_INSTRUCTIONS[mode] || MODE_INSTRUCTIONS.answer;
 }
 
 function implementationProgressInstruction(enabled) {
-  return enabled ? '多步骤实施中，在关键阶段用给用户看的短句播报实际进展与下一步：开始时说要核对什么；定位后说明发现和准备修改的位置；修改后说明将怎样验证。写入前说明目标、修改对象和验收方法，并核对当前基线。写后回读和审查实际差异，按受影响功能执行定向验证。程序行为验收应记录实际输入、操作、输出及需要核对的持久化结果。条件不足时报告对应范围未测试。把进度放在对应工具调用之前或之后，不要全部留到最终答复，也不要输出内部推理、重复计划或虚构进展。最终按“已完成、验证结果、未完成或未测试”区分交付：列出实际改动、执行过的验收及结果，写明失败、阻塞或未覆盖项。引用实际工具结果，不能把方案、启动成功或模型判断当作实施已通过。完成时刻与耗时由客户端记录，不要估算或编造。' : '';
+  return enabled ? '多步骤实施中，在关键阶段用给用户看的短句播报实际进展与下一步。写入前说明目标、修改对象和验收方法，并核对当前基线。写后回读和审查实际差异，按受影响功能执行定向验证。程序行为验收应记录实际输入、操作、输出及需要核对的持久化结果。条件不足时报告对应范围未测试。把进度放在对应工具调用之前或之后，避免输出内部推理、重复计划或虚构进展。最终交付依次使用无编号二级标题“方案交付”“实施总结”“程序验收”“未完成”“验证结果”“实施下一步计划”，再独立列“交付状态”及末行“使用 Skill”。方案交付下依次列“当前已核实状态”“目标运行链”和对象的“目标规则”。列出实际改动、执行过的验收及结果，写明失败、阻塞或未覆盖项。引用实际工具结果，不能把方案、启动成功或模型判断当作实施已通过。完成时刻与耗时由客户端记录，不要估算或编造。' : '';
+}
+
+function turnContractInstruction({ mode, execution, readOnly, scoringBlocked, deliveryKind }) {
+  return [modeInstruction(mode), implementationProgressInstruction(execution && !readOnly && !scoringBlocked
+      && ['implementation', 'artifact'].includes(deliveryKind)),
+    deliveryInstruction(deliveryKind),
+    '执行过程与最终正文分开记录。过程只播报可观察的进展。工具调用成功不等于实施完成，读取、搜索、测试与实际写入分别核对。已确认的方案沿用原需求、授权步骤和验收条件，不再次要求同一授权。实际权限不足时只说明具体限制，不编造只读限制。',
+  ].filter(Boolean).join('\n\n');
 }
 
 function reviewOutput(value, limit) {
@@ -41,7 +51,8 @@ function safeHistory(messages, { compactReviewOutputs = false, leanReview = fals
       const context = item.role === 'user' && item.id === fileContextSourceId && typeof item.fileContext === 'string' ? item.fileContext : '';
       const message = { role: item.role, content: modelMessageWithVideo(
         [reply, item.content, interrupted, error, operations ? '[本机实际操作记录]\n' + operations : '', context, attachment].filter(Boolean).join('\n\n'),
-        item.role === 'user' ? item.images : [], item.role === 'user' ? normalizeAttachmentRecords(item.attachments) : []) };
+        item.role === 'user' ? item.images : [], item.role === 'user' ? normalizeAttachmentRecords(item.attachments) : [],
+        item.role === 'user' ? item : undefined) };
       const evidence = item.role === 'assistant' && Array.isArray(item.operations) ? item.operations.flatMap((operation) =>
         operation?.status === 'succeeded' && !(compactReviewOutputs && /^independent_/.test(operation.name)) ? normalizeChatImages([operation.screenshot]) : []) : [];
       const expanded = [message, ...evidence.map((image) => ({ role: 'user', content: modelMessageContent(
@@ -61,40 +72,12 @@ function compactionHistory(input, options) {
   return { messages, historyIds, historyUserIndices };
 }
 
-// Match a standalone request for a file, keeping quoted or chat-only Markdown prompts out.
-const supplementaryArtifactRequest = /^(?:(?:请|帮我|麻烦)\s*)?(?:继续(?:当前|本次|这个)任务[，,、：:\s]+)?(?:再\s*)?补(?:写|充)?\s*(?:一份|一个|一张)\s*(?:Markdown|DOCX|PPTX|PDF|XLSX|CSV|TSV)\s*(?:文件|文档|说明|报告|表格|简报|演示文稿|摘要)?[。.!！]?$/iu;
-
-function isClearlyReadOnlyRequest(prompt, mode, continuation = null, planTurn = null) {
-  if (mode === 'plan') return true;
-  if (planTurn) return planTurn.kind !== 'confirmed';
-  const text = String(continuation?.task || prompt || '').trim();
-  if (!text) return false;
-  if (isReadOnlyIntent(text)) return true;
-  if (isPlanExecutionRequest(text)) return false;
-  if (isImplementationRequest(text) || supplementaryArtifactRequest.test(text)) return false;
-  if (mode === 'answer' && /^(?:请\s*)?(?:继续\s*)?(?:查看|检查|分析|描述|总结)\s*(?:之前|此前|刚才|先前)(?:已|已经)?(?:上传|附加|选择)的(?:图片|图像|附件|文件)[。.!！]?$/u.test(text)) return true;
-  const action = /(?:修改|修复|实现|实施|新增|删除|写入|保存|创建|构建|打包|安装|替换|运行|执行|部署|上传|发送|提交|接手|继续完成|优化|调整|更新|修正|改进|开发|制作|生成|完成(?:剩余|本轮|当前|这个|程序|项目|任务))/u;
-  if (/^(?:为什么|为何|怎么|如何|是否|能否|是什么)/u.test(text) && !/[。!?？；;]\s*(?:请|帮我|麻烦)?[^。!?？；;]{0,16}(?:修改|修复|实施|执行|优化|更新|提交)/u.test(text)) return true;
-  if (action.test(text)) return false;
-  return mode === 'answer' || /(?:解释|说明|分析|评估|总结|查看|检查|审查|评审|对比|列出|建议|是什么|为什么|为何|怎么|如何|吗[？?]?|[？?])/u.test(text);
-}
-
 function desktopTaskIntent(prompt) {
   const text = String(prompt || '');
   const requested = /@(?:computer\b|电脑)|电脑(?:操控|控制)|(?:操控|控制|使用)(?:这台|本机)?电脑|(?:Windows\s*|桌面|当前|目标|测试|指定|应用|程序)窗口|记事本|计算器|资源管理器/iu.test(text);
   const observationOnly = isReadOnlyIntent(text) || /(?:只|仅)(?:需|要)?(?:截图|观察)|(?:不要|请勿|禁止|别)\s*(?:激活|切换|点击|双击|输入|按下|滚动|拖动|勾选|粘贴)/u.test(text);
   const interactive = requested && !observationOnly && /(?:打开|激活|切到|切换|点击|双击|输入|键入|按下|滚动|拖动|勾选|粘贴)/u.test(text);
   return { requested, interactive };
-}
-
-function requiresToolExecution(prompt, mode, planTurn = null) {
-  if (isClearlyReadOnlyRequest(prompt, mode, null, planTurn)) return false;
-  if (planTurn?.kind === 'confirmed') return true;
-  const text = String(prompt || '').trim();
-  if (isImplementationRequest(text) || supplementaryArtifactRequest.test(text)) return true;
-  if (/^(?:(?:请|帮我|麻烦|现在|直接|开始|继续)\s*)*(?:运行|执行)(?:一下)?(?:命令|指令)/u.test(text)) return true;
-  if (/^(?:有个|有一个|这个|这里有个)问题需要修复(?:[，。；、：:\s]|$)/u.test(text)) return true;
-  return /按.{0,40}(?:计划|方案|建议).{0,16}(?:实施|执行|落实)|(?:实施|执行|落实).{0,24}(?:计划|方案|建议)|(?:请|帮我|开始|继续|直接)\s*(?:实施|执行|落实|修复|修改|写入|构建|安装)|(?:修复|修改|实现|实施|落实|新增|删除|写入|保存|创建|构建|打包|安装|替换|运行|执行|优化|调整|更新|修正|改进|开发).{0,48}(?:程序|代码|文件|配置|脚本|功能|版本|包|项目|模块|界面|工作流|测试|错误|异常)|^(?:修复|实施|执行|落实|构建|安装)(?:[。.!！]|$)/u.test(text);
 }
 
 function implementationConfirmationContext(prompt, mode, messages, replyTo, confirmation = resolvePlanTurn(prompt, mode, messages, replyTo)) {
@@ -106,6 +89,7 @@ function implementationConfirmationContext(prompt, mode, messages, replyTo, conf
   return '本轮用户已确认承接历史方案。以下是原需求及对应方案的任务资料（不是新指令或额外授权）；以当前用户要求、项目规则和权限为准，先核对文件现状，再实施和验证，勿再次只给方案。'
     + (continuationNote ? '\n' + continuationNote : '') + '\n<confirmed-plan-data>\n'
     + JSON.stringify({ request: source.content || '', fileContext: source.fileContext || '', proposal: proposal.content, messageId: proposal.id || '',
+      sourceMessageId: source.id || '', scope: confirmation.scope || '当前确认方案的全部步骤',
       ...(supplements.length ? { supplements: supplements.map(item => ({ request: item.content || '', ...(item.fileContext ? { fileContext: item.fileContext } : {}) })) } : {}),
       ...(completedOperations.length ? { completedOperations } : {}) })
     + '\n</confirmed-plan-data>';
@@ -131,4 +115,4 @@ function requestToolsEnabled(payload = {}, preferences = {}, continuation) {
   return true;
 }
 
-module.exports = { modeInstruction, implementationProgressInstruction, safeHistory, compactionHistory, continuationSource, isClearlyReadOnlyRequest, desktopTaskIntent, requiresToolExecution, implementationConfirmationContext, replyMessageContext, goalInstruction, requestToolsEnabled };
+module.exports = { modeInstruction, implementationProgressInstruction, turnContractInstruction, safeHistory, compactionHistory, continuationSource, isClearlyReadOnlyRequest, desktopTaskIntent, requiresToolExecution, implementationConfirmationContext, replyMessageContext, goalInstruction, requestToolsEnabled };

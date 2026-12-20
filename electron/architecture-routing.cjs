@@ -23,6 +23,7 @@ const ROUTE_REASON_NAMES = Object.freeze({
   'task-preferred': '任务优先路线',
   'app-server-fallback': '专用路线不可用，回退通用路线',
   'default-route': '使用默认路线',
+  'vision-verified': '使用已验证图片识别的模型',
   'no-candidate': '没有可用候选，保留当前模型',
   manual: '手动指定，保持当前模型和连接',
   configured: '按模型配置',
@@ -160,14 +161,19 @@ function routeReason(type, preferred) {
   return 'default-route';
 }
 
+function eligibleArchitectureProfiles(config, eligible, requiresTools) {
+  const entries = config.architectureBenchmark?.entries || [];
+  return architectureProfiles(config).filter(profile => eligible(profile) && (!requiresTools || !entries.some(entry =>
+    entry.mode === profile.mode && entry.model === profile.model && entry.tools?.attempted > 0 && entry.tools.succeeded === 0)));
+}
+
 function selectArchitectureRoute(config, { task, selectedMode, pinned, resumed, eligible = () => true, requiresTools = false } = {}) {
   if (!config?.architectureRoutingEnabled || pinned || resumed || !Object.hasOwn(taskRoutes, task)) return null;
   const preferred = taskRoutes[task];
   // A sample only informs selection for the kind of work it measured.
   const metric = task;
   const entries = config.architectureBenchmark?.entries || [];
-  const profiles = architectureProfiles(config).filter(profile => eligible(profile) && (!requiresTools || !entries.some(entry =>
-    entry.mode === profile.mode && entry.model === profile.model && entry.tools?.attempted > 0 && entry.tools.succeeded === 0)));
+  const profiles = eligibleArchitectureProfiles(config, eligible, requiresTools);
   const ranked = profiles.flatMap(profile => {
     if (!preferred.includes(profile.type)) return [];
     const result = metric && entries.find(entry => entry.mode === profile.mode && entry.model === profile.model && entry.type === profile.type && entry[metric]);
@@ -203,9 +209,21 @@ function configuredArchitectureRoute(config, mode, model) {
   return route && (!model || model === route.model) ? route : null;
 }
 
+function verifiedImageRoute(config, { task, selectedMode, model, eligible = () => true, requiresTools }) {
+  const verified = ({ mode, model }) => config.visionModels?.[mode] === model && Boolean(model);
+  const selected = model || config[modeField(selectedMode, 'model')];
+  if (verified({ mode: selectedMode, model: selected })) return null;
+  const canReadImage = profile => verified(profile) && eligible(profile);
+  const preference = selectArchitectureRoute({ ...config, architectureRoutingEnabled: true },
+    { task, selectedMode, eligible: canReadImage, requiresTools });
+  const candidate = preference || eligibleArchitectureProfiles(config, canReadImage, requiresTools)[0];
+  return candidate ? { ...candidate, task, candidateLevel: 'preferred', reason: 'vision-verified',
+    comparisonStatus: preference?.comparisonStatus || 'not-applicable' } : null;
+}
+
 function resolveTurnRoute(config, input = {}) {
   const { selectedMode, wireMode = selectedMode, model, modelSelection, modelArchitecture, taskInput, local, intentPreview, background,
-    hasImages, continuation, attachedTextOnly, inlineText, sourceResolved } = input;
+    hasImages, hasVideo, continuation, attachedTextOnly, inlineText, sourceResolved } = input;
   const options = input.options || {};
   const manual = modelSelection === 'manual';
   const roleMode = Boolean(local || !options.turnRoles && usesRoleDelegation(config));
@@ -214,12 +232,15 @@ function resolveTurnRoute(config, input = {}) {
   const forcedImplementation = Boolean(!options.turnRoles && !manual && !roleLeader && !options.resume && config.implementationMode && existingMode === config.implementationMode
     && (existingMode !== selectedMode || options.confirmedPlan || independentWorkEnabled(config, { ...options, modelMode: selectedMode })));
   const task = local ? architectureTask(taskInput) : attachedTextOnly ? 'text' : onlineArchitectureTask({ ...taskInput, inlineText, sourceResolved });
-  const automatic = !options.turnRoles && !local && !manual && (modelSelection === 'auto' || config.architectureRoutingEnabled)
-    && !intentPreview && !options.requestKind && !options.compactOnly && !background && !hasImages && !forcedImplementation && !continuation;
-  const selectedArchitecture = automatic ? selectArchitectureRoute({ ...config, architectureRoutingEnabled: true }, {
-    task, selectedMode, eligible: input.eligible, requiresTools: input.requiresTools,
-  }) : null;
   const defaultMode = existingMode ?? effectiveModelMode(config, 'main');
+  const canSelect = !options.turnRoles && !local && !manual && (modelSelection === 'auto' || config.architectureRoutingEnabled)
+    && !intentPreview && !options.requestKind && !options.compactOnly && !background && !forcedImplementation && !continuation;
+  const routeOptions = { task, selectedMode, eligible: input.eligible, requiresTools: input.requiresTools };
+  const imageRoute = canSelect && hasImages && !hasVideo ? verifiedImageRoute(config, { ...routeOptions,
+    selectedMode: defaultMode, model: defaultMode === wireMode ? model : undefined }) : null;
+  const automatic = canSelect && !hasImages || Boolean(imageRoute);
+  const selectedArchitecture = imageRoute || (automatic ? selectArchitectureRoute({ ...config, architectureRoutingEnabled: true },
+    routeOptions) : null);
   const explicitModel = defaultMode === wireMode ? model : undefined;
   const configured = !local && configuredArchitectureRoute(config, defaultMode, explicitModel);
   const manualArchitecture = manual && !forcedImplementation && isArchitectureRoute(modelArchitecture) ? modelArchitecture : '';

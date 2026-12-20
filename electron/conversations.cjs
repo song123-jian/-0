@@ -6,6 +6,7 @@ const { normalizeChatAttachmentOrder } = require('./chat-attachment-order.cjs');
 const { MAX_VISUALIZATIONS_PER_MESSAGE, normalizeVisualizationHtml, normalizeWidgetState } = require('./visualization-contract.cjs');
 const { normalizeCheckpoint } = require('./context-compaction.cjs');
 const { normalizeContextCycle } = require('./context-cycle.cjs');
+const { normalizeContextBreakdown } = require('./context-accounting.cjs');
 const { MODEL_MODES } = require('./model-modes.cjs');
 const { normalizeConversationGoal, normalizeGoalRun } = require('./conversation-goals.cjs');
 const { cloneHistoricalMessages } = require('./conversation-turns.cjs');
@@ -13,6 +14,7 @@ const { isLegacyRecoverableNetworkMessage } = require('./model-network-errors.cj
 const { ACCOUNT, RESOURCE_ID } = require('../team-service/store.cjs');
 const { normalizeFileContextMeta } = require('./file-context.cjs');
 const { normalizeTurnExecution } = require('./turn-execution.cjs');
+const { normalizeDelivery } = require('./delivery-policy.cjs');
 const { recoverRoleExecution } = require('./role-collaboration.cjs');
 
 const MODES = ['answer', 'plan', 'code', 'office'];
@@ -69,7 +71,12 @@ function normalizeOperations(value, contentLength) {
       ...(Array.isArray(item.readPaths) ? { readPaths: item.readPaths
         .filter(value => typeof value === 'string' && value.length > 0 && value.length <= 32_767 && !/[\u0000-\u001f\u007f]/u.test(value)).slice(0, 6) } : {}),
       ...(item.incompleteRead === true ? { incompleteRead: true } : {}),
+      ...(item.name === 'run_command' && item.status === 'succeeded' && item.exitCode === 0 && Array.isArray(item.trackedWritePaths)
+        ? { trackedWritePaths: [...new Set(item.trackedWritePaths.filter(value => typeof value === 'string'
+          && value.length > 0 && value.length <= 32_767 && !/[\u0000-\u001f\u007f:]/u.test(value)
+          && !/^[\\/]|(?:^|[\\/])\.\.(?:[\\/]|$)/u.test(value)))].slice(0, 100) } : {}),
       ...(item.truncated ? { truncated: true } : {}),
+      ...(item.replayed === true && { replayed: true }),
       ...(item.status === 'deferred' && ['duplicate', 'loop', 'directory-rules'].includes(item.deferredReason) ? { deferredReason: item.deferredReason } : {}),
       ...(item.status === 'succeeded' && typeof item.completedEffectKey === 'string' && /^[a-f0-9]{64}$/.test(item.completedEffectKey)
         ? { completedEffectKey: item.completedEffectKey } : {}),
@@ -128,6 +135,10 @@ function normalizeContextUsage(usage) {
   }
   if (usage.overBudget === true) contextUsage.overBudget = true;
   if (typeof usage.toolTokensIncludedInMessages === 'boolean') contextUsage.toolTokensIncludedInMessages = usage.toolTokensIncludedInMessages;
+  const breakdown = normalizeContextBreakdown(usage.breakdown, contextUsage.sentTokens);
+  if (breakdown) contextUsage.breakdown = breakdown;
+  if (typeof usage.observedAt === 'string' && Number.isFinite(Date.parse(usage.observedAt))) contextUsage.observedAt = new Date(usage.observedAt).toISOString();
+  if (typeof usage.serviceId === 'string' && /^(legacy-|svc-)[a-z0-9-]{1,64}$/.test(usage.serviceId)) contextUsage.serviceId = usage.serviceId;
   const model = validModel(usage.model);
   if (model) contextUsage.model = model;
   if (isArchitectureRoute(usage.configuredRoute)) contextUsage.configuredRoute = usage.configuredRoute;
@@ -175,6 +186,7 @@ function normalizeMessage(message) {
     ...(message.role === 'assistant' && normalizeCheckpoint(message.contextCheckpoint) ? { contextCheckpoint: normalizeCheckpoint(message.contextCheckpoint) } : {}),
     ...(contextUsage && { contextUsage }),
     ...(turnExecution && { turnExecution }),
+    ...(message.role === 'assistant' && normalizeDelivery(message.delivery) && { delivery: normalizeDelivery(message.delivery) }),
     ...(message.role === 'assistant' && Array.isArray(message.memoryReferenceIds) && {
       memoryReferenceIds: [...new Set(message.memoryReferenceIds.filter(id => typeof id === 'string' && /^[a-z0-9_-]{1,80}$/i.test(id)))].slice(0, 100),
     }),
@@ -185,7 +197,7 @@ function normalizeMessage(message) {
       ...(message.steering.status === 'queued' && typeof message.steering.workspaceRoot === 'string' && message.steering.workspaceRoot.length <= 32768
         && !message.steering.workspaceRoot.includes('\0') ? { workspaceRoot: message.steering.workspaceRoot, scopeProjectId: validProjectId(message.steering.scopeProjectId) } : {}),
     } } : {}),
-    ...(message.role === 'assistant' && Number.isInteger(message.finalContentOffset) && message.finalContentOffset > 0 && message.finalContentOffset < message.content.length ? { finalContentOffset: message.finalContentOffset } : {}),
+    ...(message.role === 'assistant' && Number.isInteger(message.finalContentOffset) && message.finalContentOffset >= 0 && message.finalContentOffset <= message.content.length ? { finalContentOffset: message.finalContentOffset } : {}),
     ...(typeof message.executionEnabled === 'boolean' ? { executionEnabled: message.executionEnabled } : {}),
     ...(message.role === 'assistant' && normalizeReasoningSummaries(message.reasoningSummaries)),
     ...(message.role === 'assistant' && Array.isArray(message.operations) && message.operations.length ? { operations: normalizeOperations(message.operations, message.content.length) } : {}),
@@ -329,8 +341,11 @@ function normalizeLibrary(value, now = new Date().toISOString()) {
   const activeId = value?.activeId === null || conversations.some(entry => entry.id === value?.activeId && !entry.archivedAt)
     ? value.activeId : conversations.find(entry => !entry.archivedAt)?.id || null;
   const draft = value?.composerDraft;
-  const composerDraft = typeof draft?.text === 'string' && draft.text.trim() ? {
-    text: draft.text,
+  const draftText = typeof draft?.text === 'string' ? draft.text : '';
+  const draftGoal = normalizeConversationGoal(draft?.goal).trim();
+  const composerDraft = draftText.trim() || draftGoal ? {
+    text: draftText,
+    ...(draftGoal && { goal: draftGoal }),
     projectId: validProjectId(draft.projectId),
     ...(normalizeTeamTask(draft.teamTask) && { teamTask: normalizeTeamTask(draft.teamTask) }),
     mode: validMode(draft.mode),

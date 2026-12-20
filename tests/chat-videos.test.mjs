@@ -71,13 +71,28 @@ test('mixed video, images and subtitles survive persistence with an exact part m
   assert.match(content[0].text, /独立字幕/);
   assert.match(content[0].text, /不含原视频、音轨/);
   assert.doesNotMatch(content[0].text, /fixture\\\\|no raw bytes|base64/);
-  assert.deepEqual(mapping(content[0]), [{ name: 'sample.MP4', duration: '00:04.000',
-    frames: [{ image: 2, time: '00:00.500' }, { image: 3, time: '00:02.500' }] }]);
+  assert.deepEqual(mapping(content[0]), [
+    { attachment: 1, kind: 'image', name: 'image.jpg', image: 1 },
+    { attachment: 2, kind: 'video', name: 'sample.MP4', duration: '00:04.000',
+      frames: [{ image: 2, time: '00:00.500' }, { image: 3, time: '00:02.500' }] },
+    ...parsed.map((item, index) => ({ attachment: index + 3, kind: 'file', name: item.name, document: index + 1 })),
+  ]);
   assert.equal(modelMessageWithVideo('untouched', [], []), 'untouched');
   assert.equal(attachmentIntent({ attachments: [record] }), '');
   assert.equal(attachmentIntent({ attachments: [record], prompt: '以这个为准' }), 'reference');
   const interrupted = { id: 'a', role: 'assistant', cancelled: true };
   assert.equal(continuationSource('', [{ ...message, content: '' }, interrupted], 'a').task, DEFAULT_VIDEO_PROMPT);
+});
+
+test('saved mixed-media attachments retain video-first numbering after reload', () => {
+  const saved = normalizeLibrary([{ role: 'user', content: 'Compare the three attachments',
+    images: [{ dataUrl: url, name: 'second.png' }, { dataUrl: url, name: 'third.png' }],
+    attachments: [video], attachmentOrder: ['file:0', 'image:0', 'image:1'] }]);
+  const [message] = normalizeLibrary(JSON.parse(JSON.stringify(saved))).conversations[0].messages;
+  const [{ content }] = safeHistory([message]);
+  assert.deepEqual(mapping(content[0]).map(({ attachment, name, image, frames }) =>
+    [attachment, name, frames ? frames.map(frame => frame.image) : image]),
+    [[1, 'sample.MP4', [1, 2]], [2, 'second.png', 3], [3, 'third.png', 4]]);
 });
 
 test('steering rejects out-of-budget frames and actually delivers valid video parts to the model', async () => {

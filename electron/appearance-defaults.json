@@ -56,6 +56,7 @@
     "fontSize": 14,
     "chatInputFontSize": 13,
     "chatOutputFontSize": 14,
+    "chatSpellCheck": true,
     "codeTheme": "default",
     "codeFontFamily": "default",
     "codeFontVariant": "default",
@@ -66,6 +67,10 @@
     "diffSigns": true,
     "pointerCursor": true,
     "contrast": 50
+  },
+  "fontStacks": {
+    "ui": "-apple-system-body, ui-sans-serif, -apple-system, system-ui, \"Segoe UI\", Helvetica, \"Apple Color Emoji\", Arial, sans-serif, \"Segoe UI Emoji\", \"Segoe UI Symbol\"",
+    "code": "ui-monospace, \"SFMono-Regular\", \"SF Mono\", Menlo, Consolas, \"Liberation Mono\", monospace"
   },
   "fontVariants": {
     "default": { "label": "默认" },

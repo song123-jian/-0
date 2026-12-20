@@ -5,7 +5,14 @@ window.desktopControl.onState(({ stopping, count, config = {} }) => {
   document.documentElement.lang = config.locale || 'zh-CN';
   document.documentElement.dir = config.direction === 'rtl' ? 'rtl' : 'ltr';
   document.documentElement.dataset.theme = config.theme === 'light' ? 'light' : 'dark';
-  if (/^#[a-f\d]{6}$/i.test(config.accentColor || '')) document.documentElement.style.setProperty('--accent', config.accentColor);
+  for (const [key, property] of [['accentColor', '--accent'], ['backgroundColor', '--paper'], ['foregroundColor', '--ink']]) {
+    if (/^#[a-f\d]{6}$/i.test(config[key] || '')) document.documentElement.style.setProperty(property, config[key]);
+    else document.documentElement.style.removeProperty(property);
+  }
+  for (const [key, property] of [['uiFontFamily', '--ui-font-family'], ['uiFontWeight', '--ui-font-weight'], ['uiFontStyle', '--ui-font-style']]) {
+    if (config[key] != null) document.documentElement.style.setProperty(property, String(config[key]));
+    else document.documentElement.style.removeProperty(property);
+  }
   document.getElementById('title').textContent = stopping ? (strings.stopping || '正在停止电脑操控…') : (strings.usingComputer || 'Scodex 正在使用你的电脑');
   const cancelText = strings.escToCancel || '按 Esc 可停止';
   const activeHint = strings.activeHint || `${cancelText}${count > 1 ? ` · ${count} 个任务` : ''}`;

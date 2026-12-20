@@ -19,6 +19,13 @@ const color = value => typeof value === 'string' && HEX_COLOR.test(value) ? valu
 const accent = value => value === NEUTRAL_ACCENT ? value : color(value);
 const contrast = value => Number.isInteger(value) && value >= 0 && value <= 100 ? value : null;
 
+function savedAppearancePreset(value) {
+  return appearancePreset(value.appearancePreset) ?? (
+    color(value.backgroundColor) || color(value.foregroundColor) || accent(value.accentColor)
+      || contrast(value.contrast) !== null ? 'scodex' : null
+  );
+}
+
 function normalizePresetColors(value) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) return null;
   const colors = {
@@ -50,7 +57,7 @@ function normalizeThemePalettes(value) {
   return Object.fromEntries(['light', 'dark'].map(mode => {
     const input = value?.[mode] || {};
     return [mode, {
-      appearancePreset: appearancePreset(input.appearancePreset),
+      appearancePreset: savedAppearancePreset(input),
       appearancePresetColors: normalizePresetColors(input.appearancePresetColors),
       appearancePresetFonts: normalizePresetFonts(input.appearancePresetFonts),
       windowBackdrop: windowBackdrop(input.windowBackdrop),
@@ -121,7 +128,7 @@ function normalizePreferences(value = {}) {
     contextAccess: value.contextAccess === 'chat-only' ? 'chat-only' : 'manual',
     themeMode: ['system', 'light', 'dark'].includes(value.themeMode) ? value.themeMode : 'system',
     themeStyle: value.themeStyle === 'high-contrast' ? 'high-contrast' : 'standard',
-    appearancePreset: appearancePreset(value.appearancePreset) ?? APPEARANCE_DEFAULTS.appearancePreset,
+    appearancePreset: savedAppearancePreset(value) ?? APPEARANCE_DEFAULTS.appearancePreset,
     appearancePresetColors: normalizePresetColors(value.appearancePresetColors),
     appearancePresetFonts: normalizePresetFonts(value.appearancePresetFonts),
     windowBackdrop: windowBackdrop(value.windowBackdrop) ?? APPEARANCE_DEFAULTS.windowBackdrop,
@@ -143,6 +150,7 @@ function normalizePreferences(value = {}) {
     translucentSidebar: value.translucentSidebar === true,
     contrast: contrast(value.contrast) ?? APPEARANCE_DEFAULTS.contrast,
     diffIndicators: value.diffIndicators === true,
+    chatSpellCheck: value.chatSpellCheck !== false,
     diffColors: value.diffColors !== false,
     diffSigns: value.diffSigns !== false,
     pointerCursor: value.pointerCursor !== false,
@@ -158,7 +166,7 @@ function normalizePreferences(value = {}) {
     plainTextEditor: value.plainTextEditor !== false,
     sendShortcut: value.sendShortcut === 'ctrl-enter' ? 'ctrl-enter' : 'enter',
     followUpMode: value.followUpMode === 'queue' ? 'queue' : 'steer',
-    showContextWindowUsage: value.showContextWindowUsage !== false,
+    showContextWindowUsage: value.showContextWindowUsage === true,
     shortcuts: normalizeShortcuts(value.shortcuts),
     miniShortcut: normalizeMiniShortcut(value.miniShortcut === undefined ? DEFAULT_MINI_SHORTCUT : value.miniShortcut) ?? '',
     numberShortcutMode: value.numberShortcutMode === 'chats' ? 'chats' : 'tabs',
@@ -260,4 +268,43 @@ function gitTaskInstruction(preferences, payload = {}) {
   return `Git 任务偏好（只作为回答指引；Scodex 不会因此执行 Git 命令或创建远端 Pull Request）：\n${values.join('\n')}`;
 }
 
-module.exports = { normalizePreferences, mergePresetOverride, assertContextAccess, gitTaskInstruction, validGitBranchPrefix, normalizeSiteRules, normalizeShortcuts, DEFAULT_SHORTCUTS, DESKTOP_APP_IDS, FONT_FAMILIES };
+const preferencePatchKeys = new Set([
+  'defaultMode', 'railCollapsed', 'showNavigationPanel', 'chatSummaryPinned', 'browserPanelOpen', 'browserPanelExpanded', 'contextAccess', 'appearanceAdvancedOpen',
+  ...Object.keys(APPEARANCE_DEFAULTS),
+  'defaultFileOpen', 'terminalShell', 'terminalPlacement', 'showBottomPanelControl', 'closeConfirmation', 'trayEnabled', 'closeToTray', 'minimizeToTray', 'browserPanelWidth', 'plainTextEditor', 'sendShortcut', 'followUpMode', 'showContextWindowUsage', 'shortcuts', 'numberShortcutMode', 'showEditorStatusBar', 'editorAutoSuggest',
+  'skillsEnabled', 'pluginsEnabled', 'disabledSkillIds', 'skillDirectories', 'codexReferenceDirectory', 'codexPersonalRulesFile', 'codexPersonalRulesEnabled', 'computerControlEnabled', 'computerFollowTheme', 'computerControlAppIds',
+  'browserAiEnabled', 'browserExternalEndpoint', 'browserShowFullUrl', 'browserLinkOpenTarget', 'browserLocalUrlTarget', 'browserDownloadDirectory', 'browserSiteRules', 'browserHistoryAccess', 'browserScreenshotAccess', 'browserScreenshotAction', 'browserScreenshotRegion', 'browserPreferWebsiteTools',
+  'gitBranchPrefix', 'gitMergeMethod', 'gitForcePush', 'gitDraftPullRequest', 'gitReviewResultMode', 'gitCommitInstructions', 'gitPullRequestInstructions',
+  'notifyOnComplete', 'notifyOnCompleteWhenFocused', 'notifyOnIssues', 'notifyOnQuestions', 'notificationSound', 'confettiEffects', 'useLearningMemory', 'preferLocalModel', 'learnFromChats', 'learnFromToolChats', 'defaultFullView', 'defaultFullViewForNewChatTabs', 'homeSuggestions', 'defaultIndependentChat', 'notifyOnPermissions', 'claudeAutoSync',
+]);
+
+function applyPreferencePatch(current, update) {
+  const isRecord = value => value !== null && typeof value === 'object' && !Array.isArray(value);
+  const paletteKeys = APPEARANCE_DEFAULTS.themePalettes.light;
+  if (!isRecord(update) || Object.keys(update).some(key => !preferencePatchKeys.has(key) && !['dismissWorkflowGuide', 'revokeComputerExecutable'].includes(key))) {
+    throw Error('包含无法识别的设置项，未更改设置。请重新打开设置后重试。');
+  }
+  if (Object.hasOwn(update, 'themePalettes') && (!isRecord(update.themePalettes) || Object.entries(update.themePalettes).some(([mode, patch]) =>
+    !['light', 'dark'].includes(mode) || !isRecord(patch) || Object.keys(patch).some(key => !Object.hasOwn(paletteKeys, key))))) {
+    throw Error('明暗配色格式无效，未更改设置。');
+  }
+  const base = normalizePreferences(current);
+  const mergeOverrides = (saved, patch) => ({
+    appearancePresetColors: mergePresetOverride(saved, patch, 'appearancePresetColors'),
+    appearancePresetFonts: mergePresetOverride(saved, patch, 'appearancePresetFonts'),
+  });
+  return normalizePreferences({
+    ...base,
+    ...Object.fromEntries(Object.entries(update).filter(([key]) => preferencePatchKeys.has(key))),
+    ...mergeOverrides(base, update),
+    dismissedWorkflowGuides: [...base.dismissedWorkflowGuides, update.dismissWorkflowGuide],
+    computerControlAllowedExecutables: base.computerControlAllowedExecutables.filter(executable => executable !== update.revokeComputerExecutable),
+    themePalettes: Object.fromEntries(['light', 'dark'].map(mode => {
+      const saved = base.themePalettes[mode];
+      const patch = update.themePalettes?.[mode];
+      return [mode, { ...saved, ...patch, ...mergeOverrides(saved, patch) }];
+    })),
+  });
+}
+
+module.exports = { normalizePreferences, applyPreferencePatch, mergePresetOverride, assertContextAccess, gitTaskInstruction, validGitBranchPrefix, normalizeSiteRules, normalizeShortcuts, DEFAULT_SHORTCUTS, DESKTOP_APP_IDS, FONT_FAMILIES };

@@ -117,7 +117,8 @@ function createMessageFiles({ authorize, openDirectory, revealFile, openFile, no
         try { await authorize('external-open', { path: target }); if (info.isDirectory()) await openDirectory(target); else await revealFile(target); }
         catch (error) { notice = '文件页已定位；资源管理器未打开：' + error.message; }
       }
-      return { id, path: target, directory, root: directory, selectedPath: info.isFile() ? target : '', notice };
+      return { id, path: target, directory, root: directory, selectedPath: info.isFile() ? target : '', notice,
+        ...(info.isFile() && { size: info.size, mtimeMs: info.mtimeMs }) };
     },
     async list(id, value) {
       const { target: directory, info, root } = await resolve(id, value);
@@ -132,7 +133,7 @@ function createMessageFiles({ authorize, openDirectory, revealFile, openFile, no
       const { target, info } = await resolve(id, value);
       if (!info.isFile()) return { kind: 'directory', path: target };
       const ext = path.extname(target).toLowerCase();
-      const result = { path: target, name: path.basename(target), size: info.size, kind: 'unsupported' };
+      const result = { path: target, selectedPath: target, name: path.basename(target), size: info.size, mtimeMs: info.mtimeMs, kind: 'unsupported' };
       if (IMAGES[ext] && info.size <= 8 * 1024 * 1024) return { ...result, kind: 'image', dataUrl: `data:${IMAGES[ext]};base64,` + (await fs.readFile(target)).toString('base64') };
       if ((!TEXT.has(ext) && path.basename(target) !== '.gitignore') || info.size > 2 * 1024 * 1024) return result;
       const bytes = await fs.readFile(target);

@@ -14,6 +14,36 @@ const json=value=>new Response(JSON.stringify(value),{headers:{'content-type':'a
 async function completion(response){let text=await response.text();const value=JSON.parse(text.includes('data:')?text.split('data: ').find(part=>part.trim().startsWith('{')).split('\n')[0]:text);for(const choice of value.choices||[])if(choice.delta&&!choice.message)choice.message=choice.delta;return value;}
 test('default chat channel preserves existing request and streaming response',async()=>{let got;const response=json({choices:[{message:{content:'ok'}}]});const result=await sendModelRequest(connection,body,{fetchImpl:async(url,init)=>{got={url,init};return response;}});assert.equal(result,response);assert.equal(got.url,connection.endpoint);assert.deepEqual(JSON.parse(got.init.body),body);assert.equal(got.init.redirect,'error');});
 test('Responses channel translates tools, messages, call IDs and native reply',async()=>{let got;const request={...body,messages:[...body.messages,{role:'assistant',content:null,tool_calls:[{id:'call-old',type:'function',function:{name:'probe',arguments:'{}'}}]},{role:'tool',tool_call_id:'call-old',content:'verified'}]};const result=await sendModelRequest({...connection,apiProtocol:'responses'},request,{fetchImpl:async(url,init)=>{got={url,init};return json({status:'completed',output:[{type:'function_call',call_id:'call-new',name:'probe',arguments:'{}'}],usage:{input_tokens:9,output_tokens:4}});}});assert.equal(got.url,'https://gateway.example/v1/responses');const wire=JSON.parse(got.init.body);assert.equal(wire.store,false);assert.equal(wire.stream,false);assert.equal(wire.max_output_tokens,256);assert.equal(wire.tools[0].name,'probe');assert.equal(wire.parallel_tool_calls,false);assert.ok(wire.input.some(item=>item.type==='function_call_output'&&item.call_id==='call-old'&&item.output==='verified'));const parsed=await completion(result);assert.equal(parsed.choices[0].message.tool_calls[0].id,'call-new');assert.equal(parsed.choices[0].finish_reason,'tool_calls');});
+test('Responses native web search keeps cached, indexed, live and disabled modes distinct from local tools', async () => {
+  for (const [mode, expected] of [['disabled', undefined], ['cached', false], ['indexed', false], ['live', true]]) {
+    let wire;
+    await sendModelRequest({ ...connection, apiProtocol: 'responses' }, body, {
+      presentation: { webSearch: mode },
+      fetchImpl: async (_url, init) => {
+        wire = JSON.parse(init.body);
+        return json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'done' }] }] });
+      },
+    });
+    const search = wire.tools?.find(tool => tool.type === 'web_search');
+    if (expected === undefined) assert.equal(search, undefined, mode);
+    else assert.equal(search?.external_web_access, expected, mode);
+    assert.ok(wire.tools?.some(tool => tool.type === 'function' && tool.name === 'probe'));
+  }
+});
+test('Responses web citations are rendered as safe source links and replay accepts native search items', async () => {
+  const { completion: parseCompletion, normalizeCompactedWindow } = require('../electron/model-api-channel.cjs');
+  const value = { status: 'completed', output: [
+    { type: 'web_search_call', id: 'search_fixture', status: 'completed' },
+    { type: 'message', content: [{ type: 'output_text', text: '结果已核对。', annotations: [
+      { type: 'url_citation', title: '来源甲', url: 'https://example.com/article' },
+      { type: 'url_citation', title: '不安全链接', url: 'javascript:alert(1)' },
+    ] }] },
+  ] };
+  const parsed = parseCompletion(value, 'responses', connection.model);
+  assert.match(parsed.choices[0].message.content, /\[来源甲\]\(<https:\/\/example\.com\/article>\)/);
+  assert.doesNotMatch(parsed.choices[0].message.content, /javascript:/);
+  assert.ok(normalizeCompactedWindow([{ type: 'compaction', encrypted_content: 'fixture' }, value.output[0]]));
+});
 test('Messages channel translates tool results, uses API-key header and preserves text',async()=>{let got;const request={...body,messages:[...body.messages,{role:'assistant',content:null,tool_calls:[{id:'call-old',type:'function',function:{name:'probe',arguments:'{}'}}]},{role:'tool',tool_call_id:'call-old',content:'verified'}]};const result=await sendModelRequest({...connection,apiProtocol:'anthropic'},request,{fetchImpl:async(url,init)=>{got={url,init};return json({type:'message',stop_reason:'end_turn',content:[{type:'text',text:'done'}],usage:{input_tokens:8,output_tokens:2}});}});assert.equal(got.url,'https://gateway.example/v1/messages');assert.equal(got.init.headers['x-api-key'],connection.apiKey);assert.equal(got.init.headers.authorization,undefined);const wire=JSON.parse(got.init.body);assert.equal(wire.system,'Synthetic system');assert.equal(wire.messages.at(-1).content[0].type,'tool_result');assert.equal(wire.messages.at(-1).content[0].tool_use_id,'call-old');assert.equal(wire.tool_choice.disable_parallel_tool_use,true);assert.equal((await completion(result)).choices[0].message.content,'done');});
 test('API-channel limits and incomplete finish never become a successful final reply',async()=>{const result=await sendModelRequest({...connection,apiProtocol:'responses'},body,{fetchImpl:async()=>json({status:'incomplete',incomplete_details:{reason:'max_output_tokens'},output:[{type:'message',content:[{type:'output_text',text:'partial'}]}]})});assert.equal((await completion(result)).choices[0].finish_reason,'length');await assert.rejects(sendModelRequest({...connection,apiProtocol:'guessed-provider'},body,{fetchImpl:()=>{throw Error('Must not send')}}),/通道/);});
 test('failed channel HTTP is not hidden or retried; abort signal propagates',async()=>{let calls=0;const controller=new AbortController();const error=new Response('rejected',{status:401});const result=await sendModelRequest({...connection,apiProtocol:'responses'},body,{signal:controller.signal,fetchImpl:async(url,init)=>{calls++;assert.equal(init.signal,controller.signal);return error;}});assert.equal(result,error);assert.equal(calls,1);});

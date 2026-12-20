@@ -44,6 +44,7 @@ export function applyConversationAction(library, action, { runningIds = [], proj
     if (projectId && !projects.some(p => p.id === projectId && !p.archivedAt)) throw Error('目标项目不可用。');
     if (action.type === 'move') {
       if (source.teamTask) throw Error('团队聊天保留首次选择的本地项目。');
+      if ((source.projectId || '') === projectId) return { library, changed: false };
       patch({ projectId });
     } else { created = forkChatRecord(source, projectId, now); conversations = [created, ...conversations]; }
   } else if (action.type === 'archive') patch({ archivedAt: now });
@@ -56,7 +57,21 @@ export function applyConversationAction(library, action, { runningIds = [], proj
     activeId = conversations.find(c => !c.archivedAt && (!c.projectId || c.projectId === activeProjectId))?.id || null;
   }
   if (created && (!created.projectId || created.projectId === activeProjectId)) activeId = created.id;
-  return { library: { ...library, activeId, conversations }, created };
+  return { library: { ...library, activeId, conversations }, created, changed: true };
+}
+
+export function mergeConversationAction(current, before, result) {
+  if (current === before) return result.library;
+  const old = new Map(before.conversations.map(chat => [chat.id, chat]));
+  const next = new Map(result.library.conversations.map(chat => [chat.id, chat]));
+  const created = result.library.conversations.filter(chat => !old.has(chat.id));
+  return { ...current, activeId: current.activeId === before.activeId ? result.library.activeId : current.activeId,
+    conversations: [...created, ...current.conversations.filter(chat => !old.has(chat.id) || next.has(chat.id)).map(chat => {
+      const previous = old.get(chat.id), updated = next.get(chat.id);
+      if (!previous || !updated || previous === updated) return chat;
+      const fields = Object.fromEntries(Object.entries(updated).filter(([key, value]) => value !== previous[key]));
+      return { ...chat, ...fields };
+    })] };
 }
 
 const CONVERSATION_TEXT_LIMIT = 4 * 1024 * 1024;

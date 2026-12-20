@@ -42,8 +42,8 @@ if (sixContext) for (const role of roles.slice(3)) {
   models[role] = configuredModels[role] = [role + '-fixture'];
   keys[role] = role + '-key-fixture';
 }
-const selectors = { mode: '[aria-label="选择执行模型"]', model: '[aria-label="选择模型"]', prompt: '[aria-label="输入工作内容"]' };
-const report = { status: 'running', version, scope, executable, shortcut, fixture, checks: [], requests: [], limitations: ['Model HTTP responses and credentials are loopback fixtures. The packaged app, UI, IPC, credential encryption and storage are real. No public model requests or user credentials are used.'] };
+const selectors = { mode: '__composer-model-mode__', model: '__composer-model-choice__', prompt: '[aria-label="输入工作内容"]' };
+const report = { status: 'running', version, scope, executable, shortcut, fixture, checks: [], requests: [], confirmations: [], limitations: ['Model HTTP responses and credentials are loopback fixtures. The packaged app, UI, IPC, credential encryption and storage are real. No public model requests or user credentials are used.'] };
 let app, socket, page, server, base, config, stage = 'setup', failedOnce = false;
 const reportFile = path.join(output, 'composer-model-modes-ui.json');
 const originalDraft = '  参考附件3，优化设置\n保留现有数据。  ';
@@ -70,18 +70,51 @@ async function switchChat(id) {
   await click(selector);
   await wait(() => page.evaluate(`document.querySelector(${json(selector)})?.getAttribute('aria-current')==='true'`), 'Chat active ' + id);
 }
+async function openExecutionPicker() {
+  const opened = await page.evaluate('Boolean(document.querySelector(".composer-execution-options")?.open)');
+  if (!opened) await click('[aria-label="模型与执行选项"]');
+  await wait(() => page.evaluate('Boolean(document.querySelector(".composer-execution-options[open] .mc-chooser"))'), 'Execution picker opened');
+}
+async function chooseExecution(mode, model) {
+  await openExecutionPicker();
+  await wait(() => page.evaluate(`(()=>[...document.querySelectorAll('.composer-execution-options[open] .mc-quick-list button[data-mode][data-id]')].some(button=>button.dataset.mode===${json(mode)}&&button.dataset.id===${json(model)}))()`), `Model option ${mode}/${model}`);
+  await page.evaluate(`(()=>{const button=[...document.querySelectorAll('.composer-execution-options[open] .mc-quick-list button[data-mode][data-id]')].find(item=>item.dataset.mode===${json(mode)}&&item.dataset.id===${json(model)});if(!button||button.disabled)throw Error('Model option unavailable');button.click();})()`);
+  await wait(async () => { const chat = await savedChat(); return chat?.modelMode === mode && chat.model === model && chat.modelSelections?.[mode] === model; }, `Persisted selection ${mode}/${model}`);
+}
 async function select(selector, value) {
+  if (selector === selectors.mode) {
+    const chat = await savedChat();
+    const remembered = chat?.modelSelections?.[value] || (chat?.modelMode === value ? chat.model : '');
+    const model = (models[value] || []).includes(remembered) ? remembered : models[value]?.[0];
+    if (!model) throw Error('No configured model available for ' + value);
+    await chooseExecution(value, model);
+    return;
+  }
+  if (selector === selectors.model) {
+    const { mode } = await choices();
+    await chooseExecution(mode, value);
+    return;
+  }
   await page.evaluate(`(()=>{const e=document.querySelector(${json(selector)});if(!e||e.disabled)throw Error('Select unavailable');Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype,'value').set.call(e,${json(value)});e.dispatchEvent(new Event('change',{bubbles:true}));})()`);
   await wait(() => page.evaluate(`document.querySelector(${json(selector)})?.value===${json(value)}`), 'Selection ' + value);
 }
 async function input(value) {
   await page.evaluate(`(()=>{const e=document.querySelector(${json(selectors.prompt)});Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,${json(value)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
 }
-async function choices() { return page.evaluate('({mode:document.querySelector(".composer-model-mode").value,model:document.querySelector(".composer-model-button").value,models:[...document.querySelector(".composer-model-button").options].map(o=>o.value)})'); }
+async function choices() {
+  const wasOpen = await page.evaluate('Boolean(document.querySelector(".composer-execution-options")?.open)');
+  if (!wasOpen) await openExecutionPicker();
+  const actual = await page.evaluate('({preview:document.querySelector(".composer-model-preview")?.textContent?.trim()||"",options:[...document.querySelectorAll(".composer-execution-options[open] .mc-quick-list button[data-mode][data-id]")].map(button=>({mode:button.dataset.mode,id:button.dataset.id,selected:button.getAttribute("aria-pressed")==="true"}))})');
+  const activeChatId = await page.evaluate('document.querySelector("[data-chat-id][aria-current=true]")?.dataset.chatId');
+  const chat = activeChatId ? await savedChat(activeChatId) : null;
+  const mode = chat?.modelMode || 'main';
+  if (!wasOpen) await click('[aria-label="模型与执行选项"]');
+  return { mode, model: actual.options.find(option => option.mode === mode && option.selected)?.id || '', preview: actual.preview, models: actual.options.filter(option => option.mode === mode).map(option => option.id) };
+}
 async function savedChat(id = 'legacy-chat') { return JSON.parse(await fs.readFile(path.join(profile, 'conversations.json'), 'utf8')).conversations.find(chat => chat.id === id); }
 async function reload() {
   const origin = await page.evaluate('performance.timeOrigin'); await page.command('Page.reload');
-  await wait(() => page.evaluate(`performance.timeOrigin!==${origin}&&Boolean(document.querySelector('.composer-model-mode'))`), 'Reloaded app');
+  await wait(() => page.evaluate(`performance.timeOrigin!==${origin}&&document.documentElement.dataset.workbenchReady==='true'&&Boolean(document.querySelector(${json('.composer-execution-options > summary[aria-label="模型与执行选项"]')}))`), 'Reloaded app');
 }
 async function launch() {
   const port = await freePort();
@@ -96,7 +129,7 @@ async function launch() {
   } else app = spawn(executable, args, { cwd: path.dirname(executable), windowsHide: true, stdio: 'ignore', env });
   const target = await wait(async () => { if (app.exitCode !== null) throw Error('App exited: ' + app.exitCode); return (await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())).find(t => t.type === 'page' && t.url.startsWith('file:')); }, 'Packaged app startup', 45000);
   socket = new WebSocket(target.webSocketDebuggerUrl); await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); }); page = connect(socket);
-  await wait(() => page.evaluate('Boolean(document.querySelector(".composer-model-mode"))'), 'Composer ready');
+  await wait(() => page.evaluate(`Boolean(document.querySelector(${json('.composer-execution-options > summary[aria-label="模型与执行选项"]')}))`), 'Composer ready');
   const identity = await page.evaluate('window.scodex.getAppState().then(s=>({version:s.version,userDataPath:s.userDataPath,workspaceRoot:s.workspaceRoot}))');
   assert.equal(identity.version, version); assert.equal(path.resolve(identity.userDataPath), profile); assert.equal(path.resolve(identity.workspaceRoot), workspace);
   await page.evaluate('window.__modeEvents=[];window.scodex.onChatEvent(e=>{if(["complete","error","cancelled"].includes(e.type))window.__modeEvents.push({type:e.type,requestId:e.requestId,error:e.error||e.message})})');
@@ -107,17 +140,40 @@ async function quit() {
   if (app) await wait(() => Promise.resolve(app.exitCode !== null), 'App exit', 20000);
   socket?.close(); socket = page = null;
 }
+async function waitForTerminal(count, requestCount, label) {
+  const terminalTimeout = Number(process.env.SCODEX_MODES_TERMINAL_TIMEOUT_MS);
+  const timeout = Number.isSafeInteger(terminalTimeout) && terminalTimeout > 0 ? terminalTimeout : undefined;
+  const next = await wait(() => page.evaluate(`(() => {
+    if (window.__modeEvents.length > ${count}) return 'terminal';
+    if (document.querySelector('.agent-approval')?.textContent.includes('发送资料')) return 'cross-account-approval';
+    return false;
+  })()`), label + ' terminal or cross-account permission', timeout);
+  if (next === 'cross-account-approval') {
+    assert.equal(report.requests.length, requestCount, 'No model request may leave before cross-account approval');
+    const approved = await page.evaluate(`(() => {
+      const actions = document.querySelector('.agent-approval-actions');
+      const button = [...(actions?.querySelectorAll('button') || [])].find(item => item.textContent.trim() === '允许本轮发送');
+      if (!button || button.disabled) throw Error('Cross-account approval action is unavailable');
+      button.click();
+      return true;
+    })()`);
+    assert.equal(approved, true);
+    report.confirmations.push({ kind: 'cross-account-history', noRequestBeforeApproval: true, action: '允许本轮发送', flow: label });
+    await wait(() => page.evaluate(`window.__modeEvents.length>${count}`), label + ' terminal after explicit approval', timeout);
+  }
+}
 async function send(text, terminal = 'complete') {
   const count = await page.evaluate('window.__modeEvents.length');
+  const requestCount = report.requests.length;
   await input(text); await click('[aria-label="发送消息"]');
-  await wait(() => page.evaluate(`window.__modeEvents.length>${count}`), 'Request terminal');
+  await waitForTerminal(count, requestCount, 'Request');
   const event = await page.evaluate('window.__modeEvents.at(-1)'); assert.equal(event.type, terminal, json(event));
   await wait(() => page.evaluate('Boolean(document.querySelector("[aria-label=发送消息]"))'), 'Composer settled');
   return event;
 }
 async function layout(width) {
   await page.command('Emulation.setDeviceMetricsOverride', { width, height: 780, deviceScaleFactor: 1, mobile: false });
-  const geometry = await page.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>{const box=document.querySelector(".composer-box").getBoundingClientRect();r({width:innerWidth,documentWidth:document.documentElement.scrollWidth,box:{left:box.left,right:box.right},controls:[...document.querySelectorAll(".composer-submit select,.composer-submit button")].map(e=>{const b=e.getBoundingClientRect();return {label:e.getAttribute("aria-label"),left:b.left,right:b.right,top:b.top,bottom:b.bottom,width:b.width,font:getComputedStyle(e).fontSize}})})})))');
+  const geometry = await page.evaluate('new Promise(r=>requestAnimationFrame(()=>requestAnimationFrame(()=>{const box=document.querySelector(".composer-box").getBoundingClientRect();r({width:innerWidth,documentWidth:document.documentElement.scrollWidth,box:{left:box.left,right:box.right},controls:[...document.querySelectorAll(".composer-submit .composer-execution-options > summary,.composer-submit .composer-run-actions > button")].filter(e=>e.getClientRects().length).map(e=>{const b=e.getBoundingClientRect();return {label:e.getAttribute("aria-label"),left:b.left,right:b.right,top:b.top,bottom:b.bottom,width:b.width,font:getComputedStyle(e).fontSize}})})})))');
   assert.ok(geometry.documentWidth <= width + 1, json(geometry));
   for (const control of geometry.controls) assert.ok(control.width > 0 && control.left >= geometry.box.left && control.right <= geometry.box.right + 1, json(geometry));
   for (const [index, control] of geometry.controls.entries()) {
@@ -126,18 +182,13 @@ async function layout(width) {
       if (sameRow) assert.ok(control.left >= previous.right - 1, json(geometry));
     }
   }
-  const selectorLabels = ['选择执行模型', '选择模型', '回答深度'];
+  const selectorLabels = ['模型与执行选项', '发送消息'];
   const selectorsInOrder = geometry.controls.filter(control => selectorLabels.includes(control.label));
   assert.deepEqual(selectorsInOrder.map(control => control.label), selectorLabels);
-  for (const control of selectorsInOrder) {
-    assert.equal(control.font, '13px');
-    assert.ok(control.bottom - control.top >= 32, json(geometry));
-  }
-  const [mode, model, effort] = selectorsInOrder;
-  assert.ok(mode.width > 74, json(geometry));
-  assert.ok(model.width > (width === 600 ? 95 : 110), json(geometry));
-  assert.ok(model.width <= 124, json(geometry));
-  assert.ok(effort.width > 68, json(geometry));
+  const [execution, send] = selectorsInOrder;
+  assert.equal(execution.font, '13px');
+  assert.ok(execution.width > 74 && execution.bottom - execution.top >= 32, json(geometry));
+  assert.ok(send.width >= 32 && send.bottom - send.top >= 32, json(geometry));
   return geometry;
 }
 async function setup() {
@@ -249,9 +300,12 @@ async function setup() {
         return;
       }
       if (String(prompt).includes('retry-mode-fixture') && !failedOnce) { failedOnce = true; res.writeHead(503, { 'content-type': 'application/json' }); res.end(json({ error: { message: 'Controlled one-time failure' } })); return; }
+      const responseRecord = report.requests.at(-1);
+      res.once('finish', () => Object.assign(responseRecord, { fixtureStatusCode: res.statusCode, fixtureFinished: true }));
+      res.once('close', () => Object.assign(responseRecord, { fixtureClosed: true, fixtureDestroyed: res.destroyed }));
       res.writeHead(200, { 'content-type': 'text/event-stream' });
       res.write('data: ' + json({ choices: [{ delta: { content: `已收到 ${role} / ${body.model}。` } }] }) + '\n\n');
-      const timer = setTimeout(() => res.end('data: [DONE]\n\n'), 300);
+      const timer = setTimeout(() => res.end('data: ' + json({ choices: [{ delta: {}, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n'), 300);
       res.on('close', () => clearTimeout(timer));
     } catch (error) { report.serverError = error.message; res.writeHead(500); res.end(); }
   });
@@ -281,19 +335,33 @@ async function setup() {
 }
 async function compactLayout() {
   await select(selectors.mode, 'main'); await select(selectors.model, models.main[0]); await input('');
-  await page.evaluate('document.querySelector(".composer-model-mode").focus()');
-  for (const type of ['keyDown', 'keyUp']) await page.command('Input.dispatchKeyEvent', { type, key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40 });
-  await wait(() => page.evaluate('document.querySelector(".composer-model-mode").value==="subagent"'), 'Keyboard mode selection');
-  await select(selectors.mode, 'main');
+  await openExecutionPicker();
+  await page.evaluate(`(()=>{const input=document.querySelector('[aria-label="快速搜索模型"]');input.focus();Object.getOwnPropertyDescriptor(HTMLInputElement.prototype,'value').set.call(input,${json(models.main[1])});input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await wait(() => page.evaluate(`Boolean(document.querySelector('.mc-quick-list button[data-mode="main"][data-id=${json(models.main[1])}]'))`), 'Keyboard model result');
+  await page.evaluate('document.querySelector("[aria-label=快速搜索模型]").focus()');
+  for (const type of ['keyDown', 'keyUp']) await page.command('Input.dispatchKeyEvent', { type, key: 'ArrowDown', code: 'ArrowDown', windowsVirtualKeyCode: 40, nativeVirtualKeyCode: 40 });
+  assert.equal(await page.evaluate('document.activeElement.closest(".mc-quick-list button")?.dataset.id'), models.main[1], 'Down arrow focuses the matching model');
+  // Native button activation requires the Enter character in addition to the virtual key.
+  const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
+  await page.command('Input.dispatchKeyEvent', { ...enter, type: 'keyDown', text: '\r', unmodifiedText: '\r' });
+  await page.command('Input.dispatchKeyEvent', { ...enter, type: 'keyUp' });
+  await wait(() => page.evaluate(`!document.querySelector('.composer-execution-options[open]') && document.activeElement.matches(${json(selectors.prompt)}) && document.querySelector('.composer-model-preview')?.textContent.trim() === ${json(models.main[1])}`), 'Model picker closes and restores composer focus');
+  await wait(async () => { const chat = await savedChat(); return chat.modelMode === 'main' && chat.model === models.main[1] && chat.modelSelections?.main === models.main[1]; }, 'Keyboard selection persisted to the same conversation');
   const narrow = await layout(600), desktop = await layout(1280);
   const screenshot = await page.command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
-  report.screenshot = path.join(output, 'composer-model-modes-final.png'); await fs.writeFile(report.screenshot, Buffer.from(screenshot.data, 'base64'));
-  return { narrow, desktop, keyboard: true };
+  report.screenshot = path.join(output, 'draft-optimized.png'); await fs.writeFile(report.screenshot, Buffer.from(screenshot.data, 'base64'));
+  return { narrow, desktop, keyboard: true, selectedModel: models.main[1] };
 }
 async function draftOptimization() {
   const action = '.composer-draft-action';
   const phase = () => page.evaluate(`document.querySelector('${action}')?.dataset.phase || ''`);
   const value = () => page.evaluate(`document.querySelector(${json(selectors.prompt)}).value`);
+  const candidateText = () => page.evaluate(`document.querySelector('.composer-draft-preview pre')?.textContent || ''`);
+  const acceptCandidate = async (original, optimized) => {
+    await wait(async () => await phase() === 'preview' && await value() === original && await candidateText() === optimized, 'Optimization candidate preview');
+    await click('[aria-label="采用优化内容"]');
+    await wait(async () => await phase() === 'undo' && await value() === optimized, 'User accepted optimization candidate');
+  };
   const slot = () => page.evaluate(`(()=>{const f=document.querySelector('.composer-draft-field').getBoundingClientRect(), b=document.querySelector('${action}').getBoundingClientRect(), t=document.querySelector(${json(selectors.prompt)});return {top:b.top-f.top,right:f.right-b.right,width:b.width,height:b.height,padding:parseInt(getComputedStyle(t).paddingInlineEnd)}})()`);
   const focusSelection = (start, end, direction) => page.evaluate(`(()=>{const t=document.querySelector(${json(selectors.prompt)});t.focus();t.setSelectionRange(${start},${end},${json(direction)});})()`);
   const selection = () => page.evaluate(`(()=>{const t=document.querySelector(${json(selectors.prompt)});return {start:t.selectionStart,end:t.selectionEnd,direction:t.selectionDirection,focused:document.activeElement===t};})()`);
@@ -303,7 +371,7 @@ async function draftOptimization() {
   const completeOriginalRewrite = async () => {
     await click(action); await wait(async () => await phase() === 'working' && releaseDraft, 'Held draft transaction');
     releaseDraft(); releaseDraft = null;
-    await wait(async () => await phase() === 'undo' && await value() === optimizedDraft, 'Applied draft transaction');
+    await acceptCandidate(originalDraft, optimizedDraft);
   };
   const selected = models.main[1];
   await select(selectors.model, selected);
@@ -336,8 +404,11 @@ async function draftOptimization() {
     assert.equal(request.tools, 0); assert.equal(request.history, 0);
     assert.equal(request.maskedReference, true);
     releaseDraft(); releaseDraft = null;
-    await wait(async () => await phase() === 'undo', 'Rewrite completed');
-    assert.equal(await value(), optimizedDraft);
+    await wait(async () => await phase() === 'preview' && await candidateText() === optimizedDraft, 'Rewrite suggestion is ready');
+    assert.equal(await value(), originalDraft, 'Original remains unchanged before the user chooses');
+    await wait(async () => (await savedChat()).draft === originalDraft, 'Original remains persisted before acceptance');
+    await click('[aria-label="采用优化内容"]');
+    await wait(async () => await phase() === 'undo' && await value() === optimizedDraft, 'User accepts the optimization suggestion');
     const review = report.requests.at(-1);
     assert.deepEqual([review.draftReview, review.approved, review.model, review.tools, review.history], [true, true, selected, 0, 0]);
     assert.deepEqual(await slot(), ready);
@@ -352,6 +423,27 @@ async function draftOptimization() {
     await wait(async () => (await savedChat()).draft === originalDraft, 'Restored exact draft saved');
     assert.deepEqual(await selection(), { start: 2, end: 7, direction: 'backward', focused: true }, 'Button undo restores the original selection and focus');
     return { sameSlot: ready, exactUndo: true, selectionRestored: true, model: selected, chatMessages: 0 };
+  });
+  await check('candidate-can-be-kept-or-discarded-after-editing', async () => {
+    const original = '保留这段未发送输入，等待我确认优化建议。';
+    await input(original);
+    await click(action);
+    await wait(async () => await phase() === 'preview' && await candidateText() === optimizedDraft, 'Candidate ready for manual choice');
+    assert.equal(await value(), original);
+    await wait(async () => (await savedChat()).draft === original, 'Original is still saved before choice');
+    await click('[aria-label="保留原文"]');
+    await wait(async () => await phase() === 'ready' && await value() === original, 'User keeps the original text');
+    assert.equal(await page.evaluate("Boolean(document.querySelector('.composer-draft-preview'))"), false);
+    await click(action);
+    await wait(async () => await phase() === 'preview' && await candidateText() === optimizedDraft, 'Candidate can be regenerated');
+    const edited = original + ' 手动补充';
+    await input(edited);
+    await wait(async () => await phase() === 'ready' && await value() === edited, 'Editing discards the stale candidate');
+    assert.equal(await page.evaluate("Boolean(document.querySelector('.composer-draft-preview'))"), false);
+    await wait(async () => (await savedChat()).draft === edited, 'Manual edit is persisted without stale replacement');
+    await input(originalDraft);
+    await wait(async () => (await savedChat()).draft === originalDraft, 'Next check starts from the original fixture draft');
+    return { keptOriginal: true, staleCandidateDiscardedAfterEdit: true, fixtureRestored: true };
   });
   await check('undo-is-scoped-to-each-chat-and-works-by-keyboard-after-switching-back', async () => {
     await focusSelection(6, 6, 'none');
@@ -453,9 +545,13 @@ async function draftOptimization() {
     const request = await wait(() => report.requests[first], 'Open-ended draft reaches the selected model');
     assert.equal(request.taskBrief, true, 'Review must request goal, work items and deliverable instead of only polishing text');
     assert.deepEqual([request.model, request.tools, request.history], [selected, 0, 0]);
-    await wait(async () => await phase() === 'undo' && await value() === reviewBrief, 'Numbered review brief appears in the real draft');
-    await wait(async () => (await savedChat()).draft === reviewBrief, 'Structured draft is persisted');
+    await wait(async () => await phase() === 'preview' && await candidateText() === reviewBrief, 'Numbered review brief appears in the preview');
+    assert.equal(await value(), reviewDraft, 'Structured candidate does not overwrite the original draft');
+    await wait(async () => (await savedChat()).draft === reviewDraft, 'Original draft stays persisted before acceptance');
     assert.deepEqual((await savedChat()).messages, []);
+    await click('[aria-label="采用优化内容"]');
+    await wait(async () => await phase() === 'undo' && await value() === reviewBrief, 'User accepts the structured candidate');
+    await wait(async () => (await savedChat()).draft === reviewBrief, 'Accepted candidate is persisted');
     assert.deepEqual(await slot(), before, 'Long result leaves undo in the optimize slot');
     assert.equal(report.requests.length, first + 2);
     await page.evaluate(`document.querySelector('${action}').focus()`);
@@ -477,6 +573,7 @@ async function draftLatency() {
   const action = '.composer-draft-action';
   const phase = () => page.evaluate("document.querySelector('.composer-draft-action')?.dataset.phase");
   const value = () => page.evaluate(`document.querySelector(${json(selectors.prompt)}).value`);
+  const candidateText = () => page.evaluate("document.querySelector('.composer-draft-preview pre')?.textContent || ''");
   const toast = () => page.evaluate('document.querySelector(".toast")?.textContent || ""');
   const elapsed = (start, end = performance.now()) => Math.round(end - start);
   await select(selectors.mode, 'main');
@@ -489,14 +586,18 @@ async function draftLatency() {
       await wait(async () => await phase() === 'ready', 'Draft timing ready');
       const before = report.requests.length, start = performance.now();
       await click(action);
-      await wait(async () => await phase() === 'undo' && await value() === optimizedDraft, 'Timed optimization');
+      await wait(async () => await phase() === 'preview' && await candidateText() === optimizedDraft, 'Timed optimization candidate');
+      const candidateReady = performance.now();
+      assert.equal(await value(), draft, 'Timed candidate preserves original text');
+      await click('[aria-label="采用优化内容"]');
+      await wait(async () => await phase() === 'undo' && await value() === optimizedDraft, 'Timed candidate acceptance');
       const applied = performance.now();
       const sent = report.requests.slice(before), received = sent[0];
       await wait(() => received?.closed, 'Finished reply closed without waiting for gateway tail');
       assert.equal(sent.length, 2); assert.equal(sent[1].draftReview, true);
       assert.equal(received.model, models.main[1]);
       assert.deepEqual([received.rewrite, received.tools, received.history], [true, 0, 0]);
-      samples.push({ index, clickToRequestMs: elapsed(start, received.receivedAtMs), fixtureDelayMs: elapsed(received.receivedAtMs, received.repliedAtMs), replyToDraftMs: elapsed(received.repliedAtMs, applied), clickToDraftMs: elapsed(start, applied), maxTokens: received.maxTokens, usageRequested: received.usageRequested });
+      samples.push({ index, clickToRequestMs: elapsed(start, received.receivedAtMs), fixtureDelayMs: elapsed(received.receivedAtMs, received.repliedAtMs), replyToCandidateMs: elapsed(received.repliedAtMs, candidateReady), candidateToAcceptanceMs: elapsed(candidateReady, applied), clickToCandidateMs: elapsed(start, candidateReady), maxTokens: received.maxTokens, usageRequested: received.usageRequested });
       await click(action); await wait(async () => await value() === draft, 'Undo timed rewrite');
     }
     assert.equal(await page.evaluate('window.__modeEvents.length'), 0);
@@ -529,6 +630,13 @@ async function draftLatency() {
 async function optimizeWhileWorking() {
   const action = '.composer-draft-action', stop = '[aria-label="停止生成"]';
   const value = () => page.evaluate(`document.querySelector(${json(selectors.prompt)}).value`);
+  const candidateText = () => page.evaluate(`document.querySelector('.composer-draft-preview pre')?.textContent || ''`);
+  const acceptCandidate = async () => {
+    await wait(async () => await page.evaluate(`document.querySelector('${action}')?.dataset.phase`) === 'preview'
+      && await value() === originalDraft && await candidateText() === optimizedDraft, 'Candidate is shown without changing the next draft');
+    await click('[aria-label="采用优化内容"]');
+    await wait(async () => await value() === optimizedDraft, 'User accepts the next-draft candidate');
+  };
   const running = () => page.evaluate(`Boolean(document.querySelector(${json(stop)}))`);
   await check('working-task-and-next-draft-are-independent', async () => {
     const before = report.requests.length;
@@ -546,7 +654,7 @@ async function optimizeWhileWorking() {
     assert.equal(rewrite.rewrite && rewrite.exactDraft && rewrite.credentialMatched, true);
     assert.deepEqual([rewrite.tools,rewrite.history], [0,0]);
     releaseDraft(); releaseDraft = null;
-    await wait(async () => await value() === optimizedDraft, 'Rewritten draft applied');
+    await acceptCandidate();
     assert.equal(await running(), true);
     await click(`${action}[data-phase="undo"]`);
     await wait(async () => await value() === originalDraft, 'Undo during original task');
@@ -555,7 +663,7 @@ async function optimizeWhileWorking() {
     releaseWork(); releaseWork = null;
     await wait(async () => !(await running()), 'Original task completes while rewrite is still pending');
     releaseDraft(); releaseDraft = null;
-    await wait(async () => await value() === optimizedDraft, 'Draft completes after task');
+    await acceptCandidate();
     const events = await page.evaluate('window.__modeEvents');
     assert.deepEqual(events.map(e=>e.type), ['complete']);
     const chat = await wait(async () => {const c=await savedChat();return c.draft===optimizedDraft && c.messages.some(m=>m.role==='assistant' && m.content.includes('原任务已完成')) && c;},'Independent draft and completed reply persist');
@@ -715,18 +823,22 @@ async function main() {
         return { conversationId: 'legacy-chat', sharedMessages: (await savedChat()).messages.length, routes: roles, previousUserAndAssistantContext: true, switchingPreservesMessages: true };
       });
       await check('mode-three-with-list-but-no-default-is-explicitly-unconfigured', async () => {
-        await select(selectors.mode, 'main');
-        await wait(async () => (await savedChat()).modelMode === 'main', 'Mode saved before boundary reload');
+        await select(selectors.mode, 'advisor');
+        await wait(async () => (await savedChat()).modelMode === 'advisor', 'Advisor mode saved before boundary reload');
         await page.evaluate('window.scodex.saveModelConnection(' + json({ ...config, advisorBaseUrl: config.baseUrl, advisorApiKey: '', advisorModel: '', advisorModels: config.models }) + ')'); await reload();
         const settings = await page.evaluate('window.scodex.getModelConnection()'); assert.equal(settings.hasAdvisorCredential, true); assert.ok(settings.advisorModels.length);
-        await select(selectors.mode, 'advisor');
-        assert.match(await page.evaluate('document.querySelector(".composer-model-mode option:checked").textContent'), /未配置/);
-        assert.match(await page.evaluate('document.querySelector(".toast")?.textContent||""'), /模型3尚未配置/);
+        assert.equal((await choices()).mode, 'advisor'); assert.equal((await choices()).model, '');
+        await openExecutionPicker();
+        assert.equal(await page.evaluate('[...document.querySelectorAll(".mc-quick-list button[data-mode=advisor]")].length'), 0);
+        await click('[aria-label="模型与执行选项"]');
         const before = report.requests.length; await input('请简短回复：没有默认模型'); await click('[aria-label="发送消息"]');
-        assert.match(await page.evaluate('document.querySelector(".toast")?.textContent||""'), /模型3尚未配置/); assert.equal(report.requests.length, before);
+        await wait(() => page.evaluate('Boolean(document.querySelector(".model-connection-dialog[open]")?.querySelector(".mc-setup")?.getAttribute("aria-label") === "修复连接")'), 'Unconfigured mode opened the connection repair dialog');
+        assert.equal(report.requests.length, before, 'An unconfigured mode must not send a request to another service');
+        await click('[aria-label="关闭模型与连接"]');
+        await wait(() => page.evaluate('!document.querySelector(".model-connection-dialog[open]")'), 'Connection repair dialog closed');
         await select(selectors.mode, 'main'); await wait(async () => (await savedChat()).modelMode === 'main', 'Restore mode saved');
         await page.evaluate('window.scodex.saveModelConnection(' + json(config) + ')'); await reload();
-        return { listAndCredentialPresent: true, missingDefaultShown: true, refusedWithoutRequest: true, restored: true };
+        return { listAndCredentialPresent: true, unavailableModeOmittedFromPicker: true, refusedWithoutRequest: true, restored: true };
       });
       await check('compact-layout-keyboard-and-narrow-window', compactLayout);
       report.status = 'passed'; return;
@@ -748,14 +860,19 @@ async function main() {
       await select(selectors.mode, 'subagent'); assert.equal((await choices()).model, models.subagent[1]);
       await send('请简短回复：retry-mode-fixture', 'error');
       await select(selectors.mode, 'advisor');
-      const count = await page.evaluate('window.__modeEvents.length'); await click('.retry-message');
-      await wait(() => page.evaluate(`window.__modeEvents.length>${count}`), 'Retried request'); assert.equal(await page.evaluate('window.__modeEvents.at(-1).type'), 'complete');
-      assert.equal(report.requests.at(-1).role, 'advisor'); assert.equal(report.requests.at(-1).model, models.advisor[0]);
+      const count = await page.evaluate('window.__modeEvents.length'); const requestCount = report.requests.length; await click('.retry-message');
+      await waitForTerminal(count, requestCount, 'Retried request'); assert.equal(await page.evaluate('window.__modeEvents.at(-1).type'), 'complete');
+      assert.equal(report.requests.at(-1).role, 'advisor'); assert.equal(report.requests.at(-1).model, models.advisor[1]);
       assert.equal((await choices()).mode, 'advisor');
+      const chat = await wait(async () => {
+        const saved = await savedChat();
+        const user = saved.messages.at(-2), assistant = saved.messages.at(-1);
+        return user?.content?.includes('retry-mode-fixture') && user.modelMode === 'advisor'
+          && assistant?.modelMode === 'advisor' && assistant.content && !assistant.error ? saved : false;
+      }, 'Retried message persisted');
       await switchChat('other-chat'); assert.equal((await choices()).mode, 'main');
       await switchChat('legacy-chat'); assert.equal((await choices()).mode, 'advisor');
-      await wait(async () => (await savedChat()).modelMode === 'advisor', 'Mode persisted');
-      const chat = await savedChat(); assert.equal(chat.messages.at(-2).modelMode, 'advisor'); assert.equal(chat.messages.at(-1).modelMode, 'advisor');
+      assert.equal(chat.messages.at(-2).modelMode, 'advisor'); assert.equal(chat.messages.at(-1).modelMode, 'advisor');
       return { retryRole: 'advisor', currentChatMode: 'advisor', currentSelectionUsed: true, independentChats: true };
     });
     await check('process-restart-keeps-mode-and-each-model-selection', async () => {
@@ -763,23 +880,39 @@ async function main() {
       for (const role of roles) { await select(selectors.mode, role); assert.equal((await choices()).model, models[role][1]); }
       return { restarted: true, restoredModes: 3, restoredModels: 3 };
     });
-    await check('unconfigured-mode-is-visible-and-cannot-send-to-another-service', async () => {
-      await page.evaluate('window.scodex.saveModelConnection(' + json({ ...config, advisorModel: '', advisorModels: [] }) + ')'); await reload();
-      await select(selectors.mode, 'main');
-      await select(selectors.mode, 'advisor'); assert.equal((await choices()).model, '');
-      assert.match(await page.evaluate('document.querySelector(".toast")?.textContent||""'), /模型3尚未配置/);
+    await check('unconfigured-current-mode-is-blocked-without-sending-to-another-service', async () => {
+      await select(selectors.mode, 'advisor');
+      await wait(async () => (await savedChat()).modelMode === 'advisor', 'Advisor mode saved before connection change');
+      await page.evaluate('window.scodex.saveModelConnection(' + json({ ...config, advisorModel: '', advisorModels: [], advisorRouteEnabled: true }) + ')'); await reload();
+      const loadedConnection = await wait(async () => {
+        const connection = await page.evaluate('window.scodex.getModelConnection()');
+        return connection?.advisorRouteEnabled === true && connection?.advisorModel === '' && connection?.advisorModels?.length === 0 ? connection : false;
+      }, 'Unconfigured advisor connection loaded');
+
+      const unconfigured = await wait(async () => {
+        const current = await choices();
+        return current.mode === 'advisor' && current.model === '' && current.preview === '选择模型' && current.models.length === 0 ? current : false;
+      }, 'Unconfigured advisor mode rendered');
+      assert.equal(unconfigured.mode, 'advisor'); assert.equal(unconfigured.model, '');
+      await openExecutionPicker();
+      assert.equal(await page.evaluate('[...document.querySelectorAll(".mc-quick-list button[data-mode=advisor]")].length'), 0);
+      await click('[aria-label="模型与执行选项"]');
       const before = report.requests.length; await input('请简短回复：未配置模式'); await click('[aria-label="发送消息"]');
-      assert.match(await page.evaluate('document.querySelector(".toast")?.textContent||""'), /模型3尚未配置/); assert.equal(report.requests.length, before);
+      await wait(() => page.evaluate('Boolean(document.querySelector(".model-connection-dialog[open]")?.querySelector(".mc-setup")?.getAttribute("aria-label") === "修复连接")'), 'Unconfigured mode opened the connection repair dialog');
+      assert.equal(report.requests.length, before, 'An unconfigured mode must not send a request to another service');
+      await click('[aria-label="关闭模型与连接"]');
+      await wait(() => page.evaluate('!document.querySelector(".model-connection-dialog[open]")'), 'Connection repair dialog closed');
       await select(selectors.mode, 'main');
       await wait(async () => (await savedChat()).modelMode === 'main', 'Mode saved before reload');
       await page.evaluate('window.scodex.saveModelConnection(' + json(config) + ')'); await reload();
-      return { unconfiguredHint: true, requestsSent: report.requests.length - before };
+      return { unavailableModeOmittedFromPicker: true, refusedWithoutRequest: true, restored: true };
     });
     await check('compact-layout-keyboard-and-narrow-window', compactLayout);
     report.status = 'passed';
   } catch (error) {
     report.status = 'failed'; report.failedStage = stage; report.error = error.stack; console.error(error); process.exitCode = 1;
-    if (page) report.failureState = await page.evaluate('({mode:document.querySelector(".composer-model-mode")?.value,model:document.querySelector(".composer-model-button")?.value,options:[...document.querySelectorAll(".composer-model-button option")].map(o=>o.value),activeChat:document.querySelector("[data-chat-id][aria-current=true]")?.dataset.chatId})').catch(() => null);
+    if (page) report.failureState = await page.evaluate('({modelPreview:document.querySelector(".composer-model-preview")?.textContent,executionPickerOpen:document.querySelector(".composer-execution-options")?.open,activeChat:document.querySelector("[data-chat-id][aria-current=true]")?.dataset.chatId,toast:document.querySelector(".toast")?.textContent||"",textareaValues:[...document.querySelectorAll("textarea")].map(e=>({label:e.getAttribute("aria-label"),value:e.value})),events:window.__modeEvents,bodyText:document.body.innerText.slice(-3000)})').catch(() => null);
+    try { const chat = await savedChat(); report.failureState.savedChat = { modelMode: chat?.modelMode, model: chat?.model, messages: (chat?.messages || []).map(({ role, content, error, modelMode, model }) => ({ role, content: String(content || "").slice(0, 500), error, modelMode, model })) }; } catch {}
   }
   finally {
     try { await quit(); report.processExited = true; } catch (error) { report.exitError = error.message; report.status = 'failed'; process.exitCode = 1; }

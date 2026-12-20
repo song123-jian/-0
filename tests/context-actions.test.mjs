@@ -4,7 +4,7 @@ import { createRequire } from 'node:module';
 import fs from 'node:fs/promises';
 import path from 'node:path';
 import os from 'node:os';
-import { applyConversationAction, forkChatRecord, newChatRecord, conversationText } from '../src/lib/conversation-actions.js';
+import { applyConversationAction, mergeConversationAction, forkChatRecord, newChatRecord, conversationText } from '../src/lib/conversation-actions.js';
 const require=createRequire(import.meta.url);
 const {normalizeLibrary}=require('../electron/conversations.cjs');
 const {normalizeProjects}=require('../electron/project-registry.cjs');
@@ -30,6 +30,32 @@ test('move/archive/delete select a valid current-project fallback and restore ke
 });
 test('fork into another project does not move the main selection or source',()=>{
  const l=fixture(),r=applyConversationAction(l,{type:'fork',id:l.activeId,value:'p2'},options);assert.equal(r.library.activeId,l.activeId);assert.equal(r.created.projectId,'p2');assert.equal(r.library.conversations.length,3);assert.equal(r.library.conversations[1],l.conversations[0]);
+});
+
+test('same-project moves keep identity and timestamps and three-image moves preserve the source history', () => {
+ const library = fixture(), source = library.conversations[0];
+ source.messages[0].images = [{ id: 'one' }, { id: 'two' }, { id: 'three' }];
+ const noop = applyConversationAction(library, { type: 'move', id: source.id, value: 'p1' }, options);
+ assert.equal(noop.changed, false);
+ assert.equal(noop.library, library);
+ const moved = applyConversationAction(library, { type: 'move', id: source.id, value: 'p2' }, options);
+ assert.equal(moved.library.conversations[0].messages, source.messages);
+ const ungrouped = applyConversationAction(moved.library, { type: 'move', id: source.id, value: '' }, options);
+ assert.equal(ungrouped.library.conversations[0].messages[0].images.length, 3);
+});
+
+test('committing a saved action preserves messages and selection changed by concurrent work', () => {
+ const before = fixture(), id = before.conversations[0].id;
+ const result = applyConversationAction(before, { type: 'move', id, value: 'p2' }, options);
+ const current = structuredClone(before);
+ current.activeId = current.conversations[1].id;
+ current.conversations[1].messages.push({ id: 'new', role: 'assistant', content: '并行新回复' });
+ current.conversations[0].draft = '原有草稿';
+ const merged = mergeConversationAction(current, before, result);
+ assert.equal(merged.activeId, current.activeId);
+ assert.equal(merged.conversations[1].messages.at(-1).content, '并行新回复');
+ assert.equal(merged.conversations[0].draft, '原有草稿');
+ assert.equal(merged.conversations[0].projectId, 'p2');
 });
 test('project metadata survives save/reload and invalid archived timestamps are dropped',()=>{
  const p=normalizeProjects([{id:'p',name:'中文',path:path.resolve(os.tmpdir(),'scodex-project'),pinned:true,unread:true,archivedAt:'2026-10-25T00:00:00Z'}]);assert.equal(p[0].pinned,true);assert.equal(p[0].unread,true);assert.equal(p[0].archivedAt,'2026-10-25T00:00:00Z');assert.deepEqual(normalizeProjects(JSON.parse(JSON.stringify(p))),p);assert.equal(normalizeProjects([{...p[0],archivedAt:'bad'}])[0].archivedAt,null);

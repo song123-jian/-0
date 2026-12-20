@@ -36,7 +36,7 @@ async function main() {
     node.click(); return true;
   })()`), 'click ' + selector, 8000);
   const counts = () => client.evaluate(`(() => ({
-    project: document.querySelectorAll('[data-project-id="alpha"] + .reference-project-chats [data-project-chat-id]').length,
+    project: document.querySelectorAll('#sidebar-project-alpha [data-project-chat-id]').length,
     recent: document.querySelectorAll('.recent-list:not(.project-list) .recent-item').length
   }))()`);
   const saved = async () => JSON.parse(await fs.readFile(historyPath, 'utf8'));
@@ -370,7 +370,10 @@ async function main() {
     const origin = await client.evaluate('performance.timeOrigin'); await client.command('Page.reload');
     await wait(() => client.evaluate(`performance.timeOrigin !== ${origin} && Boolean(document.querySelector(${json(fresh)}) && !document.querySelector(${json(fresh)}).disabled)`), 'Model settings loaded');
 
-    await click(fresh); await click(projectChip); await button(`${projectMenu} button`, 'Beta');
+    await click(fresh);
+    await wait(() => client.evaluate(`document.activeElement?.matches(${json(input)}) && Boolean(document.querySelector(${json(projectChip)}))`), 'New chat input focus before opening the project list');
+    await click(projectChip);
+    await button(`${projectMenu} button`, 'Beta');
     await wait(() => client.evaluate(`document.querySelector('[aria-label="更改权限"]').textContent === '完全访问'`), 'Selected project permission label');
     assert.equal((await state()).policy.sandboxMode, 'workspace-write');
     await fill(input, 'PROJECT_SCOPE: 请读取 scope.txt 并核对范围。');

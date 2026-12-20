@@ -4,12 +4,13 @@ const { normalizeQuestionAnswers } = require('./input-question.cjs');
 const { normalizeSourceReference } = require('./message-files.cjs');
 const { continuationSource } = require('./chat-continuation.cjs');
 const { assertReplayTarget, isForkableAnswer } = require('./conversation-turns.cjs');
+const { relativePath } = require('./delivery-policy.cjs');
 
 function validateWindowAction(record, input) {
   if (!input || typeof input.type !== 'string') throw Error('窗口操作无效。');
   const type = input.type, snapshot = record.snapshot;
   if (!snapshot?.available) throw Error('此项目或聊天已不可用。');
-  const common = ['focus'], chat = ['send','continue','stop','approval','answer-question','draft','execution','file','source-reference','edit-message','retry-message','fork','reply','change-details','change-undo'], project = ['new-chat','open-chat'];
+  const common = ['focus'], chat = ['send','continue','stop','approval','answer-question','draft','execution','file','source-reference','edit-message','retry-message','fork','reply','change-details','change-undo','delivery-result'], project = ['new-chat','open-chat'];
   if (![...common, ...(record.kind === 'chat' ? chat : project)].includes(type)) throw Error('此窗口不允许该操作。');
   if (['send','draft','edit-message'].includes(type) && (typeof input.text !== 'string' || input.text.length > 64000 || input.text.includes('\0'))) throw Error('请输入64000字符以内的文本。');
   if (type === 'continue' && (!input.messageId || !continuationSource('', snapshot.chat?.messages, input.messageId))) throw Error('此任务已变化。');
@@ -29,6 +30,13 @@ function validateWindowAction(record, input) {
   if (type === 'source-reference') {
     if (!snapshot.chat?.messages.some(message => message.id === input.messageId)) throw Error('此源码引用不属于当前聊天。');
     return { type, messageId: input.messageId, reference: normalizeSourceReference(input.reference) };
+  }
+  if (type === 'delivery-result') {
+    const message = snapshot.chat?.messages.find(item => item.id === input.messageId && !item.pending);
+    if (!relativePath(input.path) || !message?.delivery?.artifacts?.some(file => file.path === input.path)) {
+      throw Error('该产物不属于此轮交付。');
+    }
+    return { type, messageId: message.id, path: input.path };
   }
   if (type === 'file' && !snapshot.chat?.messages.some(m => m.operations?.some(o => o.path === input.path))) throw Error('此文件不在当前操作记录中。');
   return { type, ...(['send', 'draft', 'edit-message'].includes(type) && typeof input.text === 'string' ? { text: input.text } : {}),
@@ -105,7 +113,7 @@ function createWorkspaceWindows({ app, BrowserWindow, ipcMain, getMainWindow, re
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { pending.delete(requestId); reject(Error('主工作台响应超时，请回到主窗口检查任务状态。')); }, 10 * 60 * 1000);
       pending.set(requestId, { record, resolve, reject, timer });
-      if (['focus', 'new-chat', 'source-reference'].includes(action.type)) { getMainWindow()?.show(); getMainWindow()?.focus(); }
+      if (['focus', 'new-chat', 'source-reference', 'delivery-result'].includes(action.type)) { getMainWindow()?.show(); getMainWindow()?.focus(); }
       mainEvent('workspace-window:action-request', { requestId, kind: record.kind, id: record.id, action });
     });
   });

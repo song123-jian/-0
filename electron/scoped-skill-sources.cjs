@@ -3,6 +3,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const { createHash } = require('node:crypto');
+const { readSkillManifest } = require('./skill-package.cjs');
 const key = value => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
 const LIMIT = 128;
 const SKIP = /^(?:node_modules|cache|dist|release|secrets|backups?)$/i;
@@ -76,13 +77,23 @@ async function listScopedSkillSources(sources, { guard = async () => {}, authori
           const entry = await readHeader(file);
           if (entry === null) continue;
           const { header, manifestIdentity } = entry;
+          const manifest = await readSkillManifest(file, { includeContent: false }).catch(() => null);
+          if (!manifest || manifest.manifestIdentity !== manifestIdentity) continue;
           const relative = path.relative(root, file).replaceAll(path.sep, '/');
-          const name = field(header, 'name') || bounded(path.basename(directory));
+          const name = manifest?.name || field(header, 'name') || bounded(path.basename(directory));
           rows.push({ id: prefix + ':' + createHash('sha256').update(relative).digest('hex').slice(0, 20),
-            name, displayName: field(header, 'name_zh'), description: field(header, 'description'),
-            requiredMcp: field(header, 'mcp').replace(/^\[|\]$/g, '').replace(/["']/g, ''),
+            name, displayName: manifest?.displayName || field(header, 'name_zh'), description: manifest?.description || field(header, 'description'),
+            shortDescription: manifest.shortDescription || '',
+            requiredMcp: (manifest?.requiredMcp || field(header, 'mcp').replace(/^\[|\]$/g, '')).replace(/["']/g, ''),
+            defaultPrompt: manifest?.defaultPrompt || '', allowImplicitInvocation: manifest?.allowImplicitInvocation !== false,
+            policyProducts: manifest?.policyProducts || [], dependencies: manifest?.dependencies || [],
+            metadataPath: manifest?.metadataPath || '', metadataPresent: Boolean(manifest?.metadataPresent), metadataIssue: manifest?.metadataIssue || '',
+            metadataHash: manifest.metadataHash || '',
+            interfaceIcon: manifest?.interfaceIcon || '', brandColor: manifest?.brandColor || '',
             source: relative, absolutePath: file, sourceRoot: root, sourceIdentity, manifestIdentity, originScope: source.scope,
-            sourceLabel: source.scope === 'temporary' ? '本轮添加的文件夹' : '当前项目登记目录' });
+            sourceLabel: source.scope === 'temporary' ? '本轮添加的文件夹'
+              : source.scope === 'generated-learning' ? '本机学习技能'
+                : '当前项目登记目录' });
         }
       }
     }
@@ -93,6 +104,7 @@ async function listScopedSkillSources(sources, { guard = async () => {}, authori
 }
 
 function availabilityForSkill(skill, servers, { readOnly = false, allowed = true } = {}) {
+  if (skill.metadataIssue) return skill.metadataIssue;
   const required = [...new Set(String(skill.requiredMcp || '').split(',').map(x => x.trim().toLowerCase()).filter(Boolean))];
   if (!required.length) return '';
   if (!allowed) return '当前权限不允许调用所需的外部工具。';

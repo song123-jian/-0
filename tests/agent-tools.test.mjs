@@ -280,6 +280,17 @@ test('command capture does not run for rejected permissions or invalid input', a
   assert.equal(captures, 0);
 });
 
+test('command capture forwards tracked write paths only through operation activity', async t => {
+  const { tools } = await fixture(t, { commandCapture: async () => ({
+    ok: true, exitCode: 0, output: '已核对写入', trackedWritePaths: ['notes/中文.txt'],
+  }) });
+  const result = await tools.execute('run_command', { command: 'echo tracked', cwd: '.' });
+  assert.deepEqual(result.activity.trackedWritePaths, ['notes/中文.txt']);
+  assert.equal(result.trackedWritePaths, undefined);
+  assert.equal(result.activity.exitCode, 0);
+  assert.equal(result.output, '已核对写入');
+});
+
 test('assigned edit agents expose run_command with real output and shared command capture', async t => {
   let captures = 0; const authorized = [];
   const { root, tools } = await fixture(t, {

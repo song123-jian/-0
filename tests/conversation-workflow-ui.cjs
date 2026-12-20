@@ -181,8 +181,9 @@ async function checkOfficePlan() {
     await wait(() => page.evaluate('document.querySelector(".composer-attachment-list")?.textContent.includes("盘点资料.md")'), 'Source attached');
     const file = '盘点-' + variant + '.docx';
     await submit(`先规划根据附件生成办公文档 ${file} [DOCX-${variant}]`); await settled();
-    const review = await wait(() => page.evaluate('document.querySelector(".plan-review")?.innerText'), 'Read-only plan and output summary');
-    for (const value of [workspace, file, '盘点资料.md']) assert.ok(review.includes(value), review);
+    const review = await wait(() => page.evaluate('document.querySelector(".plan-review")?.innerText'), 'Read-only plan and source summary');
+    for (const value of [workspace, '盘点资料.md']) assert.ok(review.includes(value), review);
+    assert.ok(!review.includes(file), review);
     return path.join(workspace, file);
   };
   const approve = async (file, allowed) => {

@@ -2,9 +2,10 @@ import React from 'react';
 import { LoaderCircle } from 'lucide-react';
 import modeDefinitions from '../../electron/model-modes.cjs';
 import routing from '../../electron/architecture-routing.cjs';
+import { routeNames } from '../lib/model-center.js';
 
 const { MODEL_MODES, labelForMode, modeField } = modeDefinitions;
-const { ARCHITECTURE_NAMES, ARCHITECTURE_OPTIONS, architectureProfiles } = routing;
+const { ARCHITECTURE_NAMES, architectureProfiles } = routing;
 const resumeLabel = { passed: '完成原任务', failed: '续接后未通过', 'no-tool': '未建立断点', unavailable: '未取得断点' };
 const latency = value => Number.isFinite(value) ? value + ' ms' : '—';
 
@@ -27,17 +28,13 @@ export function ArchitectureRoutingSettings({ form, update, disabled, working, o
   };
   return <section className="model-address-manager" aria-labelledby="architecture-settings-title">
     <h3 id="architecture-settings-title">模型路由标记与任务对比</h3>
-    <p>「默认（不指定用途）」不保存该模型的显式路线标记；「通用对话与办公」保存为显式 app-server 标记，普通聊天仍沿用 Scodex App Server 的同一执行链，并在自动选路同等条件下优先于默认项。「代码与工具」和「翻译与摘要」只把已配置模型标为相应任务的优先候选。</p>
+    <p>「默认」不保存该模型的显式路线标记；「通用对话与办公」保存为显式 app-server 标记，普通聊天仍沿用 Scodex App Server 的同一执行链，并在自动选路同等条件下优先于默认项。「代码与工具」和「翻译与摘要」只把已配置模型标为相应任务的优先候选。</p>
     <p>在线保存或单改标记不会更换模型、服务地址或 API 协议。自动选路只使用已启用、已配置模型、服务地址和有效凭据的在线候选；带合格原文的附件翻译／摘要可进入文本任务，文件写入、命令执行和代码交付进入代码与工具任务。没有合适候选时保留当前模型。</p>
     <p>在聊天中选「自动选路」只影响新请求；选「按模型配置」或手动标记时保持所选连接。图片请求、已绑定实施通道和断点续接不会被自动改选。</p>
-    <div className="model-field">
-      <label><input type="checkbox" checked={form.architectureRoutingEnabled === true}
-        onChange={event => update({ architectureRoutingEnabled: event.target.checked })} />对未手动指定的聊天默认启用自动选路</label>
-    </div>
     {profiles.map(profile => <div className="model-field" key={profile.mode}>
       <label htmlFor={'architecture-' + profile.mode}>{labelForMode(profile.mode)} · {profile.model} 的路由标记</label>
       <select id={'architecture-' + profile.mode} value={profile.type} onChange={event => changeArchitecture(profile, event.target.value)}>
-        {ARCHITECTURE_OPTIONS.map(({ value, label }) => <option key={value} value={value}>{label}</option>)}
+        {Object.entries(routeNames).map(([value, label]) => <option key={value} value={value}>{label}</option>)}
       </select>
     </div>)}
     <p>任务对比向每条已保存路线发送相同的代码、翻译摘要、通用问答和办公数据样例。代码质量按用例通过数计算；其他任务记录是否通过及响应时延。旧版对比记录没有通用／办公样例时仍可继续使用。时延从执行开始计到首段可见正文和本次响应结束，多段流式正文显示字符/秒。</p>

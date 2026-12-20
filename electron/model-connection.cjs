@@ -15,7 +15,7 @@ const { normalizeArchitectureSettings, architectureProfiles } = require('./archi
 const { benchmarkArchitectureProfile } = require('./model-task-benchmark.cjs');
 const { normalizeRoleProfile, normalizeRoleProfiles, validProjectId } = require('./role-collaboration.cjs');
 const connectionProtocol = (config, mode = 'main') => apiProtocol(config[modeField(mode, 'apiProtocol')] || 'chat');
-const { normalizeDirectory, normalizeProxyAddress, serviceFor, directoryFields } = require('./model-directory.cjs');
+const { normalizeDirectory, normalizeProxyAddress, serviceFor, directoryFields, legacyDirectory } = require('./model-directory.cjs');
 const EFFORTS = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const EXTRA_MODES = MODEL_MODES.slice(3).map(mode => mode.id);
 const DEFAULT_CONNECTION = {
@@ -308,7 +308,15 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
     });
     return entries.length ? { version: saved.version, finishedAt: saved.finishedAt, entries } : null;
   };
-  const publicState = () => ({ ...state.config, roleProfiles: normalizeRoleProfiles(roleProfiles), roleProfilesRevision, roleProfileError: roleReadError,
+  const verifiedVision = new Map();
+  const visionProfile = (config, mode, model) => ({ mode, model,
+    type: config.modelArchitectures?.[mode]?.type || 'current' });
+  function visionModels() {
+    return Object.fromEntries(architectureProfiles(state.config, { requireCredential: false }).flatMap(profile =>
+      verifiedVision.get(profile.mode) === comparisonKey(state.config, visionProfile(state.config, profile.mode, profile.model))
+        ? [[profile.mode, profile.model]] : []));
+  }
+  const publicState = () => ({ ...state.config, visionModels: visionModels(), roleProfiles: normalizeRoleProfiles(roleProfiles), roleProfilesRevision, roleProfileError: roleReadError,
     architectureBenchmark: architectureComparison(), ...Object.fromEntries(EXTRA_MODES.map(mode => [
     ['has' + mode[0].toUpperCase() + mode.slice(1) + 'Credential', Boolean(hasChannelKey(state.config, mode))],
     [mode + 'CredentialSource', hasStoredChannelKey(state.config, mode) ? 'Windows 加密凭据' : hasChannelKey(state.config, mode) ? '跟随模型1凭据' : ''],
@@ -438,6 +446,20 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
   };
   const service = {
     async get() { await ensure(); return publicState(); },
+    async readServiceKey(input = {}) {
+      if (!input || typeof input !== 'object' || Array.isArray(input)) throw Error('连接引用无效，请重新载入后再操作。');
+      await ensure();
+      await queue;
+      if (readError) throw Error(readError);
+      const directory = state.config.directory || legacyDirectory(state.config);
+      const target = directory.services.find(item => item.id === input.serviceId);
+      const entry = target && vaultEntry(target);
+      if (!target || target.baseUrl !== input.baseUrl || !entry?.revision
+        || entry.revision !== input.keyRevision || input.revision !== (state.revision || 0)) {
+        throw Error('连接或密钥已变化，请重新载入后再操作。');
+      }
+      return serviceKey(target);
+    },
     saveRoleProfile({ projectId = '', profile, revision } = {}) {
       const operation = queue.then(async () => {
         await ensure();
@@ -655,6 +677,8 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
         const trial = input?.verifyForSave && config.directory && !verifyTools && !detectEfforts && !input.checkCompact && !input.checkVision
           ? serviceFor(config.directory, profile) : null;
         if (trial) invalidateServiceVerifications(trial.id);
+        const visionSignature = input?.checkVision && !supplied?.trim() && comparisonKey(config, visionProfile(config, profile, model));
+        if (visionSignature && verifiedVision.get(profile) === visionSignature) verifiedVision.delete(profile);
         const key = await keyFor(config, supplied, profile);
         const endpoint = baseUrl + '/chat/completions';
         const proxyUrl = config.directory ? serviceFor(config.directory, profile).proxyUrl || '' : '';
@@ -670,7 +694,12 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
           const result = await runConnectionTask({ connection: { endpoint, model, apiKey: key, apiProtocol: connectionProtocol(config, profile),
             retryLimit: 0, maxOutputTokens: 256 }, messages: [{ role: 'user', content }], maxRounds: 1, signal: controller.signal,
             compactOnly: Boolean(input.checkCompact), onNativeCompaction: event => { engine = event.stage; }, emit: () => {}, fetchImpl: measuredFetch });
-          if (input.checkVision && !/^(红色?|red)[。.!！]?$/i.test(result.text.trim())) throw Error('图片样例识别结果不符。');
+          if (input.checkVision) {
+            if (!/^(红色?|red)[。.!！]?$/i.test(result.text.trim())) throw Error('图片样例识别结果不符。');
+            if (visionSignature && visionSignature === comparisonKey(state.config, visionProfile(state.config, profile, model))) {
+              verifiedVision.set(profile, visionSignature);
+            }
+          }
           if (input.checkCompact && !engine) throw Error('压缩未生成可用检查点。');
           return { status: 'succeeded', engine, latencyMs: Date.now() - started };
         }

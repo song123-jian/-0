@@ -70,8 +70,8 @@ function toCodexConfigArguments(value) {
 }
 
 function modelResponsePreferences(value) {
-  const { outputDetail, reasoningSummary } = normalizeAgentSettings(value);
-  return { outputDetail, reasoningSummary };
+  const { webSearch, outputDetail, reasoningSummary } = normalizeAgentSettings(value);
+  return { webSearch, outputDetail, reasoningSummary };
 }
 
 function outputDetailInstruction(detail) {

@@ -252,6 +252,22 @@ test('an App Server implementation replaces unsupported final drafts, verifies t
   assert.equal(operations.filter(op => op.status === 'deferred' && op.deferredReason === 'duplicate').length, 2);
 });
 
+test('App Server does not count a successful read-only command as implementation', { timeout: 25_000 }, async t => {
+  const options = await implementationFixture(t);
+  const operations = [];
+  const gateway = await fixture(t, (res, _body, index) => index === 1
+    ? finishCall(res, 'read_only_command', 'run_command', { command: 'echo READ_ONLY_PROBE', cwd: '.', timeout_ms: 15_000 })
+    : finishText(res, 'UNSUPPORTED_IMPLEMENTATION'));
+  await assert.rejects(getEngine()(gateway.options(1, { ...options,
+    emit: event => { if (event.type === 'operation') operations.push(event.operation); },
+  })), /实施请求没有成功执行实施操作/u);
+  const completed = operations.filter(operation => operation.status === 'succeeded');
+  assert.deepEqual(completed.map(operation => operation.name), ['run_command']);
+  assert.match(completed[0].output, /READ_ONLY_PROBE/u);
+  assert.ok(gateway.requests.some(request => /实际实施/u.test(request.body.messages.at(-1)?.content || '')));
+  await assert.rejects(fs.access(path.join(options.workspaceRoot, 'result.cjs')), { code: 'ENOENT' });
+});
+
 test('an App Server implementation cannot report verified success when the model omits verification', { timeout: 30_000 }, async t => {
   const options = await implementationFixture(t);
   const gateway = await fixture(t, (res, _body, index) => index === 1

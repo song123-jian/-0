@@ -3,14 +3,15 @@ const resultTools = new Set([
   'artifact_image', 'spreadsheet_edit', 'image_edit',
 ]);
 
-const isResultWrite = operation => operation.status === 'succeeded' && resultTools.has(operation.name);
+const isResultWrite = operation => operation.status === 'succeeded' && operation.replayed !== true
+  && resultTools.has(operation.name?.replace(/^(?:subagent\.|takeover_|independent_)+/u, ''));
 
 export function hasTaskResultEvidence(messages) {
   return taskChangeIds(messages).length > 0 || messages.some(message => message.role === 'assistant'
     && message.operations?.some(operation => isResultWrite(operation) && typeof operation.path === 'string' && operation.path.length > 0));
 }
 
-function taskFile(workspaceRoot, value) {
+export function taskFile(workspaceRoot, value) {
   if (typeof workspaceRoot !== 'string' || typeof value !== 'string' || value.length > 4096) return null;
   const windows = /^[a-z]:[\\/]/i.test(workspaceRoot);
   if (!windows && !/^\/(?!\/)/.test(workspaceRoot)) return null;
@@ -28,12 +29,20 @@ function taskFile(workspaceRoot, value) {
   return { path: windows ? path.replaceAll('/', '\\') : path, relative, name: segments.at(-1), key: keyOf(relative) };
 }
 
+export function checkDeliveryFile(grant, file, root) {
+  if (!grant?.selectedPath) throw Error('目标已不是文件。');
+  if (!file.receipt) return;
+  if (taskFile(root, grant.selectedPath)?.key !== file.key || grant.size !== file.receipt.size || grant.mtimeMs !== file.receipt.mtimeMs) {
+    throw Error('交付文件已变化。可在全部结果中核对当前文件。');
+  }
+}
+
 export function taskChangeIds(messages) {
   return [...new Set(messages.filter(message => message.role === 'assistant' && !message.pending)
     .map(message => message.fileChanges?.id).filter(id => typeof id === 'string' && /^[0-9a-f-]{36}$/i.test(id)))];
 }
 
-export function collectTaskResults(messages, summaries, workspaceRoot) {
+export function collectTaskResults(messages, summaries, workspaceRoot, { turnId } = {}) {
   const files = new Map();
   const record = (path, kind, stamp, changeId) => {
     const file = taskFile(workspaceRoot, path);
@@ -42,9 +51,9 @@ export function collectTaskResults(messages, summaries, workspaceRoot) {
     if (kind !== 'deleted') files.set(file.key, { ...file, kind, stamp, ...(changeId && { changeId }) });
   };
   for (const message of messages) {
-    if (message.role !== 'assistant') continue;
+    if (message.role !== 'assistant' || turnId && message.id !== turnId) continue;
     const summary = message.pending ? null : summaries.get(message.fileChanges?.id);
-    if (summary?.undone) continue;
+    if (summary?.undone || turnId && summary?.undoPending) continue;
     for (const operation of message.operations || []) {
       if (isResultWrite(operation)) {
         record(operation.path, 'written', operation.id || operation.endedAt || message.id);
@@ -54,5 +63,10 @@ export function collectTaskResults(messages, summaries, workspaceRoot) {
       if (['added', 'modified', 'deleted'].includes(file.kind)) record(file.path, file.kind, summary.id || message.id, summary.undoPending ? undefined : summary.id);
     }
   }
-  return [...files.values()].reverse();
+  const results = [...files.values()].reverse();
+  if (!turnId) return results;
+  const delivery = messages.find(message => message.id === turnId)?.delivery;
+  if (!delivery) return results;
+  const declared = new Map(delivery.artifacts.map(receipt => [taskFile(workspaceRoot, receipt.path)?.key, receipt]));
+  return results.filter(file => declared.has(file.key)).map(file => ({ ...file, receipt: declared.get(file.key) }));
 }

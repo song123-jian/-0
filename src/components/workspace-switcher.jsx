@@ -1,7 +1,7 @@
 import React, { useEffect, useRef, useState } from 'react';
 import { Check, ChevronDown, FolderClosed, MessageSquare } from 'lucide-react';
 
-export function WorkspaceSwitcher({ icon, projects = [], activeId, disabled, onSelect }) {
+export function WorkspaceSwitcher({ projects = [], activeId, disabled, onSelect }) {
   const [position, setPosition] = useState(null);
   const [switching, setSwitching] = useState(false);
   const root = useRef(null);
@@ -47,7 +47,7 @@ export function WorkspaceSwitcher({ icon, projects = [], activeId, disabled, onS
         if (open) { close(true); return; }
         const rect = trigger.current.getBoundingClientRect();
         setPosition({ left: Math.round(rect.left), top: Math.round(rect.bottom + 5) });
-      }}><img className="brand-logo" src={icon} alt="" /><strong>Scodex</strong><ChevronDown size={12} /></button>
+      }}><FolderClosed size={18} aria-hidden="true" /><strong>{options.find(option => option.id === activeId)?.name || '工作区'}</strong><ChevronDown size={12} /></button>
     {open && <div className="reference-app-menu-content" id="workspace-switcher" role="dialog" aria-label="切换工作区"
       ref={menu} style={{ ...position, '--workspace-switch-top': `${position.top}px` }} aria-busy={switching}>
       <div className="workspace-switch-caption">工作区</div>

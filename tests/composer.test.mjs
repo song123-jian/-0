@@ -4,6 +4,7 @@ import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
 import { createRequire } from 'node:module';
+import { libraryWithComposerDraft } from '../src/lib/composer-draft.js';
 import { chatContextExcerpt, chatSearchPattern } from '../src/lib/chat-search.js';
 const require = createRequire(import.meta.url);
 const { searchWorkspace } = require('../electron/workspace-search.cjs');
@@ -46,6 +47,42 @@ test('conversation goals survive save/load without silent truncation and default
   assert.equal(normalizeLibrary({ conversations: [{ goal: {} }] }).conversations[0].goal, '');
   for (const goal of ['a'.repeat(2100), '🚀'.repeat(4000), '🚀'.repeat(4001)]) {
     assert.equal(normalizeLibrary({ conversations: [{ goal }] }).conversations[0].goal, goal);
+  }
+});
+
+test('local snapshots always replace or clear a stale draft without mutating history', () => {
+  const stale = { text: '重开时的内容', goal: '旧目标', projectId: 'old' };
+  const original = { activeId: null, conversations: [], composerDraft: stale };
+  const live = { draft: '保留新草稿', goal: '新目标', projectId: 'alpha', planMode: true,
+    attachments: [{ name: 'private' }], goalRun: { status: 'running' } };
+  const current = libraryWithComposerDraft(original, live);
+  assert.equal(current.conversations, original.conversations);
+  assert.equal(original.composerDraft, stale);
+  assert.deepEqual(JSON.parse(JSON.stringify(current.composerDraft)), {
+    text: live.draft, goal: live.goal, projectId: live.projectId, planMode: true,
+  });
+  for (const draft of [null, { draft: '  ', goal: '' }]) {
+    assert.equal(normalizeLibrary(libraryWithComposerDraft(original, draft)).composerDraft, undefined);
+  }
+  assert.equal(libraryWithComposerDraft(null, live), null);
+});
+
+test('a goal-only composer draft survives reload without creating a chat or restoring a running task', () => {
+  for (const text of ['', '  待发送的正文 🚀  ']) {
+    const goal = '保存项目目标，等我继续';
+    const library = normalizeLibrary({ activeId: null, conversations: [], composerDraft: {
+      text, goal, projectId: 'alpha', goalRun: { status: 'running' }, attachments: ['not persisted'],
+    } });
+    assert.equal(library.composerDraft.text, text);
+    assert.equal(library.composerDraft.goal, goal);
+    assert.equal(library.composerDraft.projectId, 'alpha');
+    assert.equal(library.composerDraft.goalRun, undefined);
+    assert.equal(library.composerDraft.attachments, undefined);
+    assert.deepEqual(library.conversations, []);
+    assert.deepEqual(normalizeLibrary(JSON.parse(JSON.stringify(library))), library);
+  }
+  for (const goal of [null, {}, '   ', '']) {
+    assert.equal(normalizeLibrary({ conversations: [], composerDraft: { text: '', goal } }).composerDraft, undefined);
   }
 });
 

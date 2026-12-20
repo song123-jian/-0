@@ -15,10 +15,10 @@ const { hasAppServer } = require('./app-server-ui-process.cjs');
 // bundled CLI preview without requiring that preview from the formal route.
 const requireBundledAppServer = process.env.SCODEX_TEST_REQUIRE_BUNDLED_APP_SERVER === '1';
 
-const [, , exeArg, reportArg] = process.argv;
+const [, , exeArg, reportArg, expectedVersion] = process.argv;
 assert.ok(exeArg && reportArg, 'Expected formal executable and report path');
 const executable = path.resolve(exeArg);
-const { version } = require('../package.json');
+const version = expectedVersion || require('../package.json').version;
 const key = randomUUID();
 const json = JSON.stringify;
 const now = new Date().toISOString();
@@ -166,10 +166,11 @@ async function close() {
   const { child, page } = launch;
   try {
     if (child && child.exitCode === null && child.signalCode === null && page) {
-      await page.evaluate(`Promise.all([...document.querySelectorAll('.assistant-message[data-message-id]')]
-        .filter(node => node.querySelector('.message-progress[data-state="running"]'))
-        .map(node => window.scodex.cancelMessage(node.dataset.messageId)))`);
-      await wait(() => page.evaluate('!document.querySelector(\'[aria-label="停止生成"]\')'), 'Pending fixture task stopped before quit', 15000);
+      await page.evaluate(`(() => {
+        document.querySelector('button[aria-label="停止生成"]:not(:disabled)')?.click();
+        return true;
+      })()`).catch(() => {});
+      await wait(() => page.evaluate('!document.querySelector(\'[aria-label="停止生成"]\')'), 'Pending fixture task stopped before quit', 15000).catch(() => {});
       await page.evaluate('void window.scodex.quitApp().catch(()=>{})').catch(() => {});
       await wait(() => child.exitCode !== null || child.signalCode !== null, 'Test profile quit', 15000);
       assert.equal(child.exitCode, 0);
@@ -219,7 +220,21 @@ async function selectChat(test) {
   assert.equal(scope.project, 'resume');
   assert.equal(path.normalize(scope.workspace), path.join(fixture, 'workspace'));
 }
+async function showOperation(page, name, status) {
+  const scope = '.assistant-message:last-of-type';
+  const row = 'details[data-operation-name=' + json(name) + '].' + status;
+  const selector = scope + ' ' + row;
+  const group = scope + ' details[data-group="steps"]:has(' + row + ')';
+  await wait(() => page.evaluate(`Boolean(document.querySelector(${json(selector)}))`), 'Rendered operation ' + name + ' (' + status + ')');
+  for (const details of [scope + ' .assistant-activity', group]) {
+    const summary = details + ':not([open]) > summary';
+    if (await page.evaluate(`Boolean(document.querySelector(${json(summary)})?.checkVisibility())`)) await click(page, summary);
+  }
+  await wait(() => page.evaluate(`document.querySelector(${json(selector + ' > summary')})?.checkVisibility()`), 'Operation visible ' + name);
+  return selector;
+}
 async function verifyChat(page, test) {
+  await showOperation(page, 'run_command', 'deferred');
   const context = await page.evaluate(`(() => ({
     user: [...document.querySelectorAll('.user-message .user-message-content')].map(node=>node.innerText),
     assistant: [...document.querySelectorAll('.assistant-message')].map(node=>node.innerText),
@@ -237,12 +252,14 @@ async function timingSnapshot(page) {
   return page.evaluate(`(() => {
     const transcript = document.querySelector('.assistant-transcript');
     const progress = transcript?.querySelector('.message-progress');
+    const completion = document.querySelector('.assistant-message .answer-time');
+    if (!progress && completion) return { count: 1, state: 'complete', atTop: false, text: completion.textContent, time: completion.dateTime };
     return progress ? { count: transcript.querySelectorAll('.message-progress').length, state: progress.dataset.state,
       atTop: transcript.firstElementChild === progress, text: progress.innerText, time: progress.querySelector('time')?.dateTime } : null;
   })()`);
 }
 async function foldWithPointerAndKeyboard(page) {
-  const selector = 'details[data-group="steps"]';
+  const selector = 'details[data-group="steps"]:has(details[data-operation-name="run_command"].deferred)';
   await wait(() => page.evaluate(`Boolean(document.querySelector(${json(selector)}))`), 'Operation disclosure visible');
   const initial = await page.evaluate(`document.querySelector(${json(selector)}).open`);
   const point = await page.evaluate(`(() => {
@@ -261,7 +278,8 @@ async function exercise(page, test, workspace) {
   const { windowKind, id, prompt, partial, final, file, draft } = test;
   await type(page, composer(windowKind), prompt);
   await click(page, controls(windowKind, '发送消息'));
-  await wait(() => page.evaluate(`document.querySelector('.assistant-message .agent-operation-group .agent-operation-title')?.innerText.includes('命令')`), 'Tool operation group has readable progress prose');
+  const command = await showOperation(page, 'run_command', 'succeeded');
+  assert.match(await page.evaluate(`document.querySelector(${json(command + ' > summary')}).getAttribute('aria-label')`), /^已运行/u);
   await wait(() => page.evaluate(`document.querySelector('.assistant-message')?.innerText.includes(${json(partial)})`), 'Visible partial response');
   assert.equal(await fs.readFile(path.join(workspace, file), 'utf8'), exactFile);
   await type(page, composer(windowKind), draft);
@@ -294,7 +312,10 @@ async function exercise(page, test, workspace) {
   } else await click(page, continuation, true);
   const complete = await wait(() => page.evaluate(`(() => {
     const all = [...document.querySelectorAll('.assistant-message .message-progress')];
-    return all.length===1 && ['complete','failed'].includes(all.at(-1).dataset.state) ? {state:all.at(-1).dataset.state, error:document.querySelector('.message-error')?.innerText} : null;
+    if (all.at(-1)?.dataset.state === 'failed') return { state: 'failed', error: document.querySelector('.message-error')?.innerText };
+    const answer = document.querySelector('.assistant-message');
+    if (!document.querySelector(${json(controls(windowKind, '停止生成'))}) && answer?.innerText.includes(${json(final)})) return { state: 'complete' };
+    return null;
   })()`), 'Completed continued response', 40000);
   assert.equal(complete.state, 'complete', errors[0] || complete.error);
   assert.equal(test.requests.length, 7);
@@ -313,8 +334,9 @@ async function exercise(page, test, workspace) {
   assert.ok(after.messages[1].elapsedMs <= stopped.elapsedMs + Date.now() - resumedAt + 1000, 'Paused time is excluded');
   for (const operation of stopped.operations) assert.deepEqual(after.messages[1].operations.find(item => item.id === operation.id), operation);
   const settled = await timingSnapshot(page);
-  assert.equal(settled.atTop, true); assert.equal(settled.count, 1); assert.equal(settled.state, 'complete');
-  assert.match(settled.text, /完成于/);
+  assert.equal(settled?.count, 1);
+  assert.equal(settled.state, 'complete');
+  assert.equal(settled.time, after.messages[1].finishedAt);
   await foldWithPointerAndKeyboard(page);
   await click(page, '.task-file-changes .task-changes-view');
   const visibleDiff = await wait(() => page.evaluate(`(() => {
@@ -327,20 +349,38 @@ async function exercise(page, test, workspace) {
   checks.push({ name: test.kind, status: '成功', userMessages: 1, assistantMessages: 1, replyId: stopped.id, modelRequests: test.requests,
     appendCount: 1, remainingWriteCount: 1, draftPreserved: test.kind !== 'typed', typedContinueConsumed: test.kind === 'typed',
     restartWhileStopped: test.kind === 'main', pausedMs: resumedAt - pausedAt, cumulativeActiveMs: after.messages[1].elapsedMs,
-    topOnlyTiming: settled, pointerAndKeyboardDisclosure: true, originalToFinalDiff: true, replayCaption: '已拦截重复操作' });
+    completionTiming: settled, pointerAndKeyboardDisclosure: true, originalToFinalDiff: true, replayCaption: '已拦截重复操作' });
   console.log('PASS ' + test.kind);
 }
 async function exercisePermissionHandoff(page, workspace) {
   const before = await saved(permissionHandoff.id);
   assert.deepEqual(before.messages.map(message => message.role), ['user', 'assistant']);
+  const permissionToggle = '[aria-label="更改权限"]';
+  await click(page, permissionToggle);
+  const readOnly = '.permission-option:has(strong):first-of-type';
+  await click(page, readOnly);
+  await wait(() => page.evaluate(`document.querySelector(${json(permissionToggle)})?.title === '只读'`), 'Read-only permission selected');
+  const beforeSwitch = permissionHandoff.requests.length;
+  await click(page, permissionToggle);
+  const permissions = '.permission-option';
+  await wait(() => page.evaluate(`(() => {
+    const full = [...document.querySelectorAll(${json(permissions)})].find(button => button.querySelector('strong')?.textContent === '完全访问');
+    if (!full || full.disabled) return false;
+    full.click();
+    return true;
+  })()`), 'Select full access for the isolated project');
+  await wait(() => page.evaluate(`document.querySelector(${json(permissionToggle)})?.title === '完全访问'`), 'Full permission selected');
+  assert.equal(permissionHandoff.requests.length, beforeSwitch, 'Changing permission alone must not send a request');
   await type(page, composer('main'), '继续');
   await click(page, controls('main', '发送消息'));
+  await showOperation(page, 'run_command', 'succeeded');
   const waiting = await wait(async () => {
     if (!pendingHandoffResponse) return null;
     return page.evaluate(`(() => {
       const latest = [...document.querySelectorAll('.assistant-message')].at(-1);
       const progress = latest?.querySelector('.message-progress');
-      return latest && progress ? { state: progress.dataset.state, text: latest.innerText } : null;
+      return progress && latest.innerText.includes(${json(permissionHandoff.opening)})
+        ? { state: progress.dataset.state, text: latest.innerText } : null;
     })()`);
   }, 'Visible implementation text while awaiting final model reply', 40000);
   assert.equal(waiting.state, 'running');
@@ -353,12 +393,12 @@ async function exercisePermissionHandoff(page, workspace) {
   send(response, { content: permissionHandoff.final });
   const completed = await wait(() => page.evaluate(`(() => {
     const latest = [...document.querySelectorAll('.assistant-message')].at(-1);
-    const progress = latest?.querySelector('.message-progress');
-    return progress?.dataset.state === 'complete' && latest.innerText.includes(${json(permissionHandoff.final)})
-      ? { state: progress.dataset.state, text: latest.innerText } : null;
+    return !document.querySelector('[aria-label="停止生成"]') && latest?.innerText.includes(${json(permissionHandoff.final)})
+      ? { state: 'complete', text: latest.innerText } : null;
   })()`), 'Permission handoff continuation completed', 40000);
   assert.equal(completed.state, 'complete');
-  assert.ok(completed.text.includes(permissionHandoff.opening));
+  const history = await showOperation(page, 'run_command', 'succeeded');
+  assert.ok(await page.evaluate(`document.querySelector(${json(history)})?.closest('.assistant-message').innerText.includes(${json(permissionHandoff.opening)})`));
   const after = await wait(async () => {
     const chat = await saved(permissionHandoff.id);
     return chat.messages.at(-1)?.content.includes(permissionHandoff.final) && !chat.messages.at(-1)?.pending ? chat : null;
@@ -370,7 +410,7 @@ async function exercisePermissionHandoff(page, workspace) {
   assert.equal(after.messages[2].executionEnabled, true);
   assert.equal(after.messages[3].operations.filter(operation => operation.name === 'run_command' && operation.status === 'succeeded').length, 1);
   assert.equal(await fs.readFile(path.join(workspace, permissionHandoff.file), 'utf8'), exactFile);
-  checks.push({ name: 'permission-handoff', status: '成功', modelRequests: permissionHandoff.requests, visibleProgress: true, appendCount: 1 });
+  checks.push({ name: 'permission-handoff', status: '成功', modelRequests: permissionHandoff.requests, permissionChangeRequests: beforeSwitch, visibleProgress: true, appendCount: 1 });
   console.log('PASS permission-handoff');
 }
 async function hash(file) {

@@ -30,6 +30,16 @@ test('NUL status parses Unicode, spaces and rename without quoting loss', () => 
   const files = parseStatus(' M 中文 空格.txt\0R  新名.txt\0旧名.txt\0?? --all.txt\0');
   assert.equal(files[0].path, '中文 空格.txt'); assert.equal(files[1].oldPath, '旧名.txt'); assert.equal(files[1].staged, true); assert.equal(files[2].untracked, true);
 });
+test('project hover reads repository and branch without changing the index or requiring the active workspace', async t => {
+  const f = await fixture(t, { guard: async () => { throw Error('另一个活动工作区'); } });
+  await f.write('中文.txt', '保留工作区内容\n');
+  const before = await f.git('status', '--porcelain=v1');
+  assert.deepEqual(await f.service.projectInfo(f.repo), { repository: 'repo', branch: 'main' });
+  assert.equal(await f.git('status', '--porcelain=v1'), before);
+  const directory = path.join(f.root, 'local');
+  await fs.mkdir(directory);
+  assert.deepEqual(await f.service.projectInfo(directory), { repository: '', branch: '' });
+});
 test('unborn stage and unstage preserve working file even when edited again', async t => {
   const f = await fixture(t); await f.write('新文件.txt', '第一版'); await f.stage('新文件.txt'); await f.write('新文件.txt', '第二版'); await f.stage('新文件.txt', 'unstage');
   const s = await f.service.snapshot(f.repo); assert.equal(s.head, ''); assert.equal(s.files[0].untracked, true); assert.equal(await fs.readFile(path.join(f.repo, '新文件.txt'), 'utf8'), '第二版');

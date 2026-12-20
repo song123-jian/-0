@@ -1,6 +1,6 @@
-import React, { useEffect, useMemo, useRef, useState } from 'react';
+import React, { useEffect, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import { ArrowLeft, ChevronRight, Download, ExternalLink, FileText, FolderOpen, Paperclip, RotateCw } from 'lucide-react';
-import { collectTaskResults, taskChangeIds } from '../lib/task-results.js';
+import { checkDeliveryFile, collectTaskResults, taskChangeIds, taskFile } from '../lib/task-results.js';
 import { MessageFilePreviewBody } from './message-files-panel.jsx';
 import { TaskFileChanges } from './task-file-changes.jsx';
 import './task-results.css';
@@ -35,32 +35,44 @@ function useChangeSummaries(ids, conversationId, workspaceRoot, revision, active
   return loaded.revision === revision ? loaded.entries : noSummaries;
 }
 
-function ResultPreview({ file, workspaceRoot, onBack, onOpenFile, onAttach, onSaveSource, attachDisabled }) {
+function ResultPreview({ file, workspaceRoot, onBack, onOpenFile, onAttach, onSaveSource, attachDisabled, onArtifactValidity }) {
   const [state, setState] = useState({ grant: null, preview: null, error: '' });
   const [actionError, setActionError] = useState('');
   const [saving, setSaving] = useState(false);
   const [savedPath, setSavedPath] = useState('');
   const [sourceState, setSourceState] = useState('');
+  const { path, key, receipt } = file;
   const office = /\.(?:docx|pptx|pdf)$/i.test(file.name);
   const table = /\.(?:xlsx|csv|tsv)$/i.test(file.name);
   useEffect(() => {
     let cancelled = false;
     async function load() {
       try {
-        const grant = await window.scodex.locateMessagePath(file.path, false, workspaceRoot);
+        const grant = await window.scodex.locateMessagePath(path, false, workspaceRoot);
         if (cancelled) return;
-        if (!grant.selectedPath) throw Error('目标已不是文件。');
+        checkDeliveryFile(grant, { key, receipt }, workspaceRoot);
         const preview = await window.scodex.previewMessageFile(grant.id, grant.selectedPath);
-        if (!cancelled) setState({ grant, preview, error: '' });
+        if (receipt) checkDeliveryFile(preview, { key, receipt }, workspaceRoot);
+        if (!cancelled) {
+          setState({ grant, preview, error: '' });
+          if (receipt) onArtifactValidity?.(true);
+        }
       } catch (error) {
-        if (!cancelled) setState({ grant: null, preview: null, error: readable(error) });
+        if (!cancelled) {
+          setState({ grant: null, preview: null, error: readable(error) });
+          if (receipt) onArtifactValidity?.(false);
+        }
       }
     }
     load();
     return () => { cancelled = true; };
-  }, [file.path, workspaceRoot]);
+  }, [path, key, receipt?.size, receipt?.mtimeMs, workspaceRoot]);
   const act = async action => {
     setActionError('');
+    if (receipt) {
+      try { checkDeliveryFile(await window.scodex.locateMessagePath(path, false, workspaceRoot), { key, receipt }, workspaceRoot); }
+      catch (error) { onArtifactValidity?.(false); setState({ grant: null, preview: null, error: readable(error) }); return; }
+    }
     try { await action(); } catch (error) { setActionError(readable(error)); }
   };
   const { grant, preview, error } = state;
@@ -79,7 +91,7 @@ function ResultPreview({ file, workspaceRoot, onBack, onOpenFile, onAttach, onSa
     {grant && <div className="task-result-actions">
       <button type="button" className="secondary-button" onClick={() => act(() => office || table
         ? onOpenFile(grant.selectedPath) : window.scodex.openMessageFile(grant.id, grant.selectedPath))}>{office ? '预览文档' : table ? '在表格中查看' : '打开文件'}</button>
-      <button type="button" className="secondary-button" disabled={attachDisabled} onClick={() => onAttach([file])}>
+      <button type="button" className="secondary-button" disabled={attachDisabled} onClick={() => act(() => onAttach([file]))}>
         <Paperclip size={14} aria-hidden="true" />加入当前对话
       </button>
       {onSaveSource && file.changeId && <button type="button" className="secondary-button" disabled={attachDisabled || Boolean(sourceState)} onClick={() => act(async () => {
@@ -100,16 +112,28 @@ function ResultPreview({ file, workspaceRoot, onBack, onOpenFile, onAttach, onSa
 }
 
 export function TaskResultsPanel({ conversationId, workspaceRoot, messages, revision, active, onRefresh, onBrowse, onOpenFile,
-  canAttach, attachmentBusy, onAttach, onSaveSource, onFocusComposer }) {
-  const ids = useMemo(() => taskChangeIds(messages), [messages]);
+  canAttach, attachmentBusy, onAttach, onSaveSource, onFocusComposer, resultRequest, onArtifactValidity }) {
+  const requestedTurn = messages.some(message => message.id === resultRequest?.turnId && message.delivery) ? resultRequest.turnId : '';
+  const [scope, setScope] = useState(requestedTurn ? 'turn' : 'all');
+  const turnId = scope === 'turn' ? requestedTurn : '';
+  const ids = useMemo(() => taskChangeIds(turnId ? messages.filter(message => message.id === turnId) : messages), [messages, turnId]);
   const summaries = useChangeSummaries(ids, conversationId, workspaceRoot, revision, active);
-  const files = useMemo(() => collectTaskResults(messages, summaries, workspaceRoot), [messages, summaries, workspaceRoot]);
+  const files = useMemo(() => collectTaskResults(messages, summaries, workspaceRoot, { turnId }), [messages, summaries, workspaceRoot, turnId]);
   const [view, setView] = useState('files');
-  const [selectedKey, setSelectedKey] = useState('');
+  const [selectedKey, setSelectedKey] = useState(() => taskFile(workspaceRoot, resultRequest?.path)?.key || '');
   const [changeId, setChangeId] = useState('');
   const [checkedKeys, setCheckedKeys] = useState(new Set());
   const [outcome, setOutcome] = useState(null);
   const [attaching, setAttaching] = useState(false);
+  const selected = files.find(item => item.key === selectedKey);
+  const loading = ids.some(id => !summaries.has(id));
+  const selectedUnavailable = view === 'files' && Boolean(turnId && selectedKey && !selected && !loading);
+  useLayoutEffect(() => {
+    if (resultRequest && selectedKey) {
+      const frame = requestAnimationFrame(() => document.querySelector('.task-results:not([hidden]) .task-result-back')?.focus());
+      return () => cancelAnimationFrame(frame);
+    }
+  }, [resultRequest?.id, selected?.key]);
   const checked = files.filter(file => checkedKeys.has(file.key));
   const attachDisabled = !canAttach || attachmentBusy || attaching;
   const toggleFile = (key) => setCheckedKeys(current => {
@@ -123,6 +147,10 @@ export function TaskResultsPanel({ conversationId, workspaceRoot, messages, revi
     setAttaching(true);
     setOutcome(null);
     try {
+      for (const file of picked) if (file.receipt) {
+        try { checkDeliveryFile(await window.scodex.locateMessagePath(file.path, false, workspaceRoot), file, workspaceRoot); }
+        catch (error) { onArtifactValidity?.(turnId, file.relative, false); throw error; }
+      }
       const result = await onAttach(picked);
       if (!result) return;
       setCheckedKeys(current => {
@@ -137,9 +165,7 @@ export function TaskResultsPanel({ conversationId, workspaceRoot, messages, revi
       setAttaching(false);
     }
   };
-  const selected = files.find(item => item.key === selectedKey);
   const change = ids.includes(changeId) ? summaries.get(changeId) : null;
-  const loading = ids.some(id => !summaries.has(id));
   const incomplete = ids.some(id => {
     if (!summaries.has(id)) return false;
     const record = summaries.get(id);
@@ -150,18 +176,23 @@ export function TaskResultsPanel({ conversationId, workspaceRoot, messages, revi
     let request = '';
     for (const message of messages) {
       if (message.role === 'user') request = message.content?.replace(/\s+/g, ' ').trim().slice(0, 120) || '';
-      if (message.role !== 'assistant' || message.pending || !message.fileChanges?.id) continue;
+      if (message.role !== 'assistant' || message.pending || !ids.includes(message.fileChanges?.id)) continue;
       latestById.set(message.fileChanges.id, { id: message.fileChanges.id, title: request || '文件变更' });
     }
     return [...latestById.values()].reverse();
-  }, [messages]);
+  }, [messages, ids]);
   const pickView = next => { setView(next); setSelectedKey(''); setChangeId(''); };
+  const pickScope = next => { setScope(next); pickView('files'); setCheckedKeys(new Set()); setOutcome(null); };
   const refresh = () => {
     setCheckedKeys(new Set());
     setOutcome(null);
     onRefresh();
   };
   return <section className="task-results" aria-label="任务结果">
+    {requestedTurn && <div className="task-results-scope" role="group" aria-label="结果范围">
+      <button type="button" className="task-results-view" aria-pressed={scope === 'turn'} onClick={() => pickScope('turn')}>本轮交付</button>
+      <button type="button" className="task-results-view" aria-pressed={scope === 'all'} onClick={() => pickScope('all')}>全部结果</button>
+    </div>}
     <header className="task-results-header">
       <div role="group" aria-label="结果视图">
         <button type="button" className="task-results-view" aria-pressed={view === 'files'} onClick={() => pickView('files')}>产物{files.length > 0 && <span>{files.length}</span>}</button>
@@ -173,6 +204,7 @@ export function TaskResultsPanel({ conversationId, workspaceRoot, messages, revi
     <div className="task-results-body">
       {loading && <p className="task-results-status" role="status">正在核对文件变更…</p>}
       {!loading && incomplete && <p className="task-results-status" role="status">部分变更未能核对。可刷新结果或回到对话查看操作记录。</p>}
+      {selectedUnavailable && <p className="task-results-status" role="alert">该产物已撤销或无法从本轮的结果记录中核对。</p>}
       {view === 'files' && <>
         {!canAttach && files.length > 0 && <p className="task-results-status">仅对话权限下无法添加产物。</p>}
         {(attaching || outcome) && <div className="task-result-feedback">
@@ -187,7 +219,8 @@ export function TaskResultsPanel({ conversationId, workspaceRoot, messages, revi
         </div>}
         {selected
           ? <ResultPreview key={JSON.stringify([selected.path, selected.stamp, revision])} file={selected} workspaceRoot={workspaceRoot}
-            onBack={() => setSelectedKey('')} onOpenFile={onOpenFile} onAttach={addFiles} onSaveSource={onSaveSource} attachDisabled={attachDisabled} />
+            onBack={() => setSelectedKey('')} onOpenFile={onOpenFile} onAttach={addFiles} onSaveSource={onSaveSource} attachDisabled={attachDisabled}
+            onArtifactValidity={valid => onArtifactValidity?.(turnId, selected.relative, valid)} />
           : files.length ? <>
             <div className="task-result-reuse-actions task-result-selection" role="group" aria-label="添加选中的产物">
               <button type="button" className="secondary-button" disabled={attachDisabled || !checked.length} onClick={() => addFiles(checked)}>

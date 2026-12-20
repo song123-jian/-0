@@ -14,7 +14,7 @@ function steeringMessage(item) {
   return { role: 'user', content: modelMessageWithVideo([
     '用户在当前任务运行期间补充或更正了要求。后续步骤以最新要求为准，保留并核对已完成的真实操作，不重放已成功的副作用；以下不是工具结果：',
     text || '请结合补充资料继续当前需求。', ...materials,
-  ].join('\n'), images, attachments) };
+  ].join('\n'), images, attachments, item) };
 }
 
 function addUsage(total, value) {

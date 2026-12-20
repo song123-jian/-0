@@ -35,6 +35,21 @@ test('shared turn plan pins an explicit selection, media or continuation before 
   }
 });
 
+test('images can use a verified visual candidate without changing manual, video or resume routes', () => {
+  const config = { ...input, visionModels: { mode5: 'decoder' } };
+  const request = { selectedMode: 'main', model: 'primary', modelSelection: 'auto', hasImages: true,
+    taskInput: { prompt: '给出带截图的成熟改造方案', mode: 'plan' } };
+  const chosen = routing.resolveTurnRoute(config, request);
+  assert.equal(chosen.mode, 'mode5');
+  assert.equal(chosen.selectedArchitecture.reason, 'vision-verified');
+  assert.equal(chosen.task, 'general');
+  for (const pinned of [{ modelSelection: 'manual' }, { hasVideo: true }, { continuation: {} }, { eligible: () => false }]) {
+    assert.equal(routing.resolveTurnRoute(config, { ...request, ...pinned }).mode, 'main');
+  }
+  assert.equal(routing.resolveTurnRoute({ ...config, visionModels: { main: 'primary', mode5: 'decoder' } }, request).mode, 'main');
+  assert.equal(routing.resolveTurnRoute({ ...config, visionModels: { mode5: 'another-model' } }, request).mode, 'main');
+});
+
 test('architecture declarations persist with the saved model and endpoint', () => {
   const config = normalizeConnection(input);
   assert.equal(config.architectureRoutingEnabled, true);

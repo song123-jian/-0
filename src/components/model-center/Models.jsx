@@ -1,6 +1,7 @@
 import React, { useLayoutEffect, useRef, useState } from 'react';
 import { readyModes } from '../../lib/model-setup.js';
 import { ChevronDown, Check, Search, Star } from 'lucide-react';
+import { ConnectionFields } from './ConnectionFields.jsx';
 import { assignPurpose, modes, modeField, field, enabled, serviceFor, modelName, credentialField, protocols, routeNames,
   connectionCapability, EFFORT_ORDER, compatibleEffort } from '../../lib/model-center.js';
 
@@ -45,7 +46,7 @@ function capabilityRows(config, id, checks) {
   ];
 }
 
-function Editor({ config, directory, id, edit, openSetup, dirty, disabled, check, checks, capabilities, ModelParameters }) {
+function Editor({ config, saved, directory, id, edit, editConnection, perform, disabled, check, checks, capabilities, ModelParameters }) {
   const [target, setTarget] = useState('');
   const service = serviceFor(directory, id);
   const capability = connectionCapability(config, id);
@@ -72,6 +73,9 @@ function Editor({ config, directory, id, edit, openSetup, dirty, disabled, check
         const value = e.target.value;
         edit((_, dir) => { dir.bindings[id] = value; });
       }}>{directory.services.map(item => <option key={item.id} value={item.id}>{item.name}</option>)}</select></label>
+    </div>
+    <ConnectionFields key={service.id} {...{ config, saved, id, service, editConnection, edit, perform, disabled }} />
+    <div className="mc-grid">
       <label>模型 ID<input list={'mc-models-' + id} value={model} maxLength={200} placeholder="选择或手动输入" onChange={e => set('model', e.target.value)} />
         <datalist id={'mc-models-' + id}>{service.models.map(item => <option key={item} value={item} />)}</datalist></label>
       <ProtocolSelect {...{ config, id, edit }} />
@@ -84,7 +88,6 @@ function Editor({ config, directory, id, edit, openSetup, dirty, disabled, check
       }}>{['未分级', '1 · 基础', '2 · 标准', '3 · 高阶'].map((name, level) => <option key={name} value={level}>{name}</option>)}</select></label>
     </div>
     <div className="mc-actions">
-      <button disabled={disabled || dirty} title={dirty ? '请先保存或放弃修改' : ''} onClick={() => openSetup({ serviceId: service.id, mode: id })}>管理连接</button>
       <button onClick={() => check(id)} disabled={!model || !config[credentialField(id)]}>快速检测</button>
     </div>
     <details className="mc-parameters"><summary>更多参数</summary>

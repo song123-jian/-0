@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict';
 import { createRequire } from 'node:module';
 import test from 'node:test';
+import { activeTheme } from '../electron/appearance-theme.mjs';
 const require = createRequire(import.meta.url);
 const { normalizePreferences } = require('../electron/preferences.cjs');
 const { normalizeAddress } = require('../electron/panel-browser.cjs');
@@ -33,4 +34,25 @@ test('browser accepts web addresses, ports and search while rejecting privileged
     'https://user:password@example.com', 'https://', 'x'.repeat(4097)]) {
     assert.throws(() => normalizeAddress(value), Error);
   }
+});
+
+test('ChatGPT defaults preserve explicit and legacy palettes and the spelling preference', () => {
+  const defaults = normalizePreferences();
+  assert.equal(defaults.appearancePreset, 'chatgpt');
+  assert.equal(defaults.themeMode, 'system');
+  assert.equal(defaults.chatSpellCheck, true);
+  const legacy = normalizePreferences({
+    accentColor: '#123456', backgroundColor: '#F0F0F0', chatSpellCheck: false,
+    separateThemePalettes: true, themePalettes: { dark: { foregroundColor: '#ABCDEF' } },
+  });
+  assert.equal(legacy.appearancePreset, 'scodex');
+  assert.equal(legacy.accentColor, '#123456');
+  assert.equal(legacy.backgroundColor, '#F0F0F0');
+  assert.equal(legacy.themePalettes.dark.appearancePreset, 'scodex');
+  assert.equal(legacy.themePalettes.dark.foregroundColor, '#ABCDEF');
+  assert.equal(legacy.chatSpellCheck, false);
+  assert.equal(activeTheme(legacy, 'light').appearancePreset, 'scodex');
+  assert.equal(activeTheme({ ...defaults, separateThemePalettes: true }, 'dark').appearancePreset, 'chatgpt');
+  assert.deepEqual(normalizePreferences(legacy), legacy);
+  assert.equal(normalizePreferences({ appearancePreset: 'chatgpt', backgroundColor: '#F0F0F0' }).appearancePreset, 'chatgpt');
 });

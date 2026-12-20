@@ -13,64 +13,13 @@ import { ComposerTextarea } from './composer-textarea.jsx';
 
 const errorText = (error) => String(error?.message || error || '操作失败').replace(/^Error invoking remote method '[^']+': /, '');
 
-const activityMenuGroups = [
-  { label: '聊天与任务', views: ['assistant', 'recent', 'tasks', 'team'] },
-  { label: '工作台', views: ['desktop'] },
-  { label: '文件与创作', views: ['files', 'git', 'tables', 'images'] },
-  { label: '扩展与工具', views: ['plugins', 'skills', 'tools'] },
-];
-
-export function SidebarFeatureNavigation({ onCommand, activeView, onView, browserOpen, onBrowser, onReveal, entries = [] }) {
-  const [moreOpen, setMoreOpen] = useState(false);
-  const menuRef = useRef(null), moreButton = useRef(null);
-  useEffect(() => {
-    if (!moreOpen) return;
-    const dismiss = event => {
-      if (event.key === 'Escape') {
-        setMoreOpen(false);
-        if (menuRef.current?.contains(document.activeElement)) moreButton.current?.focus({ preventScroll: true });
-      } else if (['pointerdown', 'focusin'].includes(event.type) && !menuRef.current?.contains(event.target)) setMoreOpen(false);
-    };
-    for (const type of ['pointerdown', 'keydown', 'focusin']) document.addEventListener(type, dismiss);
-    return () => { for (const type of ['pointerdown', 'keydown', 'focusin']) document.removeEventListener(type, dismiss); };
-  }, [moreOpen]);
-  useEffect(() => { setMoreOpen(false); }, [activeView]);
-  const view = id => { setMoreOpen(false); onView(id); };
-  const runFromMore = action => {
-    setMoreOpen(false);
-    moreButton.current?.focus({ preventScroll: true });
-    action();
-  };
-  const groups = activityMenuGroups.map(({ label, views }) => ({
-    label,
-    items: entries.filter(({ id }) => views.includes(id)),
-  })).filter(({ items }) => items.length);
-  const current = groups.flatMap(({ items }) => items).find(({ id }) => id === activeView);
+export function SidebarFeatureNavigation({ activeView, onView, entries = [] }) {
   return <nav className="sidebar-feature-navigation" aria-label="工作台功能">
-    {entries.filter(entry => entry.id === 'plugins').map(({ id, label, icon: Icon }) => <button key={id} type="button" className={'sidebar-feature-link ' + (activeView === id ? 'active' : '')} title={label} aria-current={activeView === id ? 'page' : undefined} onClick={() => view(id)}><Icon size={17} aria-hidden="true"/><span>{label}</span></button>)}
-    <div className="activity-more" ref={menuRef}>
-      <button ref={moreButton} type="button" className={'sidebar-feature-link activity-button ' + (moreOpen || current ? 'active' : '')}
-        title={current ? '更多 · ' + current.label : '更多'} aria-expanded={moreOpen}
-        aria-controls={moreOpen ? 'activity-more-menu' : undefined} aria-describedby={current ? 'activity-current-view' : undefined}
-        onClick={() => setMoreOpen(value => !value)}><Ellipsis size={17} aria-hidden="true"/><span>更多</span></button>
-      {current && <span id="activity-current-view" className="visually-hidden">当前页面：{current.label}</span>}
-      {moreOpen && <nav id="activity-more-menu" className="activity-menu" aria-label="更多工作台功能">
-        {groups.map(({ label, items }) => <div key={label} className="activity-menu-group" role="group" aria-label={label}>
-          <div className="activity-menu-heading" aria-hidden="true">{label}</div>
-          {items.map(({ id, label, icon: Icon }) => <button key={id} type="button" data-view={id}
-            aria-current={activeView === id ? 'page' : undefined} onClick={() => runFromMore(() => onView(id))}>
-            <Icon size={17} aria-hidden="true"/><span>{label}</span>
-            {activeView === id && <Check size={15} className="activity-menu-current" aria-hidden="true"/>}
-          </button>)}
-        </div>)}
-        <div className="activity-menu-group" role="group" aria-label="快捷操作">
-          <div className="activity-menu-heading" aria-hidden="true">快捷操作</div>
-          <button type="button" onClick={() => runFromMore(onCommand)}><Search size={17} aria-hidden="true"/><span>搜索工具与聊天</span></button>
-          <button type="button" onClick={() => runFromMore(onBrowser)}><Globe size={17} aria-hidden="true"/><span>{browserOpen ? '关闭标签工作台' : '标签工作台'}</span></button>
-          <button type="button" onClick={() => runFromMore(onReveal)}><FolderOpen size={17} aria-hidden="true"/><span>打开项目文件夹</span></button>
-        </div>
-      </nav>}
-    </div>
+    {['tasks', 'plugins'].map(id => entries.find(entry => entry.id === id)).filter(Boolean).map(({ id, label, icon: Icon }) =>
+      <button key={id} type="button" className={'sidebar-feature-link ' + (activeView === id ? 'active' : '')}
+        data-view={id} title={label} aria-current={activeView === id ? 'page' : undefined} onClick={() => onView(id)}>
+        <Icon size={17} aria-hidden="true"/><span>{label}</span>
+      </button>)}
   </nav>;
 }
 
@@ -283,6 +232,8 @@ export function BrowserPanel({ requestedTool, summaryPage, taskResults, environm
   const [toolTabs, setToolTabs] = useState([]);
   const [activeToolId, setActiveToolId] = useState(null);
   const [fileRequest, setFileRequest] = useState(null);
+  const [lastResultRequest, setLastResultRequest] = useState(null);
+  const resultRequest = lastResultRequest?.chatId === taskResults?.conversationId && lastResultRequest?.workspaceRoot === workspaceRoot ? lastResultRequest : null;
   const [browserHistory, setBrowserHistory] = useState([]);
   const [capturedPage, setCapturedPage] = useState(null);
   const [captureWorking, setCaptureWorking] = useState(false);
@@ -368,7 +319,7 @@ export function BrowserPanel({ requestedTool, summaryPage, taskResults, environm
     layout();
     return () => { cancelAnimationFrame(frame); observer.disconnect(); window.removeEventListener('resize', layout); };
   }, [open, expanded, suspended, desktopMenuOpen, menuOpen, capture, actionError, activeTool?.id, tab?.id, tab?.url, tab?.error, tab?.sqlEditorSignIn, tab?.supabaseSyncSetup, supabaseError]);
-  const canCapture = tab?.url && !tab.ai && !tab.loading && !captureWorking;
+  const canCapture = tab?.url && !tab.ai && !tab.loading && !tab.error && !captureWorking && !suspended;
   const canAttach = contextAccess !== 'chat-only' && Boolean(screenshotDraft?.chatId);
   const screenshotActions = preferences?.browserScreenshotAction === 'attach' ? ['attach', 'annotate'] : ['annotate', 'attach'];
   const capturePage = async (mode) => {
@@ -417,14 +368,24 @@ export function BrowserPanel({ requestedTool, summaryPage, taskResults, environm
   useEffect(() => {
     if (!requestedTool) return;
     if ((requestedTool.workspaceRoot && requestedTool.workspaceRoot !== workspaceRoot)
-      || (requestedTool.browserTabId && requestedTool.browserTabId !== tab?.id)) return;
+      || (requestedTool.browserTabId && requestedTool.browserTabId !== tab?.id && requestedTool.kind !== 'browser-capture')) return;
     const focusAddress = () => {
       const field = document.querySelector('[aria-label="搜索或输入网址"]');
       field?.focus(); field?.select();
     };
     if (requestedTool.kind === 'browser') { setActiveToolId(null); setMenuOpen(false); }
+    else if (requestedTool.kind === 'browser-capture') {
+      if (!open || !canCapture || capture || choosingContact || loginScope || requestedTool.browserTabId !== tab?.id) {
+        setActionError('当前网页无法截图。请切换到已加载的手工网页标签后重试。');
+        return;
+      }
+      setActiveToolId(null);
+      setMenuOpen(false);
+      const frame = requestAnimationFrame(() => capturePage('annotate'));
+      return () => cancelAnimationFrame(frame);
+    }
     else if (requestedTool.kind === 'results') {
-      if (taskResults?.conversationId === requestedTool.chatId) switchTool('results');
+      if (taskResults?.conversationId === requestedTool.chatId) { setLastResultRequest(requestedTool); switchTool('results'); }
     }
     else if (requestedTool.kind === 'summary-page') {
       const id = `summary-page-${requestedTool.chatId}`;
@@ -553,8 +514,8 @@ export function BrowserPanel({ requestedTool, summaryPage, taskResults, environm
         {item.kind === 'terminal' && workspaceRoot && <TerminalPanel key={workspaceRoot} workspaceRoot={workspaceRoot} active={open && item.id === activeToolId} />}
         {item.kind === 'environment-output' && <EnvironmentOutput run={environmentRun} />}
         {item.kind === 'services' && <DevServicesPanel workspaceRoot={workspaceRoot} active={open && item.id === activeToolId} contextAccess={contextAccess} onPreview={(url) => action('new', { url })} />}
-        {item.kind === 'results' && taskResults && <TaskResultsPanel key={JSON.stringify([taskResults.conversationId, workspaceRoot])}
-          {...taskResults} workspaceRoot={workspaceRoot} active={open && !suspended && item.id === activeTool?.id} onOpenFile={onOpenFile} />}
+        {item.kind === 'results' && taskResults && <TaskResultsPanel key={JSON.stringify([taskResults.conversationId, workspaceRoot, resultRequest?.id])}
+          {...taskResults} resultRequest={resultRequest} workspaceRoot={workspaceRoot} active={open && !suspended && item.id === activeTool?.id} onOpenFile={onOpenFile} />}
         {item.kind === 'files' && <MessageFilesPanel workspaceRoot={workspaceRoot} request={fileRequest} active={open && !suspended && item.id === activeTool?.id} onPath={(path, reference) => setFileRequest({ path, reference, workspaceRoot, id: window.crypto.randomUUID() })} />}
       </div>)}
       {!activeTool && <>

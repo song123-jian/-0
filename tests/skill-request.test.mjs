@@ -52,6 +52,22 @@ test('ordinary variables, prices and quoted code are not Skill requests', () => 
     assert.equal(resolveExplicitSkill(prompt, skills).status, 'none', prompt);
   }
 });
+test('dollar mentions stop before adjacent Chinese task text', () => {
+  assert.equal(resolveExplicitSkill('请使用$code-generation处理中文代码', skills).skill?.id, skills[0].id);
+  assert.equal(resolveExplicitSkill('请使用$pdf读取中文文件', skills).skill?.id, skills[1].id);
+  assert.equal(resolveExplicitSkill('请使用技能$pdf读取中文文件', skills).skill?.id, skills[1].id);
+  assert.equal(resolveExplicitSkill('请使用技能 $code-generation处理中文代码', skills).skill?.id, skills[0].id);
+});
+test('manual source selection disambiguates identical Skill names', () => {
+  const duplicate = [...skills, { id: 'plugin:pdf/SKILL.md', name: 'pdf' }];
+  assert.equal(resolveExplicitSkill('$pdf 处理', duplicate, { selectedSkillId: duplicate[2].id }).skill?.id, duplicate[2].id);
+});
+test('escaped mentions, assignments and instructions inside code stay ordinary text', () => {
+  for (const prompt of ['\\$pdf', '$pdf = 1', 'foo$pdf', '解释 `使用技能 pdf` 这段文本']) {
+    assert.equal(resolveExplicitSkill(prompt, skills).status, 'none', prompt);
+  }
+  assert.equal(resolveExplicitSkill('使用技能 `pdf` 读取文件', skills).skill?.id, skills[1].id);
+});
 test('manual selection must agree with every explicit request set', () => {
   const prompt = '使用技能 code-generation，再使用技能 pdf';
   assert.equal(resolveExplicitSkill(prompt, skills, { selectedSkillId: skills[0].id }).status, 'multiple');

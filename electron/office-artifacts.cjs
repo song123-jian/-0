@@ -1,5 +1,6 @@
 const path = require('node:path');
 const { archive } = require('./document-text.cjs');
+const { fontStacks } = require('./appearance-defaults.json');
 const { parseFile } = require('./chat-attachment-parser.cjs');
 const escapeHtml = value => String(value).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' })[c]);
 function normalizeSpec(value, type = 'docx') {
@@ -50,7 +51,7 @@ async function readOffice(bytes, name) {
 }
 function documentHtml(value) {
   const spec = normalizeSpec(value); const table = rows => '<table>' + rows.map(row => '<tr>' + row.map(cell => '<td>' + escapeHtml(cell) + '</td>').join('') + '</tr>').join('') + '</table>';
-  return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'"><title>' + escapeHtml(spec.title) + '</title><style>@page{size:A4;margin:20mm}body{font-family:"Microsoft YaHei",sans-serif;color:#182438;margin:32px;line-height:1.65}h1{font-size:28px}h2{font-size:21px;border-bottom:1px solid #d4dce5;padding-bottom:8px}p{white-space:pre-wrap;overflow-wrap:anywhere}table{border-collapse:collapse;width:100%;font-size:14px}td{border:1px solid #cbd5e1;padding:8px;overflow-wrap:anywhere}tr{break-inside:avoid}h2{break-after:avoid}</style><body><h1>' + escapeHtml(spec.title) + '</h1>' + spec.sections.map(section => '<section><h2>' + escapeHtml(section.heading) + '</h2>' + section.paragraphs.map(p => '<p>' + escapeHtml(p) + '</p>').join('') + (section.table?.length ? table(section.table) : '') + '</section>').join('') + '</body></html>';
+  return '<!doctype html><html lang="zh-CN"><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="default-src \'none\'; style-src \'unsafe-inline\'"><title>' + escapeHtml(spec.title) + '</title><style>@page{size:A4;margin:20mm}body{font-family:' + fontStacks.ui + ';color:#182438;margin:32px;line-height:1.65}h1{font-size:28px}h2{font-size:21px;border-bottom:1px solid #d4dce5;padding-bottom:8px}p{white-space:pre-wrap;overflow-wrap:anywhere}table{border-collapse:collapse;width:100%;font-size:14px}td{border:1px solid #cbd5e1;padding:8px;overflow-wrap:anywhere}tr{break-inside:avoid}h2{break-after:avoid}</style><body><h1>' + escapeHtml(spec.title) + '</h1>' + spec.sections.map(section => '<section><h2>' + escapeHtml(section.heading) + '</h2>' + section.paragraphs.map(p => '<p>' + escapeHtml(p) + '</p>').join('') + (section.table?.length ? table(section.table) : '') + '</section>').join('') + '</body></html>';
 }
 function createPdfRenderer({ BrowserWindow }) {
   return async (spec, signal) => {

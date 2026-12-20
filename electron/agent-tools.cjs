@@ -344,9 +344,11 @@ function createAgentTools({ workspaceRoot, readOnly = false, batchReads = false,
         return runAgentCommand({ command: args.command, cwd: item.target, timeoutMs: args.timeout_ms, signal: context.signal,
           environment: commandEnvironment, onOutput: context.onProgress, sandbox: authorization?.sandbox });
       }, context);
-      return { ...result, activity: {
+      const { trackedWritePaths, ...commandResult } = result;
+      return { ...commandResult, activity: {
         title: TITLES[name], detail: args.command, path: item.target, output: result.output,
         exitCode: result.exitCode, truncated: result.truncated,
+        ...(trackedWritePaths?.length ? { trackedWritePaths } : {}),
         ...(result.errorCode ? { errorCode: result.errorCode } : {}),
       } };
     }

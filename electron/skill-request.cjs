@@ -1,7 +1,8 @@
 'use strict';
 
 const normalize = value => String(value || '').normalize('NFKC').trim().toLocaleLowerCase();
-const TOKEN = '[\\p{L}\\p{N}][\\p{L}\\p{N}._/:\\-]{0,1023}';
+const TOKEN = '[\\p{L}\\p{N}][\\p{L}\\p{N}._/:+\\-]{0,1023}';
+const MENTION_TOKEN = '[A-Za-z0-9][A-Za-z0-9._/:+\\-]{0,1023}';
 
 function explicitReferences(prompt, skills) {
   const text = String(prompt || '').replace(/```[\s\S]*?(?:```|$)|~~~[\s\S]*?(?:~~~|$)/gu, ' ');
@@ -15,7 +16,8 @@ function explicitReferences(prompt, skills) {
     if (requested && (marked || knownNames.has(normalize(requested)) || identifier)) references.push({ requested, explicit: direct });
   };
   const prose = text.replace(/\x60[^\x60\n]*\x60/gu, ' ');
-  for (const match of prose.matchAll(new RegExp(`\\$(${TOKEN})`, 'giu'))) {
+  for (const match of prose.matchAll(new RegExp(`\\$(${MENTION_TOKEN})`, 'giu'))) {
+    if (/[\\A-Za-z0-9_]/u.test(prose[match.index - 1] || '') || /^\s*(?:=|\+=|-=)/u.test(prose.slice(match.index + match[0].length))) continue;
     const known = knownNames.has(normalize(clean(match[1])));
     const requested = /(?:使用|调用|启用|选择|请按|按|用|\buse|\bcall)\s*(?:(?:技能|skill)\s*[:：]?\s*)?$/iu.test(prose.slice(0, match.index));
     if (known || requested) add(match[1], { direct: false, marked: true });
@@ -25,7 +27,9 @@ function explicitReferences(prompt, skills) {
   const names = `(?:[「“"'\\x60]([^」”"'\\x60]{1,1024})[」”"'\\x60]|(\\$)?(${TOKEN}))`;
   const prefix = `(?:${verbs}\\s*${marker}|\\b(?:use|call)\\s+(?:the\\s+)?skill(?![a-z0-9_]))`;
   for (const match of text.matchAll(new RegExp(`${prefix}\\s*([:：])?\\s*${names}`, 'giu'))) {
-    add(match[2] || match[4], { marked: Boolean(match[1] || match[2] || match[3]) });
+    if (text.slice(0, match.index).split('`').length % 2 === 0) continue;
+    const name = match[3] && /^[A-Za-z0-9]/u.test(match[4]) ? match[4].match(new RegExp(`^${MENTION_TOKEN}`, 'u'))?.[0] : match[4];
+    add(match[2] || name, { marked: Boolean(match[1] || match[2] || match[3]) });
   }
   for (const match of text.matchAll(new RegExp(`${verbs}\\s+(${TOKEN})\\s*${marker}`, 'giu'))) add(match[1]);
   return references;
@@ -48,7 +52,11 @@ function resolveExplicitSkill(prompt, skills = [], { selectedSkillId = '' } = {}
     const needle = normalize(reference.requested);
     const available = Array.isArray(skills) ? skills : [];
     const exactIds = available.filter(skill => normalize(skill.id) === needle);
-    const matches = exactIds.length ? exactIds : available.filter(skill => aliases(skill).has(needle));
+    let matches = exactIds.length ? exactIds : available.filter(skill => aliases(skill).has(needle));
+    if (matches.length > 1 && selectedSkillId) {
+      const selected = matches.find(skill => skill.id === selectedSkillId);
+      if (selected) matches = [selected];
+    }
     return { status: matches.length === 1 ? 'found' : matches.length ? 'ambiguous' : 'missing',
       skill: matches.length === 1 ? matches[0] : null, requested: reference.requested, matches };
   });

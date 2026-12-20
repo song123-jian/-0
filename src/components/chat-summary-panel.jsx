@@ -1,5 +1,5 @@
 import React, { useEffect, useId, useRef, useState } from 'react';
-import { ChevronDown, ChevronRight, FilePlus2, FileSpreadsheet, FileText, Globe, Image, List, Paperclip, Plus, Presentation, Workflow } from 'lucide-react';
+import { ChevronDown, ChevronRight, FilePlus2, FileSpreadsheet, FileText, Globe, Image, List, Paperclip, Plus, Presentation, Workflow, X } from 'lucide-react';
 import { CHAT_OUTPUTS } from '../lib/chat-output.js';
 import './chat-summary-panel.css';
 
@@ -85,13 +85,29 @@ function OutputMenu({ disabled, hasOutputs, onCreate, expanded, onExpand, contro
 
 const agentLabels = { queued: '等待中', running: '运行中', complete: '已完成', cancelled: '已停止', interrupted: '已中断', error: '失败' };
 
-export function ChatSummaryPanel({ conversationId, messages, open, pinned, onToggle, onDismiss, onLocate, canAddSource, onAddSource, canCreateOutput, onCreateOutput }) {
-  const panelId = useId();
+export function ChatSummaryToggle({ open, pinned, onToggle }) {
+  return <button type="button" className="icon-button chat-summary-toggle" title="聊天摘要" aria-label="聊天摘要"
+    aria-pressed={pinned} aria-expanded={open} aria-controls={open ? 'chat-summary-panel' : undefined} onClick={onToggle}><List size={16} aria-hidden="true" /></button>;
+}
+
+export function ChatSummaryPanel({ conversationId, messages, open, onDismiss, onLocate, canAddSource, onAddSource, canCreateOutput, onCreateOutput }) {
   const outputsId = useId(), agentsId = useId();
-  const panelRef = useRef(null), toggleRef = useRef(null);
+  const panelRef = useRef(null), dismissRef = useRef(onDismiss);
+  dismissRef.current = onDismiss;
+  const dismiss = () => {
+    dismissRef.current();
+    document.querySelector('.chat-summary-toggle')?.focus({ preventScroll: true });
+  };
+  const [drawer, setDrawer] = useState(() => window.matchMedia('(max-width: 1000px)').matches);
   const [expanded, setExpanded] = useState(false);
   const [outputsOpen, setOutputsOpen] = useState(true), [agentsOpen, setAgentsOpen] = useState(false);
   const [agents, setAgents] = useState([]), [agentError, setAgentError] = useState(false);
+  useEffect(() => {
+    const media = window.matchMedia('(max-width: 1000px)');
+    const update = () => setDrawer(media.matches);
+    media.addEventListener('change', update);
+    return () => media.removeEventListener('change', update);
+  }, []);
   useEffect(() => {
     if (!open) return;
     let current = true;
@@ -101,23 +117,32 @@ export function ChatSummaryPanel({ conversationId, messages, open, pinned, onTog
     return () => { current = false; };
   }, [open, conversationId, agentsOpen]);
   useEffect(() => {
-    if (!open || pinned) return;
-    const dismiss = (event) => {
-      if (!panelRef.current?.contains(event.target) && !toggleRef.current?.contains(event.target)) onDismiss();
-    };
+    if (!open) return;
+    const origin = document.activeElement, panel = panelRef.current;
+    if (drawer) panel?.querySelector('button')?.focus({ preventScroll: true });
     const escape = (event) => {
-      if (event.key !== 'Escape' || event.defaultPrevented) return;
-      event.preventDefault(); onDismiss(); toggleRef.current?.focus();
+      if (event.defaultPrevented) return;
+      if (event.key === 'Escape') {
+        event.preventDefault(); dismiss();
+      } else if (drawer && event.key === 'Tab') {
+        const controls = [...(panelRef.current?.querySelectorAll('button:not(:disabled), [tabindex="0"]') || [])].filter(item => item.checkVisibility());
+        const index = controls.indexOf(document.activeElement);
+        if (event.shiftKey && index <= 0) { event.preventDefault(); controls.at(-1)?.focus(); }
+        else if (!event.shiftKey && (index === controls.length - 1 || index < 0)) { event.preventDefault(); controls[0]?.focus(); }
+      }
     };
-    document.addEventListener('pointerdown', dismiss);
     document.addEventListener('keydown', escape);
-    return () => { document.removeEventListener('pointerdown', dismiss); document.removeEventListener('keydown', escape); };
-  }, [open, pinned, onDismiss]);
+    return () => {
+      document.removeEventListener('keydown', escape);
+      if (drawer && (panel?.contains(document.activeElement) || document.activeElement === document.body)) origin?.isConnected && origin.focus({ preventScroll: true });
+    };
+  }, [open, drawer]);
   const { outputs, sources } = open ? collectEntries(messages) : { outputs: [], sources: [] };
   const canExpand = outputs.length > previewLimit || sources.length > previewLimit;
   return <>
-    <button ref={toggleRef} type="button" className="icon-button chat-summary-toggle" title="聊天摘要" aria-label="聊天摘要" aria-pressed={pinned} aria-expanded={open} aria-controls={open ? panelId : undefined} onClick={onToggle}><List size={15} aria-hidden="true" /></button>
-    {open && <aside ref={panelRef} id={panelId} className="chat-summary-panel" aria-label="聊天摘要">
+    {open && <><div className="chat-summary-backdrop" aria-hidden="true" onClick={dismiss} />
+    <aside ref={panelRef} id="chat-summary-panel" className="chat-summary-panel" aria-label="聊天摘要" role={drawer ? 'dialog' : undefined} aria-modal={drawer || undefined}>
+      <div className="chat-summary-heading"><strong>聊天摘要</strong><button type="button" className="icon-button small chat-summary-close" aria-label="关闭聊天摘要" onClick={dismiss}><X size={16} aria-hidden="true" /></button></div>
       <section aria-label="输出内容">
         <OutputMenu disabled={!canCreateOutput} hasOutputs={outputs.length > 0} expanded={outputsOpen} onExpand={() => setOutputsOpen(value => !value)} controls={outputsId} onCreate={onCreateOutput} />
         <ul id={outputsId} hidden={!outputsOpen || !outputs.length}>{(expanded ? outputs : outputs.slice(0, previewLimit)).map(({ key, id, name, icon: Icon }) => (
@@ -131,6 +156,6 @@ export function ChatSummaryPanel({ conversationId, messages, open, pinned, onTog
       {agentError && <p role="status">暂时无法读取子智能体记录</p>}
       <SummaryList title="来源" items={sources} empty="暂无来源" expanded={expanded} onLocate={onLocate} actions={<button type="button" className="icon-button small" disabled={!canAddSource} aria-label="添加来源" title="向当前聊天添加附件" onClick={onAddSource}><Plus size={15} aria-hidden="true" /></button>} />
       <button type="button" className="chat-summary-more" disabled={!canExpand} aria-expanded={canExpand ? expanded : undefined} onClick={() => setExpanded(value => !value)}><Workflow size={14} aria-hidden="true" />{expanded ? '收起部分条目' : '查看全部'}</button>
-    </aside>}
+    </aside></>}
   </>;
 }

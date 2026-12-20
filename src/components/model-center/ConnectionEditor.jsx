@@ -3,6 +3,7 @@ import { Check } from 'lucide-react';
 import { boundModes, discoveryPayload, field, modeField, modes, modelName, protocols } from '../../lib/model-center.js';
 import { prepareSetup, setupService, startSetup, tryAndSave } from '../../lib/model-setup.js';
 import { diagnoseModelFailure } from '../../lib/model-diagnostics.js';
+import { KeyInput } from './ConnectionFields.jsx';
 
 export function ConnectionEditor({ saved, intent, onChange, perform, disabled, onCancel, onVerified, onRemove }) {
   const [form, setForm] = useState(() => startSetup(saved, intent));
@@ -86,11 +87,11 @@ export function ConnectionEditor({ saved, intent, onChange, perform, disabled, o
     <div className="mc-grid">
       <label>服务地址<input type="url" ref={address} placeholder="https://example.com/v1" value={service.baseUrl}
         maxLength={2048} onChange={e => changeService('baseUrl', e.target.value)} /></label>
-      <label>API 密钥<input ref={keyField} aria-invalid={!!isAuth} autoComplete="new-password" type="password" maxLength={8192} value={form.key}
-        placeholder={hasKey ? '已加密保存，留空继续使用' : '粘贴此服务的密钥'} onChange={e => {
+      <KeyInput key={service.id + service.baseUrl} saved={saved} service={service} inputRef={keyField} invalid={!!isAuth}
+        label="API 密钥" value={form.key} disabled={disabled} onChange={value => {
           setListed(false);
-          update({ key: e.target.value });
-        }} /></label>
+          update({ key: value });
+        }} />
     </div>
     {hasKey && form.key && <small>试发和保存成功后才会替换旧密钥。</small>}
     {linked.length > 0 && <small>这条连接供 {linked.map(item => modelName(saved, item.id)).join('、')} 使用。</small>}

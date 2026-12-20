@@ -62,6 +62,12 @@ function createGitService({ hooksDirectory, gitExecutable = () => 'git', guard =
     const commonDir = await fs.realpath(path.resolve(real, (await git(real, ['rev-parse', '--git-common-dir'])).trim()));
     return { root: real, gitDir, indexPath, commonDir };
   }
+  async function projectInfo(root) {
+    const top = (await git(root, ['rev-parse', '--show-toplevel'], true))?.trim();
+    if (!top) return { repository: '', branch: '' };
+    const branch = (await git(root, ['symbolic-ref', '--quiet', '--short', 'HEAD'], true))?.trim() || '';
+    return { repository: path.basename(top), branch };
+  }
   async function snapshot(root) {
     const meta = await metadata(root);
     if (!meta) return { available: false, root, files: [], message: '此项目不是 Git 仓库。请选择已有仓库项目，或在终端初始化后刷新。' };
@@ -329,6 +335,6 @@ function createGitService({ hooksDirectory, gitExecutable = () => 'git', guard =
       return await action({ state, remoteUrl: urls[0], assertUnchanged });
     } finally { busy = false; }
   }
-  return { snapshot, diff, mutate, remote, withRepository, isBusy: () => busy };
+  return { projectInfo, snapshot, diff, mutate, remote, withRepository, isBusy: () => busy };
 }
 module.exports = { createGitService, parseStatus, resetTarget, protectedPushEnvironment };

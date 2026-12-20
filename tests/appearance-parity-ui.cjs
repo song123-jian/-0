@@ -6,6 +6,7 @@ const { createHash, randomUUID } = require('node:crypto');
 const { connect, freePort, wait } = require('./agent-workflow-ui.cjs');
 
 const root = path.resolve(__dirname, '..');
+const fontStacks = require('../electron/appearance-defaults.json').fontStacks;
 const surfaces = process.argv.includes('--surfaces');
 const menuSettingsOnly = process.argv.includes('--menu-settings-only');
 const menuKeyboardOnly = menuSettingsOnly || process.argv.includes('--menu-keyboard');
@@ -25,7 +26,7 @@ const neutralAccentOnly = process.argv.includes('--neutral-accent');
 const accentOnly = accentRestartOnly || process.argv.includes('--accent');
 const codeThemeRestartOnly = process.argv.includes('--code-theme-restart');
 const codeThemesOnly = codeThemeRestartOnly || process.argv.includes('--code-themes');
-const round = path.join(root, 'release/round-1.3.81');
+const round = path.join(root, typographyOnly ? 'release' : 'release/round-1.3.81');
 const executable = path.resolve(process.env.SCODEX_APPEARANCE_EXE || path.join(round, 'candidate-r18/win-unpacked/Scodex工作台.exe'));
 const output = path.resolve(process.env.SCODEX_APPEARANCE_OUTPUT || path.join(round, `appearance-ui-${randomUUID()}`));
 const subdirectory = path.relative(round, output);
@@ -174,6 +175,19 @@ async function setPalette(currentMode, expected) {
   await wait(async () => (await persisted()).themePalettes[currentMode].contrast === expected.contrast, 'Saved contrast');
 }
 
+async function paintedColor(selector) {
+  return page.evaluate(`(async () => {
+    await new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)));
+    await Promise.allSettled(document.getAnimations()
+      .filter(animation => Number.isFinite(animation.effect?.getComputedTiming().endTime))
+      .map(animation => animation.finished));
+    const context = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+    context.fillStyle = getComputedStyle(document.querySelector(${q(selector)})).color;
+    context.fillRect(0, 0, 1, 1);
+    return Array.from(context.getImageData(0, 0, 1, 1).data).join(',');
+  })()`);
+}
+
 async function actualPalette(expected, currentMode, insideSettings = true) {
   const value = await wait(async () => await css('.app-shell', '--accent') === expected.accentColor && await theme() === currentMode, 'Active palette ' + currentMode);
   assert.ok(value);
@@ -183,23 +197,45 @@ async function actualPalette(expected, currentMode, insideSettings = true) {
   assert.ok((await css('.app-shell', '--code-font-family')).includes(expected.codeFontFamily));
   const sidebar = insideSettings ? '.settings-sidebar' : '.rail';
   const sidebarColor = await wait(async () => {
-    const current = await css(sidebar, 'background-color');
+    const current = await page.evaluate(`(() => {
+      const surface = document.querySelector(${q(sidebar)});
+      if (!surface) return null;
+      const color = getComputedStyle(surface).backgroundColor;
+      const sample = document.createElement('canvas').getContext('2d', { willReadFrequently: true });
+      sample.fillStyle = color;
+      sample.fillRect(0, 0, 1, 1);
+      return { color, alpha: sample.getImageData(0, 0, 1, 1).data[3] / 255,
+        material: surface.closest('.app-shell').dataset.windowBackdrop };
+    })()`);
     if (!current) return null;
-    const translucent = /(?:rgba\(.*0\.32\)|\/ 0\.32\))$/.test(current);
-    return translucent === expected.translucentSidebar ? current : null;
+    const expectedAlpha = current.material === 'mica' ? (expected.translucentSidebar ? .72 : .84)
+      : expected.translucentSidebar ? .32 : 1;
+    report.lastSidebar = { selector: sidebar, mode: currentMode, expectedAlpha, ...current };
+    return Math.abs(current.alpha - expectedAlpha) <= 1 / 255 ? current.color : null;
   }, `Visible ${currentMode} sidebar in ${insideSettings ? 'settings' : 'project'}`);
   if (insideSettings) {
     assert.equal(Number(await settingValue('对比度')), expected.contrast);
-    const muted = await css('.settings-row-copy p', 'color');
-    assert.match(muted, /^(?:color\(srgb|rgb\()/);
+    const muted = await paintedColor('.settings-row-copy p');
+    assert.ok(muted.endsWith(',255'));
     return { sidebarColor, muted, border: await css('.settings-row-group', 'border-top-color') };
   }
   return { sidebarColor };
 }
 
+async function showFeature(id) {
+  const more = '.sidebar-feature-navigation button[aria-controls="activity-more-menu"]';
+  await click(more);
+  await click('#activity-more-menu button[data-view=' + q(id) + ']');
+}
+
+async function backToChat() {
+  if (await page.evaluate('Boolean(document.querySelector(".settings-return"))')) await click('.settings-return');
+  else await showFeature('assistant');
+}
+
 async function project(id, discardFixture = false) {
   if (await page.evaluate('Boolean(document.querySelector(".settings-category-list"))')) {
-    await click('.app-shell > .activity-rail ' + label('主页'));
+    await backToChat();
     await wait(() => page.evaluate('!document.querySelector(".settings-category-list")'), 'Main project view restored');
   }
   expectedDiscard = discardFixture;
@@ -240,14 +276,12 @@ async function prepare() {
   const conversations = projects.map(p => ({ id: p.id + '-chat', projectId: p.id, title: p.name, createdAt: now, updatedAt: now,
     messages: [...(surfaces || motionOnly || typographyOnly || presetFontRestartOnly ? [{ id: p.id + '-user', role: 'user', content: '字体与动效验证', createdAt: now,
       attachments: [{ name: 'appearance.txt', mimeType: 'text/plain', size: 4, parsed: true, text: 'test' }] }] : []),
-      { id: p.id + '-reply', role: 'assistant', content: (typographyOnly ? '正文字体预览。\n\n' : localFontsOnly ? 'Font preview abc123.\n\n' : '') + '```js\nconst project = "' + p.id + '";\n```', createdAt: now }] }));
+      { id: p.id + '-reply', role: 'assistant', content: (typographyOnly ? '正文字体预览 Abc 0123，中文标点和 `inlineCode`。\n\n| 中文栏目 | English |\n| --- | --- |\n| 多语言表格与数字 | 0123456789 |\n\n' : localFontsOnly ? 'Font preview abc123.\n\n' : '') + '```js\nconst project = "' + p.id + '";\n```', createdAt: now }] }));
   await fs.writeFile(path.join(profile, 'conversations.json'), JSON.stringify({ version: 2, activeId: conversations[0].id, conversations }));
 }
 
 async function openLiveGitDiff(projectId) {
-  const rail = '.app-shell > .activity-rail ';
-  await click(rail + label('更多'));
-  await click(rail + '.activity-menu button', '版本控制');
+  await showFeature('git');
   await wait(() => page.evaluate('Boolean(document.querySelector(".git-file-row"))'), 'Live Git files');
   await click(label('查看未暂存差异 appearance.txt'));
   await wait(() => page.evaluate('document.querySelector(".git-diff-content .added")?.textContent.includes(' + q(projectId) + ')'), 'Live Git diff');
@@ -274,14 +308,18 @@ async function checkEditor(projectId) {
   await click('.message-code-block .apply-code');
   await wait(() => page.evaluate('document.querySelector(".code-editor-pane .cm-content")?.textContent.includes(' + q(projectId) + ')'), 'Applied code rendered');
   await actualCodeFont('.code-editor-pane .cm-content');
-  await click('.app-shell > .activity-rail ' + label('主页'));
+  await backToChat();
   await project(projectId === 'appearance-a' ? 'appearance-b' : 'appearance-a', true);
 }
 
 async function checkTerminal(projectId, runCommand = false) {
   await project(projectId);
   const dock = '.workbench-bottom-dock:not([hidden])';
-  if (!await page.evaluate('Boolean(document.querySelector(' + q(dock) + '))')) await click('.bottom-panel-toggle');
+  if (!await page.evaluate('Boolean(document.querySelector(' + q(dock) + '))')) {
+    await click('.app-menu-trigger', '视图');
+    await click('.app-menu-popover [role=menuitem]', '打开终端');
+    await wait(() => page.evaluate('Boolean(document.querySelector(' + q(dock) + '))'), 'Bottom terminal opened from the View menu');
+  }
   await click(dock + ' .workbench-bottom-tabs button', '终端');
   const command = dock + ' ' + label('PowerShell 命令');
   await wait(() => page.evaluate('document.querySelector(' + q(command) + ')?.disabled === false'), 'Integrated terminal ready');
@@ -355,11 +393,29 @@ async function checkTypography() {
 
   await settings();
   assert.equal(await settingValue('内容字体'), 'inherit');
+  const names = value => value.split(',').map(name => name.trim().replace(/^["']|["']$/g, ''));
+  const assertStack = async (selector, stack, target = page) => assert.deepEqual(names(await css(selector, 'font-family', target)), names(stack), selector);
+  await assertStack('.app-shell', fontStacks.ui);
+  await assertStack('.settings-font-preview code', fontStacks.code);
+  const defaultChineseFonts = await platformFonts('.settings-font-preview h2');
+  assert.ok(defaultChineseFonts.includes('Microsoft YaHei UI'), `Default Chinese fallback is reported by Chromium. Received ${defaultChineseFonts.join(', ')}`);
+  const defaultCodeFonts = await platformFonts('.settings-font-preview code');
+  assert.ok(defaultCodeFonts.some(font => /Cascadia Mono|Consolas|Courier New/i.test(font)), `Default code font is reported by Chromium. Received ${defaultCodeFonts.join(', ')}`);
+  const mixedInterfaceFonts = await platformFonts('.settings-font-preview p');
+  await project('appearance-a');
+  await assertStack('.assistant-message-content > p', fontStacks.ui);
+  await assertStack('.assistant-message-content td', fontStacks.ui);
+  await assertStack('.composer-box textarea', fontStacks.ui);
+  await assertStack('.assistant-message-content p code', fontStacks.code);
+  await assertStack('.message-code-block pre', fontStacks.code);
+  const inlineGlyphs = await platformFonts('.assistant-message-content p code');
+  success('default-interface-content-table-input-and-code-use-shared-font-stacks', { defaultChineseFonts, defaultCodeFonts, mixedInterfaceFonts, inlineGlyphs });
+  await settings();
   await select('等宽字体', 'Courier New', prefs => prefs.codeFontFamily === 'Courier New');
   await select('代码字号', '19', prefs => prefs.codeFontSize === 19);
   await typography(null, shared);
   await inspectSettings(shared, 'Georgia', '400', 'italic');
-  await surface('.app-shell', 'Microsoft YaHei', '700', 'normal');
+  await surface('.app-shell', '-apple-system-body', '700', 'normal');
   await actualCodeFont('.settings-font-preview code');
   for (const id of ['appearance-a', 'appearance-b']) {
     await project(id);
@@ -441,6 +497,24 @@ async function checkTypography() {
   await wait(() => page.evaluate('innerWidth === 1064 && document.querySelector(".settings-detail").scrollWidth <= document.querySelector(".settings-detail").clientWidth'), 'Typography rows fit a narrow window');
   const screenshot = await page.command('Page.captureScreenshot', { format: 'png' });
   await fs.writeFile(path.join(output, 'appearance-typography.png'), Buffer.from(screenshot.data, 'base64'), { flag: 'wx' });
+  const beforeFontReset = await persisted();
+  await click('.settings-row button', '恢复 ChatGPT 字体');
+  const restored = await wait(async () => {
+    const p = await persisted();
+    return p.themePalettes.light.fontFamily === 'system' && p.themePalettes.light.codeFontFamily === 'default'
+      && p.themePalettes.light.contentFontFamily === 'inherit' ? p : false;
+  }, 'Only fonts reset for the active palette');
+  assert.deepEqual(restored.themePalettes.dark, beforeFontReset.themePalettes.dark);
+  for (const field of ['codeTheme', 'accentColor', 'appearancePreset', 'appearancePresetColors', 'windowBackdrop']) {
+    assert.deepEqual(restored.themePalettes.light[field], beforeFontReset.themePalettes.light[field], field);
+  }
+  for (const field of ['fontSize', 'chatInputFontSize', 'chatOutputFontSize', 'codeFontSize', 'themeMode', 'separateThemePalettes', 'terminalShell']) {
+    assert.deepEqual(restored[field], beforeFontReset[field], field);
+  }
+  await wait(() => settingValue('内容字体').then(value => value === 'inherit'), 'Rendered font reset');
+  await assertStack('.settings-content-font-preview', fontStacks.ui);
+  await assertStack('.settings-font-preview code', fontStacks.code);
+  success('font-only-reset-preserves-other-palette-colors-sizes-and-terminal');
   await click('.settings-reset-button');
   await wait(async () => {
     const prefs = await persisted();
@@ -585,7 +659,6 @@ async function checkCodeThemes() {
     await checkPainting(preview, choices.dark, 'dark');
     success('independent-palettes-and-current-and-legacy-theme-import');
 
-    const rail = '.app-shell > .activity-rail ';
     for (const id of ['appearance-a', 'appearance-b']) {
       await project(id, id === 'appearance-b');
       const snippet = 'const project = ' + q(id) + ';';
@@ -595,12 +668,12 @@ async function checkCodeThemes() {
       await wait(() => page.evaluate('Boolean(document.querySelector(".code-editor-pane .cm-content .scodex-syntax-keyword"))'), 'Script syntax in the actual editor');
       assert.match(await page.evaluate('document.querySelector(".cm-content")?.textContent'), new RegExp(id));
       await checkPainting('.code-editor-pane .cm-editor', choices.dark, 'dark');
-      await click(rail + label('主页'));
+      await backToChat();
       await openLiveGitDiff(id);
       await checkPainting('.git-diff-content', choices.dark, 'dark', false);
       assert.ok((await css('.git-diff-content .added', 'background-color')) !== (await css('.git-diff-content', 'background-color')));
       assert.equal(await page.evaluate('document.querySelector(".git-diff-content .added .diff-line-marker")?.textContent'), '+');
-      await click(rail + label('主页'));
+      await backToChat();
     }
     success('two-real-projects-apply-code-theme-to-chat-editor-and-git-diff');
 
@@ -1602,12 +1675,15 @@ async function main() {
   await toggle('独立明暗主题', true);
   assert.deepEqual(await actualPalette(light, 'light'), lightUi);
   const palettes = (await persisted()).themePalettes;
-  assert.deepEqual(palettes, { light, dark });
+  for (const [mode, palette] of Object.entries({ light, dark })) {
+    for (const [field, expected] of Object.entries(palette)) assert.equal(palettes[mode][field], expected, `${mode}.${field}`);
+    assert.equal(palettes[mode].appearancePreset, 'scodex');
+  }
   success('light-dark-theme-and-legacy-compatibility', { light: lightUi, dark: darkUi });
 
   await select('主题', 'high-contrast', p => p.themeStyle === 'high-contrast');
   await wait(async () => await css('.settings-row-group', 'border-top-width') === '2px', 'Strong border');
-  assert.notEqual(await css('.settings-row-copy p', 'color'), lightUi.muted);
+  assert.notEqual(await paintedColor('.settings-row-copy p'), lightUi.muted);
   await select('代码字号', 19, p => p.codeFontSize === 19);
   await select('聊天输入字号', 18, p => p.chatInputFontSize === 18);
   await select('聊天输出字号', 18, p => p.chatOutputFontSize === 18);
@@ -1616,7 +1692,7 @@ async function main() {
   await select('减少动态效果', 'on', p => p.reduceMotion === 'on');
   assert.equal(await css(label('浅色'), 'cursor'), 'default');
   assert.ok(parseFloat(await css(label('浅色'), 'transition-duration')) < 0.001);
-  assert.equal(await css('.settings-font-preview code', 'font-size'), '19px');
+  await wait(async () => await css('.settings-font-preview code', 'font-size') === '19px', 'The saved code size paints in the preview');
   success('contrast-code-size-pointer-and-motion', { border: '2px', cursor: 'default', codeSize: '19px' });
 
   await click('.settings-theme-transfer summary');
@@ -1698,7 +1774,7 @@ async function main() {
   report.status = '成功';
 }
 
-main().catch(error => { console.error(error); process.exitCode = 1; }).finally(async () => {
+main().catch(error => { report.error = String(error.stack || error); console.error(error); process.exitCode = 1; }).finally(async () => {
   try { await stop(); } catch (error) { console.error(error); report.status = '未测试'; process.exitCode = 1; }
   finally { socket?.close(); miniSocket?.close(); child?.unref(); }
   if (owned && (!child || child.exitCode !== null || child.signalCode !== null)) {

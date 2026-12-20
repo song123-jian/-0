@@ -77,7 +77,7 @@ export function settledTiming(message, now = Date.now(), elapsedMs) {
 export function resumeTranscriptMessage(message, now = Date.now()) {
   return { ...message, pending: true, startedAt: now, elapsedBeforeResume: messageElapsedMs(message) ?? 0,
     finishedAt: undefined, elapsedMs: undefined, stoppedAfter: undefined, error: undefined, cancelled: undefined,
-    resumable: undefined, finalContentOffset: undefined, approval: null, inputQuestion: null, phase: 'preparing' };
+    resumable: undefined, finalContentOffset: undefined, delivery: undefined, approval: null, inputQuestion: null, phase: 'preparing' };
 }
 
 export function messageProgressState(message = {}) {
@@ -87,11 +87,51 @@ export function messageProgressState(message = {}) {
   return message.resumable ? 'blocked' : 'complete';
 }
 
+// Older streams could put progress and the delivery report in the same text item.
+// Use source indices (including CRLF) so the original operation positions still match.
+function reportStart(content) {
+  if (!content.includes('方案交付')) return null;
+  let closing = null;
+  for (const match of content.matchAll(/^[^\r\n]+/gmu)) {
+    const line = match[0];
+    if (closing) {
+      if (closing.test(line)) closing = null;
+      continue;
+    }
+    const fence = fenceMatch(line);
+    if (fence) {
+      closing = new RegExp('^ {0,3}' + fence[1][0] + '{' + fence[1].length + ',}\\s*$');
+      continue;
+    }
+    if (/^ {0,3}##[ \t]+(?:1[.．、)][ \t]*)?方案交付(?:[ \t]+#+)?[ \t]*$/u.test(line)) {
+      return content.slice(match.index + line.length).trim() ? match.index : null;
+    }
+  }
+  return null;
+}
+
+function finalAnswerOffset(message) {
+  const { content, finalContentOffset: offset } = message;
+  if (message.pending || message.error || message.cancelled || typeof content !== 'string') return null;
+  if (Number.isInteger(offset) && offset > 0 && offset <= content.length) return offset;
+  if (offset !== 0 && offset !== undefined) return null;
+  const report = ['implementation', 'artifact', 'plan'].includes(message.delivery?.kind);
+  if (report || message.operations?.length || message.runtimeNarrative) {
+    const start = reportStart(content);
+    if (start !== null) return start;
+  }
+  return offset === 0 ? 0 : null;
+}
+
+export function hasFinalAnswerBoundary(message) {
+  return finalAnswerOffset(message) !== null;
+}
+
 export function messageContentParts(message = {}) {
   const content = typeof message.content === 'string' ? message.content : '';
   if (message.pending) return { activity: content, answer: '' };
-  const offset = message.finalContentOffset;
-  if (!message.error && !message.cancelled && Number.isInteger(offset) && offset > 0 && offset < content.length) {
+  const offset = finalAnswerOffset(message);
+  if (offset > 0) {
     return { activity: content.slice(0, offset).trim(), answer: content.slice(offset).trim() };
   }
   return { activity: '', answer: content };
@@ -255,8 +295,7 @@ export function replaceTranscriptDraft(message, content) {
 export function messageTranscript(message = {}) {
   const content = typeof message.content === 'string' ? message.content : '';
   const operations = message.operations || [];
-  const offset = message.finalContentOffset;
-  const finalOffset = !message.pending && !message.error && !message.cancelled && Number.isInteger(offset) && offset > 0 && offset <= content.length ? offset : 0;
+  const finalOffset = finalAnswerOffset(message) ?? 0;
   const hasAnchors = operations.some(operation => Number.isInteger(operation.contentOffset) && operation.contentOffset >= 0 && operation.contentOffset <= content.length);
   const entries = [];
   let cursor = 0;

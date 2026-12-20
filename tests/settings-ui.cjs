@@ -166,7 +166,7 @@ async function run() {
     assert.equal(await cdp.evaluate('Boolean(document.querySelector(".settings-activity svg.lucide-settings"))'), true);
     await click(aria('设置'));
     const labels = await cdp.evaluate('[...document.querySelectorAll(".settings-row-copy strong")].map(el=>el.textContent)');
-    for (const label of ['默认权限', '本地聊天文件夹', '本地工作区', '默认文件打开位置', '集成终端 Shell', '语言', '关闭窗口前确认', '默认使用完整视图', '新对话默认模式', '底部面板', '自动归档不活跃聊天', '压缩本地保存的聊天历史记录', '开源许可证', '插件与 SKILL 技能', '纯文本编辑器', '显示上下文窗口使用情况', '发送快捷键', '轮次完成通知', '启用权限通知', '启用问题通知', '启用 Dot 通知', '通知提示音']) assert.ok(labels.includes(label), label);
+    for (const label of ['默认权限', '本地聊天文件夹', '本地工作区', '默认文件打开位置', '集成终端 Shell', '语言', '关闭窗口前确认', '默认使用完整视图', '新对话默认模式', '显示底部面板按钮', '显示编辑器状态栏', '自动归档不活跃聊天', '压缩本地保存的聊天历史记录', '开源许可证', '插件与 SKILL 技能', '纯文本编辑器', '显示上下文窗口使用情况', '发送快捷键', '轮次完成通知', '启用权限通知', '启用问题通知', '通知提示音']) assert.ok(labels.includes(label), label);
     return { rowCount: labels.length };
   });
   if (process.argv.includes('--continue-after-general')) report.checks.push({ name: '常规选项操作与落盘、受限能力真实提示', status: 'passed', reused: '同一 EXE 与 renderer 上轮 UI 与磁盘回读通过；后续组使用相同偏好的隔离前置数据，不替代真实程序' });
@@ -179,9 +179,9 @@ async function run() {
     const prefs = await preferences(); assert.equal(prefs.notifyOnComplete, false);
     assert.equal(await cdp.evaluate('document.querySelector(".settings-detail").textContent.includes("暂不可用") && document.querySelector(".settings-detail").textContent.includes("未接入")'), true);
     await select('关闭窗口前确认', 'busy', 'closeConfirmation'); await selectFileOpen('vscode'); await select('默认权限', 'manual', 'contextAccess');
-    await toggle('底部面板', 'showEditorStatusBar', false);
+    await toggle('显示编辑器状态栏', 'showEditorStatusBar', false);
     await click(aria('文件与代码')); assert.equal(await cdp.evaluate('getComputedStyle(document.querySelector(".editor-statusbar")).display'), 'none');
-    await click(aria('设置')); await toggle('底部面板', 'showEditorStatusBar', true);
+    await click(aria('设置')); await toggle('显示编辑器状态栏', 'showEditorStatusBar', true);
     await toggle('默认使用完整视图', 'defaultFullView', true);
     await click(aria('新建对话'));
     await waitFor(() => cdp.evaluate('document.querySelector(".app-shell").classList.contains("rail-collapsed") && document.querySelector(".browser-pane").hidden'), 'new chat full view');

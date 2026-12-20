@@ -26,7 +26,8 @@ test('settings accept supported appearance and behavior values and reject malfor
   assert.equal(defaults.defaultFileOpen, 'vscode');
   assert.equal(defaults.browserPanelOpen, false);
   assert.equal(normalizePreferences({ browserPanelOpen: true }).browserPanelOpen, true);
-  assert.equal(defaults.fontFamily, 'Microsoft YaHei');
+  assert.equal(defaults.fontFamily, 'system');
+  assert.equal(defaults.appearancePreset, 'chatgpt');
   assert.equal(defaults.contentFontFamily, 'inherit');
   assert.equal(defaults.fontVariant, 'default');
   assert.equal(defaults.contentFontVariant, 'default');

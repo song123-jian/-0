@@ -1,6 +1,6 @@
 export const callFailureLabels = {
   credentials: '服务授权', 'rate-limit': '配额或限流', endpoint: '接口或模型未找到', proxy: '独立代理',
-  connection: '连接未建立', 'unknown-delivery': '送达或完成状态未知', rejected: '服务拒绝请求', request: '请求未完成',
+  connection: '连接未建立', 'unknown-delivery': '送达或完成状态未知', rejected: '服务拒绝请求', 'response-format': '兼容响应格式无效', request: '请求未完成',
 };
 
 export const diagnosticProbes = ['对话', '工具调用', '上下文压缩', '图片识别'];

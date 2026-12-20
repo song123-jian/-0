@@ -1,6 +1,7 @@
 const { normalizeChatImages } = require('./chat-images.cjs');
 const { normalizeAttachmentRecords, assertChatVideoImageLimit } = require('./chat-attachments.cjs');
 const { normalizeFileContextMeta } = require('./file-context.cjs');
+const { normalizeChatAttachmentOrder } = require('./chat-attachment-order.cjs');
 
 const MAX_PENDING = 20;
 const MAX_TEXT_LENGTH = 64000;
@@ -26,9 +27,11 @@ function createSteeringQueue() {
       }
       if (pending.length >= MAX_PENDING) throw new Error('待处理的引导过多，请等待模型接收。');
       if (seen.has(input.id)) throw Error('此引导已提交。');
+      const attachmentOrder = normalizeChatAttachmentOrder(input, { images, attachments, fileContext });
       seen.add(input.id);
       pending.push({ id: input.id, text, ...(images.length ? { images } : {}), ...(attachments.length ? { attachments } : {}),
-        ...(fileContext ? { fileContext } : {}), ...(fileContext && fileContextMeta ? { fileContextMeta } : {}) });
+        ...(fileContext ? { fileContext } : {}), ...(fileContext && fileContextMeta ? { fileContextMeta } : {}),
+        ...(attachmentOrder ? { attachmentOrder } : {}) });
       for (const listener of listeners) { try { listener(); } catch {} }
       return true;
     },

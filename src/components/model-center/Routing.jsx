@@ -2,14 +2,23 @@ import React, { useState } from 'react';
 import { assignPurpose, modes, modeField, enabled, field, modelName, routeNames, preview, DELEGATE_ROLES, protocols, serviceFor } from '../../lib/model-center.js';
 import { ModelOptions } from './Models.jsx';
 import { RoleDefaults } from './RoleSelection.jsx';
+import { ArchitectureRoutingSettings } from '../architecture-routing-settings.jsx';
 
-export function Routing({ config, directory, edit, projectId, roleDrafts, setRoleDrafts, saveRoleProfile, roleSavingDisabled }) {
+export function Routing({ config, directory, edit, permission, projectId, roleDrafts, setRoleDrafts, saveRoleProfile,
+  roleSavingDisabled, dirty, disabled, working, perform, accept }) {
   const [prompt, setPrompt] = useState('');
-  const route = prompt.trim() && preview(config, prompt);
+  const route = prompt.trim() && preview(config, prompt, { permission });
   const set = (key, value) => edit(next => { next[key] = value; });
+  const update = changes => edit(next => { Object.assign(next, changes); });
   const automatic = config.architectureRoutingEnabled;
   const roles = config.collaborationMode === 'roles';
   const assign = (purpose, id) => edit((_, dir) => assignPurpose(dir, purpose, id));
+  const compare = () => perform('比较模型任务', async () => {
+    const comparison = await window.scodex.benchmarkModelArchitecture({ previewOnly: true });
+    const saved = await window.scodex.applyModelComparison(comparison.id);
+    accept(saved);
+    return `已保存 ${comparison.entries.length} 条模型路线的任务对比结果`;
+  });
   return <>
     <label className="mc-line"><strong>自动选路</strong><input type="checkbox" role="switch" className="mc-switch" checked={automatic}
       onChange={e => set('architectureRoutingEnabled', e.target.checked)} /></label>
@@ -24,6 +33,8 @@ export function Routing({ config, directory, edit, projectId, roleDrafts, setRol
         </select>
       </label>;
     })}
+    <ArchitectureRoutingSettings form={config} update={update} disabled={disabled || dirty}
+      working={working === '比较模型任务'} onCompare={compare} />
     <section className="mc-section"><h3>选路预览</h3>
       <label>输入示例任务，在本机预览新聊天的选择<input placeholder="例如，翻译：Hello world" value={prompt} onChange={e => setPrompt(e.target.value)} /></label>
       {route && <p role="status">{route.task} → {route.purpose} → <strong>{modelName(config, route.mode)}</strong> · {route.reason}

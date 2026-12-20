@@ -238,11 +238,27 @@ test('recorded final-answer boundary survives history normalization without losi
     reply(++calls === 1 ? toolMessage : { content: '最后答复。' }) });
   assert.equal(result.text, '先检查文件。\n\n最后答复。');
   const message = { id: 'answer', role: 'assistant', content: result.text, finalContentOffset: result.finalContentOffset };
-  const saved = normalizeLibrary({ conversations: [{ id: 'chat', messages: [message] }] }).conversations[0].messages[0];
+  const readHistory = entry => normalizeLibrary({ conversations: [{ id: 'chat', messages: [entry] }] }).conversations[0].messages[0];
+  const saved = readHistory(message);
   assert.equal(saved.content, result.text);
+  assert.equal(saved.finalContentOffset, result.finalContentOffset);
   assert.deepEqual(messageContentParts(saved), { activity: '先检查文件。', answer: '最后答复。' });
-  for (const offset of [-1, 1.5, result.text.length, 99999]) {
-    assert.deepEqual(messageContentParts({ ...message, finalContentOffset: offset }), { activity: '', answer: result.text });
+
+  const cases = [
+    { offset: 0, retained: true, parts: { activity: '', answer: result.text } },
+    // A boundary at the end records that there is no separate final answer.
+    { offset: result.text.length, retained: true, parts: { activity: result.text, answer: '' } },
+    ...[-1, 1.5, 99999, '0'].map(offset => ({ offset, retained: false, parts: { activity: '', answer: result.text } })),
+  ];
+  for (const { offset, retained, parts } of cases) {
+    const entry = { ...message, finalContentOffset: offset };
+    const history = readHistory(entry);
+    const label = 'offset ' + JSON.stringify(offset);
+    assert.equal(history.content, result.text, label);
+    assert.equal(Object.hasOwn(history, 'finalContentOffset'), retained, label);
+    if (retained) assert.equal(history.finalContentOffset, offset, label);
+    assert.deepEqual(messageContentParts(entry), parts, label);
+    assert.deepEqual(messageContentParts(history), parts, label);
   }
 });
 

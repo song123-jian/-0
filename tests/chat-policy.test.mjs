@@ -5,6 +5,19 @@ import { inferWorkMode } from '../src/lib/work-mode-inference.js';
 import { getChatOutput, selectChatOutput } from '../src/lib/chat-output.js';
 const { requestToolsEnabled, goalInstruction, implementationProgressInstruction, continuationSource, isClearlyReadOnlyRequest, requiresToolExecution, replyMessageContext, safeHistory, desktopTaskIntent } = createRequire(import.meta.url)('../electron/chat-policy.cjs');
 
+test('shared turn contract separates process and final without forcing reports on plain answers', () => {
+  const { turnContractInstruction } = createRequire(import.meta.url)('../electron/chat-policy.cjs');
+  for (const mode of ['code', 'plan', 'answer']) {
+    const contract = turnContractInstruction({ mode, execution: true, readOnly: mode === 'plan',
+      deliveryKind: mode === 'code' ? 'implementation' : mode });
+    assert.match(contract, /执行过程与最终正文分开记录/);
+    assert.match(contract, /不再次要求同一授权/);
+    assert.match(contract, /不编造只读限制/);
+    if (mode === 'answer') assert.doesNotMatch(contract, /方案交付/);
+    else assert.match(contract, /方案交付/);
+  }
+});
+
 test('normal requests automatically offer tools regardless of the obsolete execution preference', () => {
   for (const executionEnabled of [undefined, false, true]) {
     assert.equal(requestToolsEnabled({ executionEnabled }, { contextAccess: 'manual' }), true);
@@ -60,7 +73,10 @@ test('implementation guidance calls for concrete progress updates and evidence-b
   assert.equal(implementationProgressInstruction(false), '');
   const instruction = implementationProgressInstruction(true);
   assert.match(instruction, /关键阶段.*进展/);
-  assert.match(instruction, /已完成.*验证.*未完成/);
+  assert.match(instruction, /无编号二级标题“方案交付”“实施总结”“程序验收”“未完成”“验证结果”“实施下一步计划”/);
+  assert.match(instruction, /独立列“交付状态”及末行“使用 Skill”/);
+  assert.match(instruction, /“当前已核实状态”“目标运行链”和对象的“目标规则”/);
+  assert.match(instruction, /失败、阻塞或未覆盖项/);
   assert.match(instruction, /实际工具结果/);
   assert.match(instruction, /完成时刻/);
   assert.equal(requiresToolExecution('有个问题需要修复，文字和文字中间所有的内容都要可以折叠展开', 'answer'), true);

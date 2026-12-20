@@ -11,6 +11,35 @@ const { withFileCommit } = require('../electron/file-commit.cjs');
 const encryption = { isEncryptionAvailable: () => true, encryptString: text => Buffer.from(text), decryptString: buffer => buffer.toString() };
 async function fixture(t) { const root = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-file-changes-')); t.after(() => fs.rm(root, { recursive: true, force: true })); const workspace = path.join(root, 'workspace'); await fs.mkdir(workspace); const directory = path.join(root, 'records'); return { root, workspace, directory, service: createTaskFileChanges(directory, { encryption }) }; }
 
+test('command evidence includes only files changed by that command', async t => {
+  const { workspace, service } = await fixture(t);
+  const tracker = service.begin(crypto.randomUUID(), workspace, 'chat');
+  const calls = [];
+  const options = { onTrackedChanges: paths => calls.push(paths) };
+  await tracker.command(() => fs.writeFile(path.join(workspace, 'first.txt'), 'one'), options);
+  await tracker.command(async () => {}, options);
+  await tracker.command(() => fs.writeFile(path.join(workspace, 'second.txt'), 'two'), options);
+  assert.deepEqual(calls, [['first.txt'], [], ['second.txt']]);
+  await tracker.finish();
+});
+
+test('command write time survives finish, persisted reload and resume', async t => {
+  const { workspace, directory, service } = await fixture(t);
+  const id = crypto.randomUUID(), target = path.join(workspace, '中文记录.txt');
+  const tracker = service.begin(id, workspace, 'chat');
+  const startedAt = Date.now();
+  await tracker.command(() => fs.writeFile(target, '已保存的中文\n'));
+  const finished = await tracker.finish();
+  const timestamp = finished.files[0].lastWriteAt;
+  assert.ok(Number.isFinite(timestamp) && timestamp >= startedAt && timestamp <= Date.now());
+  const stored = JSON.parse(await fs.readFile(path.join(directory, id + '.bin'), 'utf8'));
+  assert.equal(stored.files[0].lastWriteAt, timestamp);
+  assert.equal((await service.details(id, 'chat', { summaryOnly: true })).files[0].lastWriteAt, timestamp);
+  const resumed = await service.resume(id, workspace, 'chat');
+  assert.equal((await resumed.finish()).files[0].lastWriteAt, timestamp);
+  assert.equal(await fs.readFile(target, 'utf8'), '已保存的中文\n');
+});
+
 test('command capture is not exhausted by 16 MiB of unchanged workspace files and reuses safe baselines', async t => {
   const { workspace, service, directory } = await fixture(t);
   for (let i = 0; i < 36; i++) await fs.writeFile(path.join(workspace, String(i).padStart(2, '0') + '.txt'), Buffer.alloc(512 * 1024, 97));

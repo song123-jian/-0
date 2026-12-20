@@ -65,14 +65,22 @@ async function readFolderMetadata(read) {
 }
 
 async function collectTextFiles(root, rootEntries, {
-  realpath, readdir, guard, readTextFile,
+  realpath, readdir, guard,
 }) {
   const state = { candidates: [], skipped: 0, scanned: 0, scanLimited: false };
   async function scan(directory, entries, depth) {
     await guard();
     const resolved = await readFolderMetadata(() => realpath(directory));
+    await guard();
     if (pathKey(resolved) !== pathKey(directory) || !within(root, resolved)) { state.skipped++; return; }
-    const ordered = [...entries].sort((a, b) => a.name.localeCompare(b.name, 'zh-CN', { numeric: true }));
+    const currentEntries = entries ?? await readFolderMetadata(() => readdir(directory, { withFileTypes: true }));
+    await guard();
+    if (!entries) {
+      const confirmed = await readFolderMetadata(() => realpath(directory));
+      await guard();
+      if (pathKey(confirmed) !== pathKey(directory) || !within(root, confirmed)) { state.skipped++; return; }
+    }
+    const ordered = [...currentEntries].sort((first, second) => first.name.localeCompare(second.name, 'zh-CN', { numeric: true }));
     for (const entry of ordered) {
       if (state.scanned >= MAX_SCAN_ENTRIES_PER_FOLDER) { state.scanLimited = true; return; }
       state.scanned++;
@@ -81,8 +89,7 @@ async function collectTextFiles(root, rootEntries, {
       if (entry.name.startsWith('.')) { state.skipped++; continue; }
       if (entry.isDirectory()) {
         if (SKIP_DIRECTORIES.test(entry.name) || depth >= MAX_SCAN_DEPTH) { state.skipped++; continue; }
-        const nested = await readFolderMetadata(() => readdir(file, { withFileTypes: true }));
-        await scan(file, nested, depth + 1);
+        await scan(file, null, depth + 1);
         if (state.scanLimited) return;
         continue;
       }
@@ -156,7 +163,7 @@ async function prepareDroppedFolderContexts(values, {
   let remainingFileSlots = MAX_TEXT_FILES_TOTAL;
   const bodySections = [];
   for (const folder of folders) {
-    const collected = await collectTextFiles(folder.target, folder.entries, { realpath, readdir, guard, readTextFile });
+    const collected = await collectTextFiles(folder.target, folder.entries, { realpath, readdir, guard });
     const { state } = collected;
     const files = [];
     let readCount = 0, truncated = false;
@@ -164,6 +171,7 @@ async function prepareDroppedFolderContexts(values, {
       await folder.assertTarget();
       if (textBudget <= 0 || remainingFileSlots <= 0) { state.skipped++; continue; }
       await guard();
+      remainingFileSlots--;
       const bytes = await readTextFile(candidate.file, folder.target);
       await folder.assertTarget();
       const text = bytes && decodeText(bytes);
@@ -174,7 +182,6 @@ async function prepareDroppedFolderContexts(values, {
       if (body.length < text.length) truncated = true;
       textBudget -= body.length;
       files.push({ file: clean(candidate.relative).slice(0, 120), text: body });
-      remainingFileSlots--;
       if (truncated) break;
     }
     const summary = `正文读取 ${readCount} 个 Markdown/TXT 文件，跳过 ${state.skipped} 个其他或无法读取项${state.scanLimited ? '，扫描达到条目上限，未检查其余项目' : ''}${truncated ? '，正文已按上下文上限截断' : ''}。`;
@@ -182,6 +189,7 @@ async function prepareDroppedFolderContexts(values, {
   }
   const text = [prefix, listingText, bodySections.length ? bodySections.join('\n\n') : ''].filter(Boolean).join('\n\n');
   if (text.length > MAX_CONTEXT_CHARS) throw new Error('拖入文件夹的目录与正文总量超过上下文限制，请减少目录项或文件后重试。');
+  await guard();
   return text;
 }
 

@@ -142,25 +142,54 @@ async function clickControl(cdp, selector) {
   await waitFor(() => cdp.evaluate(`(() => { const control = document.querySelector(${JSON.stringify(selector)}); if (!control || control.disabled || !control.getClientRects().length) return false; control.click(); return true; })()`), `enabled ${selector}`);
 }
 
-async function openView(cdp, label) {
-  const rail = '.activity-rail';
-  if (['主页', '最近', '设置'].includes(label)) {
-    await clickControl(cdp, `${rail} [aria-label="${label}"]`);
-  } else {
-    await clickControl(cdp, `${rail} [aria-label="更多"][aria-expanded="false"]`);
-    await clickByText(cdp, `${rail} .activity-menu button`, label);
+async function menuAction(cdp, menu, action) {
+  const trigger = '.app-menu-trigger[data-app-menu-id="' + menu + '"]';
+  if (!await cdp.evaluate('document.querySelector(' + JSON.stringify(trigger) + ')?.getAttribute("aria-expanded") === "true"')) {
+    await clickControl(cdp, trigger);
   }
+  await clickControl(cdp, '.app-menu-popover [data-menu-action="' + action + '"]');
+}
+
+async function openView(cdp, label) {
+  const tools = { '主页': 'assistant', '最近': 'recent', '设置': 'setting:general',
+    '文件与代码': 'files', '图片': 'images', '表格': 'tables', '技能': 'skills', '插件': 'plugins', '定时任务': 'tasks' };
+  assert.ok(tools[label], 'Known navigation target ' + label);
+  if (!await cdp.evaluate('Boolean(document.querySelector("dialog.command-palette[open]"))')) {
+    await menuAction(cdp, 'view', 'find');
+  }
+  await clickControl(cdp, '[id="command-tool-' + tools[label] + '"]');
+  await waitFor(() => cdp.evaluate('!document.querySelector("dialog.command-palette[open]")'), 'closed tool search after ' + label);
+}
+
+async function newChat(cdp) {
+  await menuAction(cdp, 'file', 'new-chat');
+  await waitFor(() => cdp.evaluate(startScreen), 'new chat welcome and composer');
+}
+
+async function waitForHistorySaved(cdp, profileRoot, description) {
+  await waitFor(async () => {
+    const status = await cdp.evaluate('({ pending: Boolean(document.querySelector(".history-save-state")), draft: document.querySelector(' + JSON.stringify(composer) + ')?.value ?? null })');
+    if (status.pending) return false;
+    const library = JSON.parse(await fs.readFile(path.join(profileRoot, 'conversations.json'), 'utf8'));
+    if (status.draft === null) return true;
+    const persistedDraft = library.composerDraft?.text ?? library.conversations.find(chat => chat.id === library.activeId)?.draft ?? '';
+    return persistedDraft === status.draft;
+  }, description);
 }
 
 async function replaceFocusedText(cdp, selector, value) {
-  const focused = await cdp.evaluate(`(() => { const element = document.querySelector(${JSON.stringify(selector)}); if (!element) return false; element.focus(); if (typeof element.select === 'function') { element.select(); return 'native'; } return 'editable'; })()`);
-  assert.ok(focused, `Expected editable control ${selector}`);
-  if (focused === 'editable') {
-    await cdp.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', modifiers: 2, commands: ['selectAll'] });
-    await cdp.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', modifiers: 2 });
+  const query = 'document.querySelector(' + JSON.stringify(selector) + ')';
+  await cdp.evaluate('new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))');
+  const point = await waitFor(() => cdp.evaluate('(() => { const element = ' + query + '; if (!element || element.disabled) return null; element.scrollIntoView({ block: "nearest" }); const rect = element.getBoundingClientRect(); if (!rect.width || !rect.height) { element.focus({ preventScroll: true }); return document.activeElement === element ? { focused: true } : null; } const x = rect.left + rect.width / 2, y = rect.top + rect.height / 2; const hit = document.elementFromPoint(x, y); if (hit === element || element.contains(hit)) return { x, y }; element.focus({ preventScroll: true }); return document.activeElement === element ? { focused: true } : null; })()'), 'visible editable control ' + selector);
+  if (!point.focused) {
+    await cdp.command('Input.dispatchMouseEvent', { ...point, type: 'mousePressed', button: 'left', clickCount: 1 });
+    await cdp.command('Input.dispatchMouseEvent', { ...point, type: 'mouseReleased', button: 'left', clickCount: 1 });
   }
+  await waitFor(() => cdp.evaluate('document.activeElement === ' + query), 'focus in ' + selector);
+  await cdp.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', modifiers: 2, commands: ['selectAll'] });
+  await cdp.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', modifiers: 2 });
   await cdp.command('Input.insertText', { text: value });
-  await waitFor(() => cdp.evaluate(`(() => { const element = document.querySelector(${JSON.stringify(selector)}); return (element?.value ?? element?.textContent) === ${JSON.stringify(value)}; })()`), `exact field value in ${selector}`);
+  await waitFor(() => cdp.evaluate('(() => { const element = ' + query + '; return (element?.value ?? element?.textContent) === ' + JSON.stringify(value) + '; })()'), 'exact field value in ' + selector);
 }
 
 function isAlive(pid) {
@@ -414,6 +443,7 @@ async function main() {
       cdp = createCdp(socket);
       await cdp.command('Runtime.enable');
       await cdp.command('Page.enable');
+      if (smokeScope.startsWith('composer')) await cdp.command('Page.bringToFront');
       await waitFor(() => cdp.evaluate("Boolean(document.querySelector('.app-shell .rail'))"), 'workbench UI render');
     };
     const restartApplication = async () => {
@@ -446,8 +476,8 @@ async function main() {
         return { controls: controls.map(button => button.getAttribute('aria-label') || button.textContent),
           singleRow: bounds.top === 0 && controls.every(button => button.offsetHeight > 0 && button.getBoundingClientRect().top === controls[0].getBoundingClientRect().top),
           captionFits: Boolean(caption && bounds.bottom >= caption.bottom && controls.every(button => button.getBoundingClientRect().right < caption.right)),
-          railBelow: document.querySelector('.reference-shell > .activity-rail').getBoundingClientRect().top === bounds.bottom,
-          duplicateHistory: Boolean(document.querySelector('.activity-rail .activity-history-controls')) };
+          railBelow: document.querySelector('.reference-shell > .rail').getBoundingClientRect().top === bounds.bottom,
+          duplicateHistory: Boolean(document.querySelector('.rail .activity-history-controls')) };
       })()`);
       assert.deepEqual(titleBar, { controls: ['收起侧栏', '后退', '前进', '文件', '编辑', '视图', '帮助'],
         singleRow: true, captionFits: true, railBelow: true, duplicateHistory: false }, 'The Windows native buttons and workbench navigation must share one top row');
@@ -460,7 +490,7 @@ async function main() {
       const navigation = await cdp.evaluate("[...document.querySelectorAll('.nav-item')].map((item) => item.textContent.trim())");
       assert.ok(navigation.some((label) => label.includes('定时任务')), 'Scheduled tasks must replace the old navigation entry.');
       assert.ok(!navigation.some((label) => label.includes('对话记录')), 'Conversation history must not remain as a navigation item.');
-      await clickByText(cdp, '.reference-new-chat', '新聊天');
+      await newChat(cdp);
 
       const checkWelcomeLayout = async (width, height) => {
         await cdp.command('Emulation.setDeviceMetricsOverride', { width, height, deviceScaleFactor: 1, mobile: false });
@@ -496,8 +526,7 @@ async function main() {
       assert.ok(failedRun.completedAt, 'Failed task run must have a completion time.');
       assert.match(await cdp.evaluate("document.querySelector('.task-run-status.failed')?.nextElementSibling?.textContent || ''"), /执行失败/);
 
-      await cdp.evaluate("document.querySelector('.activity-more > button').click()");
-      await clickByText(cdp, '.activity-menu button', '插件');
+      await openView(cdp, '插件');
       await waitFor(() => cdp.evaluate("document.querySelector('.extension-center h1')?.textContent === '插件'"), 'plugin center');
       await waitFor(() => cdp.evaluate("document.querySelector('.extension-empty strong')?.textContent === '当前没有已发现的插件包'"), 'honest local plugin inventory');
       await clickByText(cdp, '.extension-segment button', '公开目录');
@@ -549,8 +578,7 @@ async function main() {
       assert.equal(await fs.readFile(path.join(profileRoot, 'conversation.json'), 'utf8'), legacyHistory, 'Conversation history source must remain intact.');
       await cdp.evaluate("document.querySelector('button[aria-label=\"定时任务\"]').click()");
       await waitFor(() => cdp.evaluate("document.querySelector('.scheduled-detail-heading h2')?.textContent === '隔离验收任务' && Boolean(document.querySelector('.task-run-status.failed'))"), 'task and failure visible after restart');
-      await cdp.evaluate("document.querySelector('.activity-more > button').click()");
-      await clickByText(cdp, '.activity-menu button', '技能');
+      await openView(cdp, '技能');
       await waitFor(() => cdp.evaluate(`[...document.querySelectorAll('.skill-enable-toggle')].some((button) => button.getAttribute('aria-label') === ${JSON.stringify(`停用技能 ${smokeSkillName}`)} && button.getAttribute('aria-checked') === 'true')`), 'enabled local skill visible after restart');
       await cdp.evaluate("document.querySelector('button[aria-label=\"工作台首页\"]').click()");
       await waitFor(() => cdp.evaluate("Boolean(document.querySelector('.workspace-home-content h1'))"), 'assistant start screen after restart');
@@ -580,7 +608,7 @@ async function main() {
     const importedTitle = `${importedCard} .history-open strong`;
     const titles = () => cdp.evaluate("[...document.querySelectorAll('.history-open strong')].map(title => title.textContent.trim())");
     const draft = '规划草稿：中文与 emoji 🚀';
-    await clickByText(cdp, '.reference-new-chat', '新聊天');
+    await newChat(cdp);
     await waitFor(() => cdp.evaluate(startScreen), 'new chat welcome and composer');
     await replaceFocusedText(cdp, composer, draft);
     await openView(cdp, '最近');
@@ -611,7 +639,7 @@ async function main() {
     await waitFor(() => cdp.evaluate("Boolean(document.querySelector('.app-shell.rail-collapsed'))"), 'collapsed navigation');
     await clickControl(cdp, '[role="switch"][aria-label="收起左侧导航"][aria-checked="true"]');
     await waitFor(() => cdp.evaluate("!document.querySelector('.app-shell.rail-collapsed')"), 'expanded navigation');
-    await clickByText(cdp, '.reference-new-chat', '新聊天');
+    await newChat(cdp);
     await waitFor(() => cdp.evaluate(startScreen), 'office chat welcome and composer');
     assert.equal(await fs.readFile(path.join(profileRoot, 'conversation.json'), 'utf8'), legacyHistory, 'Legacy source must remain intact.');
     await cdp.command('Page.reload');
@@ -711,7 +739,7 @@ async function main() {
     await clickControl(cdp, 'button[aria-label="添加工具和上下文"]');
     }
     } else if (!['workbench-changes', 'shell', 'polish', 'composer', 'composer-finish'].includes(smokeScope)) {
-      await clickByText(cdp, '.reference-new-chat', '新聊天');
+      await newChat(cdp);
       await waitFor(() => cdp.evaluate(startScreen), 'new chat welcome after startup');
       await openView(cdp, '设置');
       await waitFor(() => cdp.evaluate("Boolean(document.querySelector('.settings-detail'))"), 'settings after review fixes');
@@ -723,10 +751,10 @@ async function main() {
     assert.equal(concurrentPreferences.defaultMode, 'code');
     assert.equal(concurrentPreferences.railCollapsed, true);
     await cdp.evaluate("window.scodex.savePreferences({ defaultMode: 'answer', railCollapsed: false })");
-    await waitFor(() => cdp.evaluate("document.querySelector('.history-save-state')?.textContent === '已保存到本机'"), 'new conversation saved before intentional renderer reload');
+    await waitForHistorySaved(cdp, profileRoot, 'new conversation saved before intentional renderer reload');
     await cdp.command('Page.reload');
     await waitFor(() => cdp.evaluate("Boolean(document.querySelector('.assistant-view') && !document.querySelector('.app-shell.rail-collapsed'))"), 'expanded navigation reloaded');
-    await clickByText(cdp, '.reference-new-chat', '新聊天');
+    await newChat(cdp);
     await waitFor(() => cdp.evaluate(startScreen), 'fresh unsent conversation after reload');
     assert.equal((await readPreferences()).defaultMode, 'answer', 'Default answer mode must survive reload.');
     }
@@ -746,31 +774,31 @@ async function main() {
     }
 
     if (['full', 'shell'].includes(smokeScope)) {
-      await require('./shell-checks.cjs')({ cdp, createCdp, clickByText, clickControl, openView, startScreen, replaceFocusedText, waitFor, profileRoot, releaseRoot: evidenceRoot, port, stopProcessTree, applicationPid });
+      await require('./shell-checks.cjs')({ cdp, createCdp, clickByText, clickControl, openView, newChat, waitForHistorySaved, startScreen, replaceFocusedText, waitFor, profileRoot, releaseRoot: evidenceRoot, port, stopProcessTree, applicationPid });
     }
 
-    const captureEvidence = async () => {
+    const captureEvidence = async (name) => {
       await cdp.evaluate("document.querySelector('button[aria-label=\"关闭提示\"]')?.click()");
       await cdp.evaluate("new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))");
       const screenshot = await cdp.command('Page.captureScreenshot', { format: 'png', captureBeyondViewport: false });
-      await fs.writeFile(screenshotPath, Buffer.from(screenshot.data, 'base64'));
+      await fs.writeFile(name ? path.join(evidenceRoot, name) : screenshotPath, Buffer.from(screenshot.data, 'base64'));
     };
     if (smokeScope === 'polish') await require('./finish-checks.cjs')({ cdp, clickByText, replaceFocusedText, waitFor, profileRoot, stopProcessTree });
-    if (smokeScope === 'composer') await require('./composer-checks.cjs')({ cdp, socket, clickByText, replaceFocusedText, waitFor, profileRoot, fixtureRoot, codeFile, originalCode, captureEvidence });
+    if (smokeScope === 'composer') await require('./composer-checks.cjs')({ cdp, socket, clickControl, openView, newChat, clickByText, replaceFocusedText, waitFor, profileRoot, fixtureRoot, codeFile, originalCode, captureEvidence });
     if (smokeScope === 'composer-finish') {
-      await clickByText(cdp, '.reference-new-chat', '新聊天');
-      await clickByText(cdp, '.composer-tools button', '');
-      await clickByText(cdp, '.composer-menu-item', '目标');
+      await newChat(cdp);
+      await clickControl(cdp, 'button[aria-label="添加工具和上下文"]');
+      await clickControl(cdp, '.composer-goal-entry');
       await replaceFocusedText(cdp, '#composer-goal', '收尾验证：目标与中文草稿保存 🚀');
       await clickByText(cdp, '.composer-goal-form button', '保存目标');
-      await waitFor(async () => JSON.parse(await fs.readFile(path.join(profileRoot, 'conversations.json'), 'utf8')).conversations.some(chat => chat.goal.includes('收尾验证')), 'goal persisted in final package');
+      await waitFor(async () => (await readLibrary()).composerDraft?.goal === '收尾验证：目标与中文草稿保存 🚀', 'goal persisted in final package');
       await cdp.evaluate("document.querySelector('button[aria-label=\"添加工具和上下文\"]').click()");
       await waitFor(() => cdp.evaluate("Boolean(document.querySelector('.composer-popover'))"), 'final package menu');
     }
 
     const boundaryError = await cdp.evaluate(`window.scodex.readTextFile(${JSON.stringify(path.join(projectRoot, 'package.json'))}).then(() => '', error => error.message)`);
     assert.match(boundaryError, /工作区/, 'Files outside the chosen workspace must be rejected.');
-    await waitFor(() => cdp.evaluate("document.querySelector('.history-save-state')?.textContent === '已保存到本机'"), 'final history save');
+    await waitForHistorySaved(cdp, profileRoot, 'final history save');
     if (smokeScope !== 'composer') await captureEvidence();
 
     if (skipNativeClose) {
@@ -792,6 +820,7 @@ async function main() {
       });
       console.log('Native-close signal:', await fs.readFile(closeSignalFile, 'utf8').catch(() => 'prepare-close signal not recorded'));
       const closedLibrary = JSON.parse(await fs.readFile(path.join(profileRoot, 'conversations.json'), 'utf8'));
+      if (smokeScope === 'composer-finish') assert.equal(closedLibrary.composerDraft?.goal, '收尾验证：目标与中文草稿保存 🚀');
       if (['full', 'conversations'].includes(smokeScope)) {
         assert.equal(closedLibrary.composerDraft?.text, closingDraft, 'The unsent draft must be saved by native close.');
         assert.equal(closedLibrary.composerDraft?.mode, 'answer');
@@ -804,7 +833,7 @@ async function main() {
     console.log(smokeScope === 'workbench-changes'
       ? 'Workbench changes passed on the packaged 1.0.4 executable: scheduled task state and failed-run persistence, local plugin/Skills inventory and toggle, project switching after full restart, legacy conversation preservation, and assistant start-screen viewport checks.'
       : smokeScope === 'composer-finish'
-      ? 'Composer finish passed: final 1.0.2 EXE, goal persistence, menu, workspace boundary, native close and Unicode draft readback. Full menu/permissions/search/font assertions remain valid from composer scope.'
+      ? 'Composer finish passed: goal persistence, menu, workspace boundary, native close and Unicode draft readback.'
       : smokeScope === 'composer'
       ? `Composer scope passed: actual EXE tools, files/folders/search, skills, plan/goal persistence, permission enforcement, keyboard/outside dismissal and viewport/font checks. ${skipNativeClose ? 'Native close/draft flush skipped; scoped cleanup follows.' : 'Native close/draft flush and cleanup complete.'}`
       : smokeScope === 'layout'
@@ -823,6 +852,15 @@ async function main() {
     primaryError = error;
     if (socket?.readyState === WebSocket.OPEN) {
       const diagnostic = await cdp.evaluate("({ activeView: document.querySelector('.breadcrumb')?.textContent, search: document.querySelector('input[aria-label=\"搜索对话\"]')?.value, titles: [...document.querySelectorAll('.history-open strong')].map(item => item.textContent), focus: document.activeElement?.outerHTML.slice(0, 500), buttons: [...document.querySelectorAll('.tool-heading button')].map(item => ({ label: item.textContent, disabled: item.disabled })), notice: document.querySelector('.toast')?.textContent })").catch(() => null);
+      if (smokeScope.startsWith('composer')) {
+        const details = await cdp.evaluate(`({ panel: document.querySelector('.composer-popover, .settings-detail-heading, dialog[open]')?.innerText.slice(0,1500),
+          activeChat: document.querySelector('button[data-chat-id][aria-current=true]')?.dataset.chatId,
+          goal: document.querySelector('.composer-goal-run-bar')?.innerText, composer: document.querySelector('.composer-box')?.innerText.slice(-400),
+          error: document.querySelector('.toast, .composer-menu-error')?.innerText })`).catch(() => null);
+        console.error('Composer diagnostic:', JSON.stringify(details));
+        const image = await cdp.command('Page.captureScreenshot', {format: 'png', captureBeyondViewport: false}).catch(() => null);
+        if (image?.data) await fs.writeFile(path.join(evidenceRoot, 'composer-failure.png'), Buffer.from(image.data, 'base64'));
+      }
       console.error('Failure UI state:', JSON.stringify(diagnostic));
     }
     throw error;

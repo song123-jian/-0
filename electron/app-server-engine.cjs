@@ -3,6 +3,7 @@ const { randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
+const { classifyOperationEffect } = require('./tool-effects.cjs');
 const { createInterface } = require('node:readline');
 const toml = require('@iarna/toml');
 const { checkConnection, startProviderBridge } = require('./app-server-provider.cjs');
@@ -13,7 +14,7 @@ const { abortable, stopReason } = require('./model-execution-policy.cjs');
 const { redact } = require('./model-team.cjs');
 const { completedEffectKey, createModelLoopGuard } = require('./model-loop-guard.cjs');
 const { trackWriteVerification, IMPLEMENTATION_FOLLOW_UP, verificationFollowUp, unverifiedWriteText,
-  GOAL_FINISH_TOOL, goalFinishInput, NON_IMPLEMENTATION_TOOLS } = require('./agent-runtime.cjs');
+  GOAL_FINISH_TOOL, goalFinishInput } = require('./agent-runtime.cjs');
 const { MAX_CHAT_IMAGES, normalizeChatImages, toolImageForModel, TOOL_IMAGE_EVIDENCE } = require('./chat-images.cjs');
 
 const PROVIDER = 'scodex_bridge';
@@ -405,7 +406,7 @@ async function runAppServerSegment({ executable, tempRoot = os.tmpdir(), connect
         }
         const endedAt = new Date().toISOString();
         const effectKey = status === 'succeeded' && data.ok === true ? completedEffectKey(name, args, workspaceRoot) : null;
-        if (!replay && status === 'succeeded' && data.ok !== false && (!NON_IMPLEMENTATION_TOOLS.has(name) || isImplementationEvidence(name, data))) implementationActions++;
+        if (!replay && status === 'succeeded' && data.ok !== false && (classifyOperationEffect({ name, args }) === 'write' || isImplementationEvidence(name, data))) implementationActions++;
         if (status === 'succeeded' && data.ok === true || name === 'run_command' && status === 'failed') {
           verification?.record(name, activity?.path || data.path || args.path, data.exitCode ?? activity?.exitCode, status, endedAt, args.command);
         }

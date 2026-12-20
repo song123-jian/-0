@@ -224,7 +224,7 @@ async function main() {
   await click(executionOptions);
   const routes = await page.evaluate('Array.from(document.querySelector(".composer-architecture").options, option => ({value:option.value,label:option.textContent.trim()}))');
   const architectureOptions = [
-    { value: 'current', label: '默认（不指定用途）' },
+    { value: 'current', label: '默认' },
     { value: 'app-server', label: '通用对话与办公' },
     { value: 'decoder-only', label: '代码与工具' },
     { value: 'encoder-decoder', label: '翻译与摘要' },

@@ -52,7 +52,7 @@ test('architecture selector labels are shared by settings and chat controls', ()
   const chat = fs.readFileSync(new URL('../src/workbench.jsx', import.meta.url), 'utf8');
   const chooser = fs.readFileSync(new URL('../src/components/model-center/Chooser.jsx', import.meta.url), 'utf8');
   assert.deepEqual(routeNames, { ...routing.ARCHITECTURE_NAMES, current: '默认' });
-  assert.match(settings, /ARCHITECTURE_OPTIONS\.map/u);
+  assert.match(settings, /Object\.entries\(routeNames\)\.map/u);
   assert.match(chat, /<Chooser\s/u);
   assert.match(chooser, /Object\.entries\(routeNames\)\.map/u);
   assert.deepEqual([...groupsForTools(definitions(['read_file', 'browser_open', 'subagent_start']))], ['core', 'browser', 'child']);

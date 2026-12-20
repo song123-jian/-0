@@ -1,4 +1,5 @@
 const { hasVideoAttachments, DEFAULT_VIDEO_PROMPT } = require('./chat-video-format.cjs');
+const { classifyOperationEffect, successfulWrite } = require('./tool-effects.cjs');
 const CONTINUE_PROMPT = /^继续(?:任务|执行)?[。.!！]?$/u;
 const WORK_MODES = new Set(['answer', 'plan', 'code', 'office']);
 const interruptedAssistant = item => item?.role === 'assistant' && (item.cancelled === true || item.resumable === true);
@@ -18,8 +19,9 @@ function plansBeforeExecuting(text) {
 }
 
 function isPlanDraftRequest(text) {
-  return /^(?:(?:请|帮我|先|只|仅)\s*)*(?:给出|给|制定|设计|列出|写出|提供|说明|总结|规划).{0,40}(?:方案|计划|步骤)/u.test(text)
-    && !plansBeforeExecuting(text)
+  const requestAtStart = /^(?:(?:请|帮我|先|只|仅)\s*)*(?:给出|给|制定|设计|列出|写出|提供|说明|总结|规划).{0,40}(?:方案|计划|步骤)/u.test(text);
+  const requestAtEnd = /(?:给出|提供|制定|设计|列出)\s*[^。！？.!?；;\n]{0,30}(?:方案|计划|步骤)[。.!！?？]?$/u.test(text);
+  return (requestAtStart || requestAtEnd) && !plansBeforeExecuting(text)
     && !/(?:按.{0,40}(?:方案|计划|建议).{0,16}|并|然后|随后|再)(?:实施|执行|落实)/u.test(text);
 }
 
@@ -30,15 +32,26 @@ function isTextOnlyIntent(value) {
 function isReadOnlyIntent(value) {
   const text = String(value || '').trim();
   return isTextOnlyIntent(text) || waitsForImplementationApproval(text) || isPlanDraftRequest(text)
+    || /(?:不要|禁止|暂不|先不|不用|无需|别)\s*(?:实施|执行|落实)(?:下一步|上述|这个|原)(?:计划|方案|步骤)/u.test(text)
+    || /(?:计划|方案|实施|执行)(?:确认)?授权[？?]$/u.test(text)
     || /^(?:请\s*)?(?:只|仅)(?:做)?(?:解释|说明|分析|评审|审查|总结|给出|提供|列出|制定|规划|查看|预览)/u.test(text)
     || /(?:不要|无需|不需要|暂不|暂时不|先不|不许|别)\s*(?:(?:实施|执行|动手)(?:任何(?:操作|任务)?|(?:本|该|这个)?(?:方案|计划|任务|操作))?|(?:做)?(?:任何)?(?:修改|写入|运行)(?:任何)?(?:(?:项目|程序)?(?:文件|代码|源码)|项目|程序)?)\s*(?=[，,。.!！?？；;：:]|$)/u.test(text)
     || /^(?:请\s*)?(?:不要|别|暂不|暂时不|不用|不必|无需|不需要)\s*(?:再\s*)?(?:按(?:照)?|采用|采纳)/u.test(text)
     || /(?:吗|么|可以|行不行|可行|如何)[？?]\s*$/u.test(text)
+    || /(?:^|[，,。；;])\s*(?:先\s*)?不\s*(?:再\s*)?(?:修改|写入|创建|删除|运行|执行)(?:任何)?(?:项目|程序)?(?:文件|代码|命令|操作)?/u.test(text)
     || /^(?:为什么|为何|怎么|如何|是否|能否|是什么)/u.test(text)
       && !/[。!?？；;]\s*(?:请|帮我|麻烦)?[^。!?？；;]{0,16}(?:修改|修复|实施|执行|优化|更新|提交)/u.test(text);
 }
 
 const namedRecommendation = /^(?:请\s*)?(?:实施|执行)推荐\s*[：:]\s*([^\n。！？!?；;，,]{1,160})/u;
+
+function explicitApproval(text) {
+  const value = text.normalize('NFKC').replace(/\*\*(确认|授权|实施|执行)\*\*/gu, '$1').replace(/[，、,\s]/gu, '').replace(/[。.!]+$/u, '');
+  if (/^(?:请)?(?:确认授权|确认|授权)?(?:实施|执行|落实)(?:下一步|上述|原|这版|该|此)(?:计划|方案|步骤)(?:确认授权|确认|授权)?$/u.test(value)) return { scope: '' };
+  const steps = value.match(/^(?:请)?(?:确认授权|确认|授权)?(?:仅|只)?(?:执行|实施|落实)(第[一二三四五六七八九十\d]+(?:[-至到][一二三四五六七八九十\d]+)?步)(?:确认授权|授权)?$/u)
+    || value.match(/^(?:确认|授权|确认授权)(?:仅|只)?(第?\d+(?:[-至到]\d+)?步?)(?:实施|执行|落实)(?:授权)?$/u);
+  return steps ? { scope: steps[1] } : null;
+}
 
 function normalizedPlanTitle(value) {
   return String(value || '').normalize('NFKC').replace(/[\s*`「」“”]/gu, '').replace(/方案$/u, '').toLowerCase();
@@ -47,7 +60,7 @@ function normalizedPlanTitle(value) {
 function isPlanExecutionRequest(value) {
   const text = String(value || '').trim();
   if (!text || isReadOnlyIntent(text) || /[？?]\s*$/u.test(text)) return false;
-  return namedRecommendation.test(text)
+  return Boolean(explicitApproval(text)) || namedRecommendation.test(text)
     || /(?:按(?:照)?|采用|采纳).{0,40}(?:方案|计划|建议|推荐|第[一二三四五六七八九十\d]+(?:版|种|个)).{0,16}(?:实施|执行|落实|开工|修改|修复|动手|做|来)/u.test(text)
     || /按(?:照)?(?:你|您)(?:刚才|之前)?(?:说的|建议的|推荐的)(?:去)?(?:做|来|办|执行|实施|落实)/u.test(text)
     || /按(?:照)?(?:这个|这套|上面|之前的|刚才的|上述)(?:去)?(?:做|办|来|实施|执行|落实)/u.test(text)
@@ -64,7 +77,9 @@ function isImplementationRequest(value) {
 
 const shortAgreement = /^(?:好(?:的)?|可以|行|同意|确认|没问题|是的?|ok)[。.!！\s]*$/iu;
 const refinement = /(?:补充|补上|补全|完善|细化|调整|改一下|加上).{0,28}(?:方案|计划|步骤|验收标准)|(?:方案|计划|步骤|验收标准).{0,24}(?:补充|补全|完善|细化|调整)|(?:补上|补测|补充).{0,16}(?:的验收|验收条件)|^(?:(?:这个|该)?方向|(?:这版)?方案)(?:可以|可行|没问题)(?:[，,。！!]|$)/u;
-const hasExecuted = operation => operation?.status === 'succeeded' && ['write_file', 'edit_file', 'move_files', 'run_command'].includes(operation.name);
+const hasExecuted = successfulWrite;
+const uncertainEffect = operation => operation?.status === 'succeeded' && classifyOperationEffect(operation) === 'unknown';
+const changed = message => Boolean(message?.fileChanges) || message?.operations?.some(operation => hasExecuted(operation) || uncertainEffect(operation));
 
 function planHistory(messages) {
   return (Array.isArray(messages) ? messages : []).filter(item => ['user', 'assistant'].includes(item?.role) && !item.contextAction && !item.steering);
@@ -72,7 +87,7 @@ function planHistory(messages) {
 
 function isProposal(message, source) {
   if (!source || message?.role !== 'assistant' || message.pending || message.error || message.cancelled || message.resumable
-    || message.fileChanges || message.operations?.some(hasExecuted)
+    || changed(message)
     || typeof message.content !== 'string' || !message.content.trim()) return false;
   if (message.operations?.some(item => item.name === 'update_plan' && item.status === 'succeeded' && item.plan?.length)) return true;
   const statements = message.content.split(/(?<=[。！？!?])|\r?\n/u).map(line => line.trim())
@@ -88,34 +103,41 @@ function isProposal(message, source) {
   return hasAction && (labeled || ordered && (message.mode === 'plan' || source.mode === 'plan') || structuredReview);
 }
 
-function findPlanProposal(messages, reference) {
+function findPlanProposal(messages = [], reference) {
+  if (!reference && messages.findLast(item => ['user', 'assistant'].includes(item?.role) && !item.contextAction)?.steering) return null;
   const history = planHistory(messages);
   const index = reference ? history.findIndex(item => item.id === reference.messageId) : history.length - 1;
-  const proposal = history[index];
-  let sourceIndex = history.findLastIndex((item, position) => position < index && item.role === 'user');
-  if (sourceIndex < 0) return null;
-  let continued = false;
-  while (sourceIndex >= 2 && CONTINUE_PROMPT.test(String(history[sourceIndex].content || '').trim())) {
-    if (history[sourceIndex - 1]?.role !== 'assistant' || history[sourceIndex - 2]?.role !== 'user') break;
-    sourceIndex -= 2;
-    continued = true;
+  if (index < 1 || history[index]?.role !== 'assistant') return null;
+  // A referenced proposal cannot replay effects already completed after it.
+  if (history.slice(index + 1).some(item => item.role === 'assistant' && changed(item))) return null;
+  function locate(position) {
+    const answer = history[position];
+    const sourceIndex = history.findLastIndex((item, at) => at < position && item.role === 'user');
+    if (sourceIndex < 0 || !answer || changed(answer)) return null;
+    const source = history[sourceIndex], text = String(source.content || '').trim();
+    const prior = sourceIndex - 1;
+    const approves = isPlanExecutionRequest(text) || shortAgreement.test(text);
+    const refines = refinement.test(text) || source.mode === 'plan' && source.replyTo?.messageId === history[prior]?.id;
+    const lookup = /^(?:(?:请|麻烦|帮我|我|我们)\s*)*(?:(?:先|再|只|仅)\s*)*(?:查看|查询|检查|核对|解释|说明|进度|状态)/u.test(text);
+    // An unexecuted confirmation keeps the approved proposal, even if the reply repeats a plan.
+    if (approves || lookup) return prior > 0 ? locate(prior) : null;
+    if (CONTINUE_PROMPT.test(text)) {
+      if (!isProposal(answer, source) || prior < 1) return null;
+      let originalIndex = sourceIndex - 2;
+      while (originalIndex >= 2 && CONTINUE_PROMPT.test(String(history[originalIndex].content || '').trim())) originalIndex -= 2;
+      return { proposal: answer, sourceIndex: originalIndex, continued: true };
+    }
+    if (!isProposal(answer, source)) return null;
+    const earlier = refines && prior > 0 ? locate(prior) : null;
+    return { proposal: answer, sourceIndex: earlier?.sourceIndex ?? sourceIndex, continued: earlier?.continued || false };
   }
-  if (!isProposal(proposal, history[sourceIndex])) return null;
-  // A new message supersedes the default confirmation target. Context compaction is transparent.
-  if (!reference && messages.findLast(item => ['user', 'assistant'].includes(item?.role) && !item.contextAction) !== proposal) return null;
-  while (sourceIndex >= 2) {
-    const current = history[sourceIndex];
-    const previousAnswer = history[sourceIndex - 1];
-    const previousRequest = history[sourceIndex - 2];
-    if (previousAnswer.role !== 'assistant' || previousRequest.role !== 'user') break;
-    const refersToPreviousPlan = refinement.test(current.content || '')
-      || current.mode === 'plan' && current.replyTo?.messageId === previousAnswer.id;
-    if (!refersToPreviousPlan) break;
-    sourceIndex -= 2;
-  }
+  const found = locate(index);
+  if (!found) return null;
+  const { proposal, sourceIndex, continued } = found;
   const source = history[sourceIndex];
   const supplements = messages.slice(messages.indexOf(source) + 1, messages.indexOf(proposal))
     .filter(item => item?.role === 'user' && !item.contextAction && (!item.steering || item.steering.status === 'accepted'));
+  if (proposal !== history[index]) supplements.push(...history.slice(history.indexOf(proposal) + 1, index).filter(item => item.role === 'user'));
   const completedOperations = continued ? history.slice(sourceIndex + 1, index)
     .filter(item => item?.role === 'assistant').flatMap(item => item.operations || []).filter(hasExecuted)
     .map(operation => ({ name: operation.name, path: typeof operation.path === 'string' ? operation.path : '' })) : [];
@@ -127,12 +149,13 @@ function asksToStart(content) {
   return /^(?:请问[，,\s]*)?(?:我|我们|你)?(?:(?:现在|接下来|可以|是否|要不要|要|确认|按此方案|按这版方案)\s*)*(?:开始(?:实施|执行|修改|修复|写入|动手)|开工|动手|按(?:此|这版|上面|上述)(?:方案|计划)(?:实施|执行|修改))(?:(?:这版|当前|这个)?(?:方案|计划|任务|文件))?(?:可以|行不行)?(?:吗|么|呢)?[？?]$/u.test(last);
 }
 
-function resolvePlanTurn(prompt, mode, messages, replyTo, { queued = false } = {}) {
+function resolvePlanTurn(prompt, mode, messages, replyTo, { queued = false, explicitPlanMode = mode === 'plan' } = {}) {
   const text = String(prompt || '').trim();
-  if (mode === 'plan' || waitsForImplementationApproval(text)) return { kind: 'plan' };
-  if (!text || isPlanDraftRequest(text) || plansBeforeExecuting(text)) return null;
+  if (explicitPlanMode || waitsForImplementationApproval(text) || isPlanDraftRequest(text)) return { kind: 'plan' };
+  if (!text || plansBeforeExecuting(text)) return null;
   const agrees = shortAgreement.test(text);
   const confirms = isPlanExecutionRequest(text);
+  if (mode === 'plan' && !confirms && !agrees) return { kind: 'plan' };
   const clarifies = refinement.test(text);
   const reviewQuestion = /[？?]$/u.test(text);
   if (!(agrees || confirms || clarifies || reviewQuestion)) return null;
@@ -142,7 +165,7 @@ function resolvePlanTurn(prompt, mode, messages, replyTo, { queued = false } = {
   if (confirms || answersStartQuestion) {
     const title = normalizedPlanTitle(text.match(namedRecommendation)?.[1]);
     const matches = !title || normalizedPlanTitle(plan?.proposal?.content).includes(title);
-    return plan && !queued && matches ? { kind: 'confirmed', ...plan } : { kind: 'clarify' };
+    return plan && !queued && matches ? { kind: 'confirmed', ...plan, scope: explicitApproval(text)?.scope || '' } : { kind: 'clarify' };
   }
   if (plan) return { kind: 'plan', proposal: plan.proposal };
   return agrees ? { kind: 'read-only' } : null;

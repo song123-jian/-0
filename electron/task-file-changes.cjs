@@ -115,7 +115,8 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
     await fs.rename(temporary, destination);
   }
   async function load(id) { const target = file(id); if ((await fs.stat(target)).size > 48 * 1024 * 1024) throw Error('文件修改记录超过读取限制'); return JSON.parse(encryption.decryptString(await fs.readFile(target))); }
-  function summary(record) { return { id: record.id, undone: !!record.undone, undoPending: undoPending(record), warning: record.warning || '', ...(record.coverage ? { coverage: record.coverage } : {}), files: record.files.map(item => ({ path: item.relative, ...(item.counts || difference(decode(item.before), decode(item.after))), kind: item.before === null ? 'added' : item.after === null ? 'deleted' : 'modified' })).map(({ diff, ...item }) => item) }; }
+  function summary(record) { return { id: record.id, undone: !!record.undone, undoPending: undoPending(record), warning: record.warning || '', ...(record.coverage ? { coverage: record.coverage } : {}), files: record.files.map(item => ({ path: item.relative, ...(item.counts || difference(decode(item.before), decode(item.after))), kind: item.before === null ? 'added' : item.after === null ? 'deleted' : 'modified',
+    ...(Number.isFinite(item.lastWriteAt) && { lastWriteAt: item.lastWriteAt }) })).map(({ diff, ...item }) => item) }; }
   function begin(id, workspaceRoot, conversationId, seed = null) {
     const changes = new Map(), warnings = new Set();
     let total = 0, warning = '', reviewWarning = '';
@@ -123,17 +124,17 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
     const warnReview = value => { reviewWarning = value; warn(value); };
     const commandSnapshots = createCommandSnapshot({ root: workspaceRoot, directory: path.join(directory, 'scan-' + id),
       encryption, read, sensitive, protectedPaths, warn, warnReview, limits: scanLimits });
-    const record = (target, before, after) => {
+    const record = (target, before, after, lastWriteAt = Date.now()) => {
       if (hash(before) === hash(after)) return;
       const key = fileKey(target), prior = changes.get(key);
       if (prior && hash(prior.after) !== hash(before)) { warnReview('文件在任务期间被其他操作修改；撤销已停用，请查看差异。'); prior.conflict = true; }
       const size = ((prior ? prior.before : before)?.length || 0) + (after?.length || 0);
       const previousSize = prior ? (prior.before?.length || 0) + (prior.after?.length || 0) : 0;
       if (total - previousSize + size > MAX_TOTAL || changes.size >= 100 && !prior) { warnReview('修改记录达到容量限制，未记录的文件不能撤销。'); return; }
-      total = total - previousSize + size; changes.set(key, { target: prior?.target || target, before: prior ? prior.before : before, after, conflict: prior?.conflict || false });
+      total = total - previousSize + size; changes.set(key, { target: prior?.target || target, before: prior ? prior.before : before, after, lastWriteAt, conflict: prior?.conflict || false });
     };
     if (seed) {
-      for (const item of seed.files) record(item.target, item.before === null ? null : Buffer.from(item.before, 'base64'), item.after === null ? null : Buffer.from(item.after, 'base64'));
+      for (const item of seed.files) record(item.target, item.before === null ? null : Buffer.from(item.before, 'base64'), item.after === null ? null : Buffer.from(item.after, 'base64'), item.lastWriteAt ?? null);
       if (seed.coverage) Object.assign(commandSnapshots.coverage, seed.coverage, { reasons: { ...seed.coverage.reasons } });
       if (seed.warning) warn(seed.warning);
       reviewWarning = savedReviewWarning(seed);
@@ -167,10 +168,15 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
         try { return await action(); } finally {
           options.onProgress?.({ detail: '正在核对命令后的文件修改…' });
           const after = await commandSnapshots.snapshot({ targets });
-          await commandSnapshots.compare(before, after, record);
+          const paths = [];
+          await commandSnapshots.compare(before, after, (target, previous, current) => {
+            record(target, previous, current);
+            if (hash(previous) !== hash(current)) paths.push(path.relative(workspaceRoot, target).replaceAll('\\', '/'));
+          });
+          options.onTrackedChanges?.(before.complete && after.complete && !reviewWarning ? paths : []);
         }
       },
-      async finish() { try { const files = [...changes.values()].filter(item => hash(item.before) !== hash(item.after)).map(({ target, ...item }) => ({ target, relative: path.relative(workspaceRoot, target).replaceAll('\\', '/'), before: item.before === null ? null : item.before.toString('base64'), after: item.after === null ? null : item.after.toString('base64'), conflict: item.conflict, counts: (({ added, removed }) => ({ added, removed }))(difference(item.before, item.after)) })); if (!files.length && !warning) return null; const value = { id, workspaceRoot, conversationId, warning, reviewWarning, files, coverage: commandSnapshots.coverage }; try { await save(value); } catch { return { ...summary(value), unavailable: true, warning: '无法保存加密记录；撤销与完整差异不可用。' }; } return summary(value); } finally { await commandSnapshots.close(); } } }; return tracker;
+      async finish() { try { const files = [...changes.values()].filter(item => hash(item.before) !== hash(item.after)).map(({ target, ...item }) => ({ target, relative: path.relative(workspaceRoot, target).replaceAll('\\', '/'), before: item.before === null ? null : item.before.toString('base64'), after: item.after === null ? null : item.after.toString('base64'), conflict: item.conflict, ...(Number.isFinite(item.lastWriteAt) && { lastWriteAt: item.lastWriteAt }), counts: (({ added, removed }) => ({ added, removed }))(difference(item.before, item.after)) })); if (!files.length && !warning) return null; const value = { id, workspaceRoot, conversationId, warning, reviewWarning, files, coverage: commandSnapshots.coverage }; try { await save(value); } catch { return { ...summary(value), unavailable: true, warning: '无法保存加密记录；撤销与完整差异不可用。' }; } return summary(value); } finally { await commandSnapshots.close(); } } }; return tracker;
   }
   function savedReviewWarning(record) {
     if (typeof record.reviewWarning === 'string') return record.reviewWarning;

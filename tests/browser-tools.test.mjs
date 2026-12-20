@@ -42,7 +42,7 @@ test('web search records the query even when network rules reject navigation', a
   const query = 'Scodex 任务记录';
   const url = 'https://www.bing.com/search?q=' + encodeURIComponent(query);
   const seen = [];
-  const options = { ...base, browser: { ...base.browser,
+  const options = { ...base, webSearchMode: () => 'live', browser: { ...base.browser,
     open: async (_owner, address) => { assert.equal(address, url); return { id: 'tab1', url, title: '搜索结果' }; } } };
   const result = await createBrowserTools(options).execute('browser_search', { query }, { onProgress: item => seen.push(item) });
   assert.deepEqual(seen, [{ title: '搜索网页', detail: query, path: url }]);
@@ -52,6 +52,18 @@ test('web search records the query even when network rules reject navigation', a
     browser: { open: async () => assert.fail('blocked search must not navigate') } });
   await assert.rejects(blocked.execute('browser_search', { query }, { onProgress: item => seen.push(item) }), /禁止此网址/);
   assert.deepEqual(seen[1], seen[0]);
+});
+
+test('browser search is limited to live mode when the selected API has no native search', async () => {
+  const live = createBrowserTools({ ...base, webSearchMode: () => 'live' });
+  const cached = createBrowserTools({ ...base, webSearchMode: () => 'cached' });
+  const indexed = createBrowserTools({ ...base, webSearchMode: () => 'indexed' });
+  const native = createBrowserTools({ ...base, webSearchMode: () => 'live', nativeWebSearch: () => true });
+  assert.ok(live.definitions.some(item => item.function.name === 'browser_search'));
+  for (const tools of [cached, indexed, native]) {
+    assert.equal(tools.definitions.some(item => item.function.name === 'browser_search'), false);
+    await assert.rejects(tools.execute('browser_search', { query: 'fixture' }), /没有开放/);
+  }
 });
 
 test('invalid or unexpected arguments fail before approval or effects; fixed DOM code escapes injected text', async () => {

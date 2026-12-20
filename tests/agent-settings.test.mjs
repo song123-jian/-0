@@ -51,8 +51,9 @@ test('CLI overrides cover the referenced settings and omit unsupported default v
 
 test('output detail and reasoning summary remain independent from reasoning effort', () => {
   assert.deepEqual(modelResponsePreferences({ outputDetail: 'high', reasoningSummary: 'detailed', defaultReasoningEffort: 'medium' }),
-    { outputDetail: 'high', reasoningSummary: 'detailed' });
-  assert.deepEqual(modelResponsePreferences({ reasoningSummary: 'none' }), { outputDetail: 'default', reasoningSummary: 'none' });
+    { webSearch: 'disabled', outputDetail: 'high', reasoningSummary: 'detailed' });
+  assert.deepEqual(modelResponsePreferences({ webSearch: 'indexed', reasoningSummary: 'none' }),
+    { webSearch: 'indexed', outputDetail: 'default', reasoningSummary: 'none' });
   assert.match(outputDetailInstruction('high'), /较完整的解释/);
   assert.equal(outputDetailInstruction('default'), '');
 });

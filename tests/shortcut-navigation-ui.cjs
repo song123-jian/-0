@@ -1798,10 +1798,24 @@ async function checkBrowserMenu() {
   const address = '[aria-label="搜索或输入网址"]';
   const focused = selector => evaluate(`document.activeElement?.matches(${quote(selector)})`);
   const focusText = () => evaluate('document.activeElement?.querySelector("span")?.textContent');
+  const menuGeometry = () => evaluate(`(() => {
+    const menu = document.querySelector(${quote(popup)});
+    if (!menu) return null;
+    const {left,top,right,bottom} = menu.getBoundingClientRect();
+    return {left,top,right,bottom,width:innerWidth,height:innerHeight,placed:Boolean(menu.style.left && menu.style.top),visible:getComputedStyle(menu).visibility === 'visible'};
+  })()`);
+  const waitForMenuPlacement = async label => {
+    let geometry;
+    await wait(async () => {
+      geometry = await menuGeometry();
+      return geometry?.placed && geometry.visible && geometry.left >= 0 && geometry.top >= 0
+        && geometry.right <= geometry.width && geometry.bottom <= geometry.height;
+    }, label, 6000).catch(error => { throw Error(error.message + ' ' + JSON.stringify(geometry)); });
+  };
   const pick = async title => {
     await mouseClick(trigger);
     await mouseClick(parent);
-    await wait(() => visible(popup), 'Browser menu opens');
+    await waitForMenuPlacement('Browser menu has a visible in-window position');
     await mouseClick(`${popup} button > span`, title);
     await wait(async () => !await visible(popup), 'Browser action dismisses the menu');
   };
@@ -1870,9 +1884,7 @@ async function checkBrowserMenu() {
   await focus(trigger);
   await press('ArrowDown');
   await mouseClick(parent);
-  await wait(() => visible(popup), 'Submenu visible in narrow viewport');
-  const fit = await evaluate(`(() => { const r = document.querySelector(${quote(popup)}).getBoundingClientRect(); return r.left >= 0 && r.top >= 0 && r.right <= innerWidth && r.bottom <= innerHeight; })()`);
-  assert.equal(fit, true);
+  await waitForMenuPlacement('Browser submenu fits inside the narrow viewport');
   await focus(`${popup} button`);
   await press('Escape');
   assert.equal(await focused(parent), true);
@@ -2228,17 +2240,12 @@ async function setBinding(id, label, value) {
   await focus(search);
   await press('a', 2);
   await page.command('Input.insertText', { text: label });
-  const row = '.settings-detail .settings-row';
-  const button = row + ' .shortcut-field button.secondary-button';
-  await wait(async () => (await visibleRows()).includes(label), `Shortcut row ${label}`);
-  const locator = await evaluate(`Array.from(document.querySelectorAll(${quote(row)})).findIndex(item => item.querySelector('.settings-row-copy strong')?.textContent === ${quote(label)})`);
-  assert.ok(locator >= 0, label);
-  if (!value) await mouseClick(`button[aria-label=${quote('移除'+label+'快捷键')}]`);
+  const row = `.settings-detail [data-shortcut-id=${quote(id)}]`;
+  await wait(() => evaluate(`document.querySelector(${quote(row)})?.querySelector('.settings-row-copy strong')?.textContent === ${quote(label)}`), `Shortcut row ${label}`);
+  if (!value) await mouseClick(`${row} button[aria-label=${quote('移除'+label+'快捷键')}]`);
   else {
-    // Each tested label matches one command, and a visible button must still be clicked.
-    assert.deepEqual(await visibleRows(), [label]);
-    await mouseClick(button, '修改');
-    await wait(() => evaluate(`document.querySelector('.settings-detail .shortcut-field kbd')?.textContent === '请按组合键'`), 'Editor capture is active');
+    await mouseClick(row + ' .shortcut-field button.secondary-button', '修改');
+    await wait(() => evaluate(`document.querySelector(${quote(row + ' .shortcut-field kbd')})?.textContent === '请按组合键'`), 'Editor capture is active');
     const [key, mods] = value;
     await press(key, mods);
   }
@@ -2271,7 +2278,7 @@ async function checkCommands() {
   await menuHint('视图', '新建浏览器标签页', '');
   record('设置自定义与清除后菜单即时显示实际绑定', { saved: ['bottomPanel', 'tabNext', 'newChatMenu', 'sidebar'], removed: 'browserNewTab', preserved: ['files', 'sideChat'] });
 
-  await mouseClick('[aria-label="主页"]');
+  await mouseClick('[aria-label="返回聊天"]');
   await wait(() => chatSelected('a-recent', '甲最近草稿'), 'First project visible');
   await press('F8');
   await wait(() => visible('.workbench-bottom-dock:not([hidden])'), 'Bottom panel opens');
@@ -2296,7 +2303,7 @@ async function checkCommands() {
   await press('F5'); await viewHeading('插件');
   await press('F4'); await wait(() => visible('.scheduled-sidebar-heading'), 'Scheduled tasks view');
   await press('/', 2); await viewHeading('键盘快捷键');
-  await mouseClick('[aria-label="主页"]');
+  await mouseClick('[aria-label="返回聊天"]');
   await press('s', 3);
   await wait(() => visible('.side-chat-view'), 'Side chat opens');
   await mouseClick('.browser-tabs [role="tab"]', '侧边聊天');
@@ -2324,13 +2331,16 @@ async function checkCommands() {
   await wait(() => chatSelected('b-recent', '乙最近草稿'), 'Next project still works after restart');
   await press('n', 2);
   assert.equal(await readValue(input), '乙最近草稿');
+  await wait(async () => (await storedChats()).activeId === 'b-recent', 'Project switching is persisted before opening the draft');
+  const beforeDraft = await storedChats();
   await press('n', 3);
-  await wait(async () => await readValue(input) === '' && (await storedChats()).conversations.length === 7, 'New key creates a chat');
+  await wait(async () => await readValue(input) === '' && await visible('.composer-area.has-draft-scope') && await hasFocus(input), 'New shortcut opens an unsent chat draft');
+  assert.equal(await evaluate('document.querySelector(".draft-project-trigger span")?.textContent'), '项目乙');
   const library = await storedChats();
-  assert.equal(library.conversations.find(item => item.id === library.activeId).projectId, 'beta');
+  assert.deepEqual(library, beforeDraft, 'Opening an unsent draft does not modify saved chat history');
   assert.equal(library.conversations.find(item => item.id === 'a-recent').draft, '甲最近草稿');
   assert.equal(library.conversations.find(item => item.id === 'b-recent').draft, '乙最近草稿');
-  record('重启后新键生效、旧键与清除项停用并在项目乙创建聊天', { keys: ['Ctrl+PageDown', 'Ctrl+Shift+Tab', 'Ctrl+W', 'Ctrl+Alt+N'], project: 'beta', chatCount: 7 });
+  record('重启后新键生效、旧键与清除项停用并在项目乙打开未发送的聊天草稿', { keys: ['Ctrl+PageDown', 'Ctrl+Shift+Tab', 'Ctrl+W', 'Ctrl+Alt+N'], project: 'beta', chatCount: library.conversations.length });
 }
 
 async function checkWebFocus(checkChatTabsFromPage = false) {

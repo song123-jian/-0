@@ -86,11 +86,18 @@ test('plain advisor output never enters a tool protocol even with auto selected'
   assert.equal(result.text, '{"verdict":"ready"}');
 });
 
-test('malformed JSON after switching stops without executing or falling back again', async () => {
-  let requests = 0, executions = 0;
+test('malformed JSON after automatic fallback receives one bounded format correction without executing tools', async () => {
+  const requests = []; let executions = 0;
   await assert.rejects(runModelTask({ connection: base, tools, messages: [], executeTool: async () => { executions++; },
-    fetchImpl: async () => { requests++; return requests === 1 ? reject(unsupported) : reply({ content: 'not JSON' }); } }), /兼容/);
-  assert.equal(requests, 2); assert.equal(executions, 0);
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      requests.push(body);
+      return requests.length === 1 ? reject(unsupported) : reply({ content: 'not JSON' });
+    } }));
+  assert.equal(requests.length, 3);
+  assert.ok(requests[0].tools, 'native protocol is attempted once');
+  assert.deepEqual(requests.slice(1).map(body => Boolean(body.tools)), [false, false], 'format correction remains on JSON protocol');
+  assert.equal(executions, 0);
 });
 
 const responsesOnly = 'gpt-6.2-sol requires Responses for tool calls; this account only supports Chat Completions';

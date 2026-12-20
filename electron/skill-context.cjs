@@ -7,6 +7,7 @@ const { assertDiscoveredSkill } = require('./scoped-skill-sources.cjs');
 const MAX_ENTRIES = 100;
 const changed = () => new Error('所选技能已停用、卸载或更改，请重新选择技能。');
 const canUseSkill = (prefs, skill) => Boolean(skill && prefs.skillsEnabled && !prefs.disabledSkillIds?.includes(skill.id)
+  && !skill.metadataIssue
   && (prefs.pluginsEnabled !== false || skill.originScope !== 'plugin'));
 const hash = (data) => crypto.createHash('sha256').update(data).digest('hex');
 const key = (value) => process.platform === 'win32' ? path.resolve(value).toLowerCase() : path.resolve(value);
@@ -105,7 +106,8 @@ async function createSkillContext({ skillId = '', suppliedContent = '', getSkill
     const text = await readText(target);
     await assertDiscoveredSkill(skill);
     await guard();
-    if (!(await getSkills()).some(item => item.id === skill.id && item.absolutePath === skill.absolutePath && !item.unavailableReason)) throw changed();
+    if (!(await getSkills()).some(item => item.id === skill.id && item.absolutePath === skill.absolutePath && !item.unavailableReason
+      && !item.metadataIssue && (item.metadataHash || '') === (skill.metadataHash || ''))) throw changed();
     if (signal?.aborted || contextSignal?.aborted) throw new Error('任务已停止。');
     if (!canUseSkill(getPreferences(), skill)) throw changed();
     return { id: skillId, name: skill.name, displayName: skill.displayName, description: skill.description, originScope: skill.originScope, target, root: path.dirname(target), ...text };

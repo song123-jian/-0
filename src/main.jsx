@@ -3,6 +3,7 @@ import { createRoot } from 'react-dom/client';
 import App from './workbench.jsx';
 import { WorkspaceWindow } from './components/workspace-window.jsx';
 import './styles.css';
+import './workbench-design.css';
 
 createRoot(document.getElementById('root')).render(
   <React.StrictMode>

@@ -62,6 +62,11 @@ function responsesInput(messages, binding) {
 function responsesBody(body, streamOptions, presentation = {}) {
   const instructions = streamOptions && body.messages.filter(message => message.role === 'system').map(message => textContent(message.content)).join('\n\n');
   const messages = streamOptions ? body.messages.filter(message => message.role !== 'system') : body.messages;
+  const functionTools = (body.tools || []).map(({ function: tool }) => ({ type: 'function', name: tool.name, description: tool.description, parameters: tool.parameters, strict: false }));
+  const searchTools = presentation.webSearch && presentation.webSearch !== 'disabled' && body.tool_choice !== 'none'
+    ? [{ type: 'web_search', external_web_access: presentation.webSearch === 'live' }]
+    : [];
+  const tools = [...functionTools, ...searchTools];
   return { model: body.model, stream: Boolean(streamOptions), store: false,
     input: [...(streamOptions?.window || []), ...responsesInput(messages, streamOptions?.binding)],
     ...(instructions ? { instructions } : {}),
@@ -74,9 +79,23 @@ function responsesBody(body, streamOptions, presentation = {}) {
       ...(presentation.summary ? { summary: presentation.summary } : {}),
     } } : {}),
     ...(presentation.verbosity ? { text: { verbosity: presentation.verbosity } } : {}),
-    ...(body.tools ? { tools: body.tools.map(({ function: tool }) => ({ type: 'function', name: tool.name, description: tool.description, parameters: tool.parameters, strict: false })),
-      tool_choice: typeof body.tool_choice === 'object' ? { type: 'function', name: body.tool_choice.function.name } : body.tool_choice || 'auto',
+    ...(tools.length ? { tools,
+      tool_choice: functionTools.length && typeof body.tool_choice === 'object' ? { type: 'function', name: body.tool_choice.function.name } : body.tool_choice || 'auto',
       ...(typeof body.parallel_tool_calls === 'boolean' ? { parallel_tool_calls: body.parallel_tool_calls } : {}) } : {}) };
+}
+function responseSourceLinks(annotations = []) {
+  const seen = new Set();
+  const links = [];
+  for (const annotation of annotations) {
+    if (annotation?.type !== 'url_citation' || typeof annotation.url !== 'string') continue;
+    let url;
+    try { url = new URL(annotation.url); } catch { continue; }
+    if (!['http:', 'https:'].includes(url.protocol) || seen.has(url.href)) continue;
+    seen.add(url.href);
+    const label = String(annotation.title || url.hostname).slice(0, 200).replaceAll('\\', '\\\\').replaceAll('[', '\\[').replaceAll(']', '\\]');
+    links.push(`[${label}](<${url.href}>)`);
+  }
+  return links.length ? '\n\n来源：' + links.join(' · ') : '';
 }
 function anthropicBody(body) {
   const system = [], messages = [];
@@ -111,7 +130,7 @@ function completion(value, protocol, model) {
         calls.push({ id: item.call_id, type: 'function', function: { name: item.name, arguments: item.arguments } });
       } else if (item.type === 'message') {
         for (const part of item.content || []) {
-          if (part.type === 'output_text' && typeof part.text === 'string') content += part.text;
+          if (part.type === 'output_text' && typeof part.text === 'string') content += part.text + responseSourceLinks(part.annotations);
           else if (part.type === 'refusal') throw new Error('Responses 通道拒绝了本次请求。');
         }
       }
@@ -172,7 +191,7 @@ function adaptedResponse(response, protocol, model, signal, maxResponseBytes) {
   });
   return new Response(stream, { status: response.status, statusText: response.statusText, headers: { 'content-type': 'text/event-stream' } });
 }
-async function sendModelRequest(connection, body, { fetchImpl = fetch, signal, maxResponseBytes = MAX_RESPONSE_BYTES, responses, presentation, ...options } = {}) {
+async function sendModelRequest(connection, body, { fetchImpl = fetch, signal, maxResponseBytes = MAX_RESPONSE_BYTES, responses, presentation, onResponseHeaders, ...options } = {}) {
   const protocol = apiProtocol(connection.apiProtocol || 'chat');
   const wire = protocol === 'chat' ? presentation?.verbosity ? { ...body, verbosity: presentation.verbosity } : body
     : protocol === 'responses' ? responsesBody(body, responses, presentation) : anthropicBody(body);
@@ -181,6 +200,7 @@ async function sendModelRequest(connection, body, { fetchImpl = fetch, signal, m
   const response = await fetchImpl(channelEndpoint(connection.endpoint, protocol), { ...(connection.proxyUrl ? { proxyUrl: connection.proxyUrl, proxyId: connection.serviceId } : {}),
     serviceId: connection.serviceId, allowTransportFallback: Boolean(responses || options.recovery), ...options,
     method: 'POST', signal, headers, body: JSON.stringify(wire), redirect: 'error' });
+  onResponseHeaders?.(response.headers);
   return protocol === 'chat' || responses && protocol === 'responses' || !response.ok ? response
     : adaptedResponse(response, protocol, body.model, signal, maxResponseBytes);
 }
@@ -196,7 +216,7 @@ function normalizeCompactedWindow(items) {
       compactions++;
     } else if (item.type === 'message') {
       if (!['user', 'assistant'].includes(item.role) || (typeof item.content !== 'string' && !Array.isArray(item.content))) return null;
-    } else if (!['reasoning', 'function_call', 'function_call_output', 'configuration_update'].includes(item.type)) return null;
+    } else if (!['reasoning', 'function_call', 'function_call_output', 'configuration_update', 'web_search_call'].includes(item.type)) return null;
   }
   return compactions === 1 && Buffer.byteLength(JSON.stringify(items)) <= MAX_RESPONSE_BYTES ? items : null;
 }

@@ -77,13 +77,13 @@ export function GoalRunStatusBar({ goal, goalRun, goalMessage, projectName, mode
 
 function ToolItem({ icon: Icon, label, description, tone = '', checked, trailing, className = '', ...props }) {
   return <button type="button" className={'composer-menu-item ' + className} title={description ? `${label} · ${description}` : label} {...props}>
-    <span className={'composer-item-icon ' + tone}><Icon size={18} /></span>
+    <span className={'composer-item-icon ' + tone}><Icon size={18} aria-hidden="true" /></span>
     <span className="composer-item-copy"><span>{label}</span>{description && <small>{description}</small>}</span>
     {checked ? <Check size={16} className="composer-item-check" /> : trailing ? <ChevronRight size={16} /> : null}
   </button>;
 }
 
-export function ComposerTools({ workspaceRoot, directory, projectName, useWorkspace = true, skills, conversations, activeId, activeSkill, mode, goal, goalRun, goalEditRequest, onGoalEditOpened, goalRequestActive = false, goalStartError, onGoalStart, contextAccess, permissionPolicy, permissionUnavailable, busy, running, onFile, onImage, onVideo, onFolder, onWorkbench, onAppSnapshot, onProjectSources, onResearch, onSketch, commandRequest, onMode, onGoal, onSkill, onChat, onTool, onView, onPermission, onCalculator }) {
+export function ComposerTools({ workspaceRoot, directory, projectName, useWorkspace = true, skills, conversations, activeId, activeSkill, mode, goal, goalRun, goalEditRequest, onGoalEditOpened, goalRequestActive = false, goalStartError, onGoalStart, contextAccess, permissionPolicy, permissionUnavailable, busy, running, onFile, onImage, onVideo, onFolder, onWorkbench, onAppSnapshot, onProjectSources, onResearch, onSketch, commandRequest, onMode, onGoal, onSkill, onChat, onTool, onView, onContextPermission, onPermission, onCalculator }) {
   const [panel, setPanel] = useState(null);
   const [page, setPage] = useState('tools');
   const [query, setQuery] = useState('');
@@ -100,6 +100,7 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
   const rootRef = useRef(null);
   const popoverRef = useRef(null);
   const triggerRef = useRef(null);
+  const commandFocus = useRef('');
   const permissionsRef = useRef(null);
   const restricted = contextAccess === 'chat-only';
   const full = permissionPolicy?.sandboxMode === 'danger-full-access' && permissionPolicy?.approvalPolicy === 'never';
@@ -145,6 +146,7 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
   };
   const open = (next) => {
     if (panel === next) { dismiss(); return; }
+    commandFocus.current = '';
     setError(''); setQuery(''); setPage('tools'); setGoalDraft(goal || '');
     setPanel(next);
   };
@@ -165,9 +167,12 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
       (panel === 'permissions' ? permissionsRef : triggerRef).current?.focus();
     };
     const frame = requestAnimationFrame(() => {
-      const firstMenuItem = page === 'tools' && popoverRef.current?.querySelector(commandRequest?.kind === 'search'
-        ? '#composer-search' : '.composer-menu-item:not(:disabled)');
-      (firstMenuItem || popoverRef.current?.querySelector('input, textarea, button:not(:disabled)'))?.focus();
+      const requested = commandFocus.current;
+      commandFocus.current = '';
+      const preferred = page === 'goal' ? '#composer-goal' : requested === 'search' ? '#composer-search'
+        : requested === 'skill' ? '.composer-installed-skill:enabled, .composer-all-skills' : '.composer-menu-item:enabled';
+      const menu = popoverRef.current;
+      (menu?.querySelector(preferred) || menu?.querySelector('input:enabled, textarea:enabled, button:enabled'))?.focus();
     });
     document.addEventListener('pointerdown', dismissOnOutside);
     document.addEventListener('keydown', dismissOnEscape, true);
@@ -182,6 +187,7 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
 
   useEffect(() => {
     if (!commandRequest || commandRequest.conversationId !== activeId) return;
+    commandFocus.current = commandRequest.kind;
     setError(''); setQuery(''); setPage(commandRequest.kind === 'goal' ? 'goal' : 'tools');
     setGoalDraft(goal || ''); setPanel('tools');
   }, [commandRequest, activeId]);
@@ -228,7 +234,7 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
   };
 
   return <div className="composer-tool-picker" ref={rootRef}>
-    <button ref={triggerRef} type="button" className={'icon-button composer-action composer-plus ' + (panel === 'tools' ? 'selected' : '')} aria-label="添加工具和上下文" title="添加工具和上下文" aria-haspopup="dialog" aria-expanded={panel === 'tools'} aria-controls={panel === 'tools' ? 'composer-tools-popover' : undefined} onClick={() => open('tools')}><Plus size={22} /></button>
+    <button ref={triggerRef} type="button" className={'icon-button composer-action composer-plus ' + (panel === 'tools' ? 'selected' : '')} aria-label="添加工具和上下文" title="添加工具和上下文" aria-haspopup="dialog" aria-expanded={panel === 'tools'} aria-controls={panel === 'tools' ? 'composer-tools-popover' : undefined} onClick={() => open('tools')}><Plus size={19} strokeWidth={2} /></button>
     <button ref={permissionsRef} type="button" className={'icon-button composer-action composer-permission ' + (restricted || !full ? 'restricted' : '')} aria-label="更改权限" title={permissionLabel} disabled={permissionUnavailable} aria-haspopup="dialog" aria-expanded={panel === 'permissions'} aria-controls={panel === 'permissions' ? 'composer-permissions-popover' : undefined} onClick={() => open('permissions')}>{full && !restricted ? <ShieldAlert size={15} /> : <ShieldCheck size={15} />}<span>{permissionLabel}</span></button>
     {mode === 'plan' && <button type="button" className="composer-mode-chip" aria-label="退出计划模式" title="计划模式 · 只读" onClick={() => run(() => onMode('answer'))}><ListChecks size={15} aria-hidden="true" /><span>计划</span></button>}
     {goal && mode !== 'plan' && goalRun?.status !== 'running' && <button type="button" className="composer-mode-chip" aria-label="打开对话目标" title="对话目标" disabled={busy || running} onClick={() => { setGoalDraft(goal); setPage('goal'); setPanel('tools'); }}><Goal size={15} aria-hidden="true" /><span>目标</span></button>}
@@ -236,6 +242,11 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
     {panel && <div className={'composer-popover ' + (panel === 'permissions' ? 'permission-popover' : page === 'files' ? 'composer-files-popover' : '')} id={panel === 'permissions' ? 'composer-permissions-popover' : 'composer-tools-popover'} ref={popoverRef} role="dialog" aria-label={panel === 'permissions' ? '权限与访问' : page === 'files' ? '文件和文件夹' : '添加工具和上下文'} aria-modal="false" onKeyDown={handleKeys} onBlur={(event) => { if (event.relatedTarget && !rootRef.current?.contains(event.relatedTarget)) setPanel(null); }}>
       {panel === 'permissions' ? <>
         <div className="composer-popover-heading"><strong>权限与访问</strong><button className="icon-button" aria-label="关闭权限面板" onClick={() => dismiss(true)}><X size={17} /></button></div>
+        {onContextPermission && <button type="button" role="switch" aria-checked={restricted} aria-label="仅对话" className="permission-option composer-context-permission"
+          disabled={working || busy || running} onClick={() => run(() => onContextPermission(restricted ? 'manual' : 'chat-only'))}>
+          <ShieldCheck size={20} aria-hidden="true" /><span><strong>仅对话</strong><small>{restricted ? '已开启，点击恢复手动添加附件和技能。' : '开启后移除待发送的附件和技能，保留文字。'}</small></span>
+          {restricted && <Check size={17} aria-hidden="true" />}
+        </button>}
         <div className="composer-menu-scroll permission-options" role="radiogroup" aria-label="工作区执行权限">
           <button type="button" role="radio" aria-checked={readOnly} className={'permission-option ' + (readOnly ? 'selected' : '')} disabled={working || busy || running} onClick={() => run(() => onPermission('read-only'))}><ShieldCheck size={20} /><span><strong>只读</strong><small>仅在工作区内查看资料和运行只读命令。</small></span>{readOnly && <Check size={17} />}</button>
           <button type="button" role="radio" aria-checked={ask} className={'permission-option ' + (ask ? 'selected' : '')} disabled={working || busy || running} onClick={() => run(() => onPermission('request-approval'))}><ShieldCheck size={20} /><span><strong>请求批准</strong><small>允许在工作区内运行命令，越过沙箱需批准。</small></span>{ask && <Check size={17} />}</button>
@@ -247,7 +258,8 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
         <div className="composer-menu-scroll" aria-busy={working || searching || folderLoading}>
           {page === 'tools' && <>
             {!normalizedQuery && <div className="composer-menu-group composer-primary-actions">
-              <ToolItem icon={Paperclip} label={useWorkspace ? '文件和文件夹' : '添加文件'} trailing={useWorkspace} disabled={working || restricted || busy} onClick={() => useWorkspace ? browse() : run(() => onFile())} />
+              <ToolItem icon={Paperclip} label="添加照片和文件" disabled={working || restricted || busy} onClick={() => run(() => onFile())} />
+              {useWorkspace && <ToolItem icon={FolderOpen} label="文件和文件夹" trailing disabled={working || restricted || busy} onClick={() => browse()} />}
               <ToolItem icon={Video} label="添加视频" disabled={working || restricted || busy} onClick={() => run(onVideo)} />
               {projectName && <ToolItem icon={FolderOpen} label="项目文件夹" description={projectName} trailing disabled={working || restricted || busy} onClick={() => browse(workspaceRoot)} />}
               {onProjectSources && <ToolItem icon={BookOpen} label="项目资料" trailing disabled={working || restricted || busy} onClick={() => { dismiss(true); onProjectSources(); }} />}
@@ -264,12 +276,12 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
               <div className="composer-menu-caption" role="heading" aria-level="3"><span>本轮技能</span></div>
               {visibleSkills.map(({ skill, label, description, icon, tone }) => <ToolItem key={skill.id} className="composer-installed-skill" icon={icon} tone={tone} label={label} description={description} aria-pressed={activeSkill?.id === skill.id} checked={activeSkill?.id === skill.id} disabled={working || restricted || busy || running} onClick={() => run(() => onSkill(skill))} />)}
               {!visibleSkills.length && <p className="composer-menu-empty">{normalizedQuery ? '没有匹配的技能' : '暂无已安装技能'}</p>}
-              {!normalizedQuery && <ToolItem icon={BookOpen} label="全部技能" description={'查看 ' + skills.length + ' 项技能与使用说明'} trailing onClick={() => run(() => onView('skills'))} />}
+              {!normalizedQuery && <ToolItem icon={BookOpen} className="composer-all-skills" label="全部技能" description={'查看 ' + skills.length + ' 项技能与使用说明'} trailing onClick={() => run(() => onView('skills'))} />}
             </div>
             {!normalizedQuery && <div className="composer-menu-group">
               <div className="composer-menu-caption" role="heading" aria-level="3"><span>更多工具</span></div>
               <ToolItem icon={Image} tone="blue" label="图片" description="附加图片到当前消息" disabled={working || restricted || busy} onClick={() => run(onImage)} />
-              {useWorkspace && <ToolItem icon={FolderOpen} label="浏览工作区文件夹" description="浏览文件并附加目录清单" trailing disabled={working || restricted || busy} onClick={() => browse()} />}
+              {useWorkspace && <ToolItem icon={FolderOpen} label="浏览工作区文件夹" description="浏览文件并附加文件夹资料" trailing disabled={working || restricted || busy} onClick={() => browse()} />}
               <ToolItem icon={Globe} tone="blue" label="浏览器" description="打开内置浏览器与工具标签" onClick={() => run(() => onTool('browser'))} />
               <ToolItem icon={Terminal} label="终端" description="打开当前工作区的集成终端" onClick={() => run(() => onTool('terminal'))} />
               <ToolItem icon={Server} tone="green" label="运行与预览" description="查看或管理当前项目的开发服务" onClick={() => run(() => onTool('services'))} />
@@ -288,7 +300,7 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
           {page === 'files' && <>
             <div className="composer-folder-path" title={folder?.directory || folderPath}><FolderOpen size={16} /><span>{folder?.directory || folderPath}</span>{folder && folder.directory !== folder.root && <button className="icon-button" aria-label="返回上级文件夹" onClick={() => browse(parentPath(folder.directory))}><ArrowUp size={16} /></button>}</div>
             <ToolItem icon={Paperclip} label="选择文件…" description="本机文件" disabled={working || busy || restricted} onClick={() => run(() => onFile())} />
-            <ToolItem icon={FolderOpen} tone="orange" label="附加此文件夹" description="仅包含目录清单，不读取文件内容" disabled={working || busy || restricted || !folder} onClick={() => run(() => onFolder(folder))} />
+            <ToolItem icon={FolderOpen} tone="orange" label="附加此文件夹" description="发送时限量读取 Markdown/TXT 正文，仅本轮使用" disabled={working || busy || restricted || !folder} onClick={() => run(() => onFolder(folder))} />
             <div className="composer-menu-caption"><span>当前文件夹</span>{folderLoading && <LoaderCircle size={16} className="spin" />}</div>
             {folder?.items.map((item) => <ToolItem key={item.path} icon={item.directory ? FolderOpen : FileCode2} label={item.name} description={item.directory ? undefined : '附加文件'} trailing={item.directory} disabled={working || busy || restricted} onClick={() => item.directory ? browse(item.path) : run(() => onFile(item.path))} />)}
             {folder && !folder.items.length && <p className="composer-menu-empty">文件夹为空</p>}

@@ -14,14 +14,14 @@ function focusFirst(node) {
   node.querySelector('[role=menuitem]:not(:disabled)')?.focus({ preventScroll: true });
 }
 
-export function WorkspaceContextMenu({ target, entries, onAction, onClose, theme }) {
+export function WorkspaceContextMenu({ target, entries, onAction, onClose, appearance }) {
   const rootRef = useRef(null), childRef = useRef(null), parentRef = useRef(null);
   const [submenu, setSubmenu] = useState(null);
   const header = target.variant === 'header';
   const childEntries = submenu && entries.find(entry => entry.id === submenu.id && !entry.disabled)?.children;
   useLayoutEffect(() => {
     const node = rootRef.current;
-    placeMenu(node, target.x - (header ? node.getBoundingClientRect().width : 0), target.y);
+    placeMenu(node, target.x, target.y);
     if (!childRef.current?.contains(document.activeElement)) focusFirst(node);
   }, [target, header]);
   useEffect(() => {
@@ -73,11 +73,11 @@ export function WorkspaceContextMenu({ target, entries, onAction, onClose, theme
   });
   const sidebarChat = !header && target.kind === 'chat' ? ' workspace-sidebar-chat-menu' : '';
   const compact = header ? ' workspace-chat-header-menu' : sidebarChat;
-  return createPortal(<><div ref={rootRef} data-theme={theme} className={'workspace-context-menu' + compact} role="menu" aria-label={header ? '聊天选项' : target.kind === 'chat' ? '聊天右键菜单' : '项目右键菜单'} onKeyDown={keys} onContextMenu={e => e.preventDefault()}>{rows(entries)}</div>
-    {childEntries && <div ref={childRef} data-theme={theme} className={'workspace-context-menu workspace-submenu' + (header ? ' workspace-chat-header-submenu' : sidebarChat)} role="menu" aria-label={entries.find(entry => entry.id === submenu.id).label} onKeyDown={keys}>{rows(childEntries, true)}</div>}</>, document.body);
+  return createPortal(<><div ref={rootRef} {...appearance.attributes} style={appearance.style} className={'workspace-context-menu' + compact} role="menu" aria-label={header ? '聊天选项' : target.kind === 'chat' ? '聊天右键菜单' : '项目右键菜单'} onKeyDown={keys} onContextMenu={e => e.preventDefault()}>{rows(entries)}</div>
+    {childEntries && <div ref={childRef} {...appearance.attributes} style={appearance.style} className={'workspace-context-menu workspace-submenu' + (header ? ' workspace-chat-header-submenu' : sidebarChat)} role="menu" aria-label={entries.find(entry => entry.id === submenu.id).label} onKeyDown={keys}>{rows(childEntries, true)}</div>}</>, document.body);
 }
 
-export function WorkspaceActionDialog({ state, onClose, onConfirm, onChooseDirectory, theme }) {
+export function WorkspaceActionDialog({ state, onClose, onConfirm, onChooseDirectory, appearance }) {
   const [value, setValue] = useState(state.value || ''), [directory, setDirectory] = useState(state.directory || ''), [format, setFormat] = useState('md');
   const [busy, setBusy] = useState(false), [error, setError] = useState(''), formRef = useRef(null);
   useEffect(() => { (formRef.current?.querySelector('input,select') || formRef.current?.querySelector('.workspace-action-footer button'))?.focus(); }, []);
@@ -86,7 +86,7 @@ export function WorkspaceActionDialog({ state, onClose, onConfirm, onChooseDirec
     event.preventDefault(); setError(''); setBusy(true);
     try { await onConfirm({ value, directory, format }); onClose(); } catch(e) { setError(e.message); } finally { setBusy(false); }
   }
-  return createPortal(<div data-theme={theme} className="modal-backdrop workspace-action-backdrop" onMouseDown={e => { if(e.target===e.currentTarget&&!busy)onClose(); }}>
+  return createPortal(<div {...appearance.attributes} style={appearance.style} className="modal-backdrop workspace-action-backdrop" onMouseDown={e => { if(e.target===e.currentTarget&&!busy)onClose(); }}>
     <form ref={formRef} className="workspace-action-dialog" role="dialog" aria-modal="true" aria-labelledby="workspace-action-title" onSubmit={submit} onKeyDown={e => {
       if(e.key==='Escape'&&!busy){e.preventDefault();onClose();}
       if(e.key==='Tab'){const items=[...e.currentTarget.querySelectorAll('button:not(:disabled),input:not(:disabled),select:not(:disabled)')],i=items.indexOf(document.activeElement);if(e.shiftKey&&i===0){e.preventDefault();items.at(-1)?.focus();}else if(!e.shiftKey&&i===items.length-1){e.preventDefault();items[0]?.focus();}}

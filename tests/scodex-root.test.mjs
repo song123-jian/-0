@@ -35,18 +35,26 @@ test('does not treat an unrelated old configuration or credential folder as an i
 });
 
 
-const startup = source.match(/  const configured(?:Home|Root) = [\s\S]*?(?=  settingsPath =)/)?.[0];
-assert.ok(startup, 'Exercise the real main-process data-root selection');
+// Run the startup block through settings-store initialization. The store,
+// rather than a separate settings-path variable, now owns the file path.
+const startup = source.match(/^  const configuredRoot = [\s\S]*?(?=^  await loadSettings\(\);)/m)?.[0];
 async function resolveDataRoot(profile) {
-  return vm.runInNewContext('(async () => { let codexRoot; '+startup+'; return codexRoot; })()', {
-    path, fs, require, launchOptions: {}, deviceProfile: { isolatedHome: true },
-    process: { env: { CODEX_HOME: 'outside-home-must-not-be-used' } }, findScodexRoot: () => null,
-    app: { getPath: () => profile }, __dirname: profile,
-  });
+  assert.ok(startup, 'Exercise data-root selection up to the main-process settings load');
+  const { codexRoot, settingsStore } = await vm.runInNewContext(
+    '(async () => { let codexRoot, settingsStore; '+startup+'; return { codexRoot, settingsStore }; })()', {
+      path, fs, require, launchOptions: {}, deviceProfile: { isolatedHome: true },
+      process: { env: { CODEX_HOME: 'outside-cli-home', SCODEX_HOME: 'outside-scodex-home' } }, findScodexRoot: () => null,
+      app: { getPath: name => { assert.equal(name, 'userData'); return profile; } },
+      createSettingsStore: file => ({ file }),
+    },
+  );
+  assert.equal(settingsStore?.file, path.join(profile, 'settings.json'));
+  return codexRoot;
 }
 test('a fresh independent desktop profile does not create a persistent codex-home', async t => {
   const profile = path.join(await fixture(t), 'fresh-profile');
   assert.equal(await resolveDataRoot(profile), profile);
+  assert.ok((await fs.stat(profile)).isDirectory());
   await assert.rejects(fs.access(path.join(profile, 'codex-home')), { code: 'ENOENT' });
 });
 test('existing desktop personal rules and settings are preserved in a legacy data folder', async t => {
