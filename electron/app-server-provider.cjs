@@ -4,10 +4,13 @@ const { apiProtocol, sendModelRequest } = require('./model-api-channel.cjs');
 const { isDeepStrictEqual } = require('node:util');
 const { readCompletion, structuredReply, jsonToolProtocolInstruction, jsonToolWireMessages, serviceErrorDetail, isAuthenticationFailure } = require('./agent-runtime.cjs');
 const { rejectsNativeTools } = require('./model-adapter.cjs');
-const { createModelWatchdog, modelRequestTimeouts, modelTimeout, stopReason } = require('./model-execution-policy.cjs');
+const { abortable, createModelWatchdog, modelRequestTimeouts, modelTimeout, stopReason } = require('./model-execution-policy.cjs');
 const { rejectedReasoningSample } = require('./model-reasoning-probe.cjs');
 const { TOOL_IMAGE_EVIDENCE } = require('./chat-images.cjs');
 const { ModelReadError, invalidModelResponse, safeServiceError } = require('./model-read-error.cjs');
+const { networkFailure } = require('./model-network-errors.cjs');
+const { modelFailureStage, modelRequestResult, confirmedNotSent, streamInterrupted, recoveryStop, streamRecoveryMessage,
+  parseRetryAfter } = require('./model-recovery.cjs');
 
 const MAX_BYTES = 4 * 1024 * 1024;
 const MAX_TOOL_IMAGE_BYTES = 16 * 1024 * 1024;
@@ -20,6 +23,9 @@ class ModelResponseError extends Error {
     this.code = code;
     this.reasoningSample = reasoningSample;
     this.discardDraft = discardDraft;
+    this.resumable = Number(httpStatus) >= 500 || httpStatus === 429
+      || ['APP_SERVER_STREAM_INTERRUPTED', 'APP_SERVER_UPSTREAM_ERROR', 'APP_SERVER_NETWORK'].includes(code);
+    if (this.resumable && !/继续/u.test(this.message)) this.message += ' 已完成的操作保留；结果未确认，请点击“继续”核对，不会自动重发。';
   }
 }
 
@@ -234,7 +240,8 @@ async function codexHttpError(response) {
 async function startProviderBridge({ connection, fetchImpl, signal, system, authored, authoredBytes = 0, historicalAliases = new Map(),
   tools, aliases, onContext = () => {}, beforeRequest = async () => {}, onAccepted = () => {}, onRequestEnd = () => {},
   onFailure, emit, onProgress, maxRounds, continuousGoal = false, protocolState = {},
-  native, compactOnly, nativeGoal, onNativeCompaction = () => {}, onNativeCompactionSkipped = () => {}, onRetry = () => {} }) {
+  native, compactOnly, nativeGoal, onNativeCompaction = () => {}, onNativeCompactionSkipped = () => {}, onRetry = () => {},
+  onDraftDelta = () => {}, onDraftDiscard = () => {} }) {
   checkConnection(connection);
   const { endpoint, apiKey, model, reasoning_effort, maxOutputTokens, reportUsage, temperature } = connection;
   const token = randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '');
@@ -249,7 +256,8 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
   };
   const followUps = [];
   const codexTransport = Boolean(native) && maxRounds == null;
-  const timeouts = codexTransport ? {} : { ...modelRequestTimeouts(), ...connection.requestTimeouts };
+  const recovery = connection.recovery;
+  const timeouts = codexTransport && !recovery ? {} : { ...modelRequestTimeouts(), ...connection.requestTimeouts };
   const providerBody = response => codexTransport ? response : boundedBody(response);
   let providerError, retryDraft = false;
   // A host control handoff does not start a new provider negotiation.
@@ -363,15 +371,51 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
     }
     const local = new AbortController();
     let upstreamStream;
-    const watch = createModelWatchdog(AbortSignal.any([signal, local.signal]));
+    const upstreamSignal = AbortSignal.any([signal, local.signal]);
+    let watch = createModelWatchdog(upstreamSignal);
     const disconnect = () => { if (!res.writableEnded) local.abort(); };
     res.once('close', disconnect);
-    const since = performance.now();
+    let since, callId, protocolOnWire, transport, transportFallback, retryAttempt = false, attemptRecorded = false;
     const elapsed = () => Math.max(0, Math.round(performance.now() - since));
-    let firstTokenMs = null, firstTextMs = null, firstToolCallMs = null, firstVisibleTextMs = null, firstByteMs = null, responseHeadersMs = null;
-    let httpStatus = null, stepUsage = null, status = 'failed', networkErrorCode = null, requestKind, delivery, awaitingUpstream = false;
+    let firstTokenMs, firstTextMs, firstToolCallMs, firstVisibleTextMs, firstByteMs, responseHeadersMs;
+    let lastChunkMs, lastChunkAt, lastProgressMs, streamIncomplete, responseError, retryAfter, recoveryStopReason;
+    let httpStatus, stepUsage, status = 'failed', networkErrorCode, requestKind, delivery, awaitingUpstream = false;
+    const beginAttempt = toolProtocol => {
+      upstreamSignal.throwIfAborted();
+      watch.close();
+      watch = createModelWatchdog(upstreamSignal);
+      const previous = callId;
+      callId = randomUUID(); since = performance.now(); attemptRecorded = false; retryAttempt = Boolean(previous);
+      protocolOnWire = toolProtocol;
+      transport = connection.proxyUrl ? 'proxy' : ''; transportFallback = null;
+      firstTokenMs = firstTextMs = firstToolCallMs = firstVisibleTextMs = firstByteMs = responseHeadersMs = null;
+      lastChunkMs = lastChunkAt = lastProgressMs = httpStatus = stepUsage = networkErrorCode = null;
+      streamIncomplete = false; responseError = retryAfter = recoveryStopReason = delivery = undefined;
+      watch.arm('total', timeouts.totalMs, modelTimeout('MODEL_REQUEST_TOTAL_TIMEOUT', '模型请求达到总时限。'));
+      watch.arm('headers', timeouts.headersMs, modelTimeout('MODEL_HEADERS_TIMEOUT', '等待模型响应头超时。'));
+      if (previous && requestKind === 'model') emit({ type: 'phase', phase: 'waiting', round: protocolState.requests });
+    };
+    const recordAttempt = () => {
+      if (!callId || attemptRecorded) return;
+      attemptRecorded = true;
+      const failureStage = responseError || modelFailureStage({ status, httpStatus, networkErrorCode, transport,
+        responseStarted: httpStatus !== null, streamIncomplete });
+      emit({ type: 'request-metrics', ...recovery?.snapshot(), callId, retry: retryAttempt, model, serviceId: connection.serviceId,
+        pricing: connection.pricing, requestKind, toolProtocol: protocolOnWire, status, durationMs: elapsed(), httpStatus,
+        responseHeadersMs, responseHeadersReceived: httpStatus !== null, firstTokenMs, firstByteMs, firstTextMs, firstToolCallMs,
+        firstVisibleTextMs, lastChunkMs, lastChunkAt, lastProgressMs, delivery, usage: stepUsage, networkErrorCode, transport, transportFallback,
+        reasoningEffort: reasoning_effort || '', retryAfter, failureStage, recoveryStopReason,
+        requestResult: modelRequestResult({ status, httpStatus, networkErrorCode, failureStage }) });
+    };
+    const claim = (kind, code) => !upstreamSignal.aborted && connection.retryLimit > 0 && recovery?.claim(kind, code);
+    const recover = async () => {
+      const ticket = recovery.snapshot();
+      recordAttempt();
+      watch.close();
+      await recovery.wait({ signal: upstreamSignal, emit, ticket, retryAfter });
+    };
     const renewChunk = () => watch.arm('chunk', timeouts.chunkMs, modelTimeout('MODEL_CHUNK_TIMEOUT', '等待模型响应数据超时。'));
-    const renewSse = () => watch.arm('sse', timeouts.sseIdleMs, modelTimeout('MODEL_SSE_IDLE', '等待模型流式内容超时。'));
+    const renewSse = (ms = timeouts.sseIdleMs) => watch.arm('sse', ms, modelTimeout('MODEL_SSE_IDLE', '等待模型流式内容超时。'));
     try {
       const { messages, compacting } = await requestMessages(req);
       const requestProtocol = () => compacting ? 'none' : protocol;
@@ -382,9 +426,10 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
         emit({ type: 'phase', phase: 'waiting', round: protocolState.requests });
       }
       if (continuousGoal) emit({ type: 'goal-state', status: 'running', rounds: count });
-      watch.arm('total', timeouts.totalMs, modelTimeout('MODEL_REQUEST_TOTAL_TIMEOUT', '模型请求达到总时限。'));
+      const managedStream = Boolean(recovery) && !compacting;
+      let accepted = false;
       const request = async () => {
-        watch.signal.throwIfAborted();
+        upstreamSignal.throwIfAborted();
         const wire = requestProtocol() === 'json' ? jsonToolWireMessages(messages) : messages;
         if (requestProtocol() === 'json') {
           if (wire[0]?.role === 'system') wire[0] = { ...wire[0], content: wire[0].content + '\n\n' + compatibilityInstruction };
@@ -394,78 +439,144 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
           ...(Number.isFinite(temperature) ? { temperature } : {}), ...(reasoning_effort ? { reasoning_effort } : {}),
           ...(maxOutputTokens ? { max_tokens: maxOutputTokens } : {}), ...(reportUsage ? { stream_options: { include_usage: true } } : {}),
           ...(requestProtocol() === 'native' ? { tools, tool_choice: 'auto', parallel_tool_calls: false } : {}) };
-        watch.arm('headers', timeouts.headersMs, modelTimeout('MODEL_HEADERS_TIMEOUT', '等待模型响应头超时。'));
-        awaitingUpstream = true;
-        const response = await sendModelRequest(connection, body, { fetchImpl, signal: watch.signal,
-          ...(codexTransport && { maxResponseBytes: Infinity }) });
-        awaitingUpstream = false;
-        watch.clear('headers'); httpStatus = response.status; responseHeadersMs = elapsed();
-        return response;
-      };
-      let response = await request();
-      // A first-request HTTP rejection cannot have produced user text or a host tool effect.
-      if (requestProtocol() === 'native' && [400, 422].includes(response.status)) {
-        renewChunk();
-        const detail = await serviceErrorDetail(boundedBody(response.clone()), apiKey, { signal: watch.signal, onChunk: renewChunk });
-        watch.clear('chunk');
-        if (!isAuthenticationFailure(detail) && rejectsNativeTools({ httpStatus: response.status, providerDetail: detail })) {
-          if (protocolState.requests !== 1) {
-            void response.body?.cancel().catch(() => {});
-            throw new ModelResponseError(`App Server: 模型服务请求失败（HTTP ${response.status}）。`, { httpStatus: response.status });
+        for (;;) {
+          beginAttempt(requestProtocol());
+          const attemptSignal = watch.signal;
+          awaitingUpstream = true;
+          let response;
+          try {
+            response = await abortable(attemptSignal, () => sendModelRequest(connection, body, { fetchImpl, signal: attemptSignal,
+              onTransportAttempt: event => { if (!attemptSignal.aborted) transport = event.transport; },
+              onTransportFallback: event => { if (!attemptSignal.aborted) transportFallback = event; },
+              ...(recovery && { recovery,
+                mayRecover: () => !attemptSignal.aborted && connection.retryLimit > 0 && recovery.available(), onRecoveryPhase: emit }),
+              ...(codexTransport && { maxResponseBytes: Infinity }) }));
+          } catch (error) {
+            if (attemptSignal.aborted) throw stopReason(attemptSignal);
+            const failure = networkFailure(error);
+            networkErrorCode = failure?.code || null;
+            if (!confirmedNotSent(networkErrorCode) || !claim('pre-send', networkErrorCode)) {
+              recoveryStopReason = confirmedNotSent(networkErrorCode) ? recoveryStop(recovery?.snapshot()) : 'retry-unsafe';
+              throw error;
+            }
+            await recover();
+            continue;
           }
-          emit({ type: 'request-metrics', model, requestKind, toolProtocol: protocol, status: 'failed', durationMs: elapsed(), httpStatus, responseHeadersMs });
-          void response.body?.cancel().catch(() => {});
-          protocol = protocolState.protocol = 'json';
-          const now = new Date().toISOString();
-          emit({ type: 'operation', operation: { id: randomUUID(), name: 'tool_compat', title: '工具通道自动适配', status: 'succeeded',
-            startedAt: now, endedAt: now, detail: '服务明确不支持原生工具请求，本任务改用兼容 JSON 通道；权限和已保存设置不变。' } });
-          response = await request();
+          awaitingUpstream = false;
+          watch.clear('headers'); httpStatus = response.status; responseHeadersMs = elapsed();
+          if (response.status === 429) {
+            retryAfter = parseRetryAfter(response.headers.get('retry-after'));
+            if (claim('rejected', 'HTTP_429')) {
+              void response.body?.cancel().catch(() => {});
+              await recover();
+              continue;
+            }
+            recoveryStopReason = recoveryStop(recovery?.snapshot());
+          } else if (recovery && response.status >= 500) recoveryStopReason = 'retry-unsafe';
+          return response;
         }
-      }
-      if (!response.ok && codexTransport) {
-        const error = await codexHttpError(response);
-        providerError = new ModelResponseError(error.message, { httpStatus: error.status, code: error.code });
-        res.writeHead(error.status, { 'content-type': 'application/json', ...(error.retryAfter ? { 'retry-after': error.retryAfter } : {}) })
-          .end(JSON.stringify({ error: { message: error.retryHint || error.message, code: error.code, type: error.type } }));
-        return;
-      }
-      if (!response.ok) {
-        let reasoningSample;
-        if (connection.inspectReasoning === true && protocol === 'none' && reasoning_effort && [400, 422].includes(response.status)) {
+      };
+      const readReply = async () => {
+        for (;;) {
+          let response = await request();
+          // A first-request HTTP rejection cannot have produced user text or a host tool effect.
+          if (requestProtocol() === 'native' && [400, 422].includes(response.status)) {
+            renewChunk();
+            const detail = await serviceErrorDetail(boundedBody(response.clone()), apiKey, { signal: watch.signal, onChunk: renewChunk });
+            watch.clear('chunk');
+            if (!isAuthenticationFailure(detail) && rejectsNativeTools({ httpStatus: response.status, providerDetail: detail })) {
+              if (protocolState.requests !== 1 || connection.recovery && !connection.recovery.adapt?.('tools')) {
+                void response.body?.cancel().catch(() => {});
+                throw new ModelResponseError(`App Server: 模型服务请求失败（HTTP ${response.status}）。`, { httpStatus: response.status });
+              }
+              recordAttempt();
+              void response.body?.cancel().catch(() => {});
+              protocol = protocolState.protocol = 'json';
+              const now = new Date().toISOString();
+              emit({ type: 'operation', operation: { id: randomUUID(), name: 'tool_compat', title: '工具通道自动适配', status: 'succeeded',
+                startedAt: now, endedAt: now, detail: '服务明确不支持原生工具请求，本任务改用兼容 JSON 通道；权限和已保存设置不变。' } });
+              response = await request();
+            }
+          }
+          if (!response.ok && codexTransport) {
+            const error = await codexHttpError(response);
+            const exhausted = error.status === 429 && recoveryStopReason === 'budget-exhausted' ? recovery.snapshot() : null;
+            providerError = new ModelResponseError(error.message + (exhausted
+              ? `自动重连已用完 ${exhausted.retryIndex}/${exhausted.retryLimit} 次。` : ''), { httpStatus: error.status, code: error.code });
+            const detail = { message: error.retryHint || error.message, code: error.code, type: error.type };
+            if (upstreamStream) upstreamStream.fail(detail);
+            else res.writeHead(error.status, { 'content-type': 'application/json', ...(error.retryAfter ? { 'retry-after': error.retryAfter } : {}) })
+              .end(JSON.stringify({ error: detail }));
+            return null;
+          }
+          if (!response.ok) {
+            let reasoningSample;
+            if (connection.inspectReasoning === true && protocol === 'none' && reasoning_effort && [400, 422].includes(response.status)) {
+              renewChunk();
+              const detail = await serviceErrorDetail(boundedBody(response), apiKey, { signal: watch.signal, onChunk: renewChunk });
+              reasoningSample = rejectedReasoningSample(response.status, detail, reasoning_effort);
+            } else void response.body?.cancel().catch(() => {});
+            throw new ModelResponseError(`App Server: 模型服务请求失败（HTTP ${response.status}）。`, { httpStatus: response.status, reasoningSample });
+          }
+          providerError = undefined;
+          if (!compacting && !accepted) { accepted = true; onAccepted(); }
+          delivery = apiProtocol(connection.apiProtocol || 'chat') === 'chat' && requestProtocol() !== 'json'
+            && /text\/event-stream/i.test(response.headers.get('content-type') || '') ? 'stream' : 'buffered';
+          upstreamStream ??= streamResponse(res, model);
+          const streaming = !/application\/json/i.test(response.headers.get('content-type') || '');
           renewChunk();
-          const detail = await serviceErrorDetail(boundedBody(response), apiKey, { signal: watch.signal, onChunk: renewChunk });
-          reasoningSample = rejectedReasoningSample(response.status, detail, reasoning_effort);
-        } else void response.body?.cancel().catch(() => {});
-        throw new ModelResponseError(`App Server: 模型服务请求失败（HTTP ${response.status}）。`, { httpStatus: response.status, reasoningSample });
-      }
-      providerError = undefined;
-      if (!compacting) onAccepted();
-      delivery = apiProtocol(connection.apiProtocol || 'chat') === 'chat' && requestProtocol() !== 'json'
-        && /text\/event-stream/i.test(response.headers.get('content-type') || '') ? 'stream' : 'buffered';
-      upstreamStream = streamResponse(res, model);
-      const stream = upstreamStream;
-      renewChunk(); renewSse();
-      const onText = text => { if (!compacting && text.trim()) firstVisibleTextMs ??= elapsed(); stream.delta(text); };
-      let lastProgress = performance.now();
-      // Some gateways send usage after finish_reason even without stream_options.
-      let reply = await readCompletion(providerBody(response), { signal: watch.signal, apiKey,
-        onDelta: requestProtocol() === 'json' ? undefined : onText,
-        onProgress: () => { renewSse(); onProgress?.(); }, onActivity: kind => {
-          if (kind === 'transport') return;
-          firstTokenMs ??= elapsed();
-          if (kind === 'text') firstTextMs ??= elapsed();
-          if (kind === 'tool') firstToolCallMs ??= elapsed();
-        }, onChunk: () => {
-          firstByteMs ??= elapsed();
-          renewChunk();
-          if (codexTransport && performance.now() - lastProgress >= 1000) { lastProgress = performance.now(); stream.progress(); }
-        }, onUsage: value => { stepUsage = value; }, usageGraceMs: codexTransport || reportUsage ? 150 : 0, nativeResponses: codexTransport });
+          if (streaming) renewSse(timeouts.initialSseIdleMs);
+          let progressSentAt = performance.now();
+          const liveText = text => {
+            if (!compacting && text.trim()) firstVisibleTextMs ??= elapsed();
+            if (managedStream) onDraftDelta(text); else upstreamStream.delta(text);
+          };
+          try {
+            // Some gateways send usage after finish_reason even without stream_options.
+            return await readCompletion(providerBody(response), { signal: watch.signal, apiKey,
+              onDelta: requestProtocol() === 'json' ? undefined : liveText,
+              onProgress: () => { lastProgressMs = elapsed(); if (streaming) renewSse(); onProgress?.(); }, onActivity: kind => {
+                if (kind === 'transport') return;
+                firstTokenMs ??= elapsed();
+                if (kind === 'text') firstTextMs ??= elapsed();
+                if (kind === 'tool') firstToolCallMs ??= elapsed();
+              }, onChunk: () => {
+                lastChunkMs = elapsed(); lastChunkAt = new Date().toISOString(); firstByteMs ??= lastChunkMs;
+                renewChunk();
+                if (codexTransport && performance.now() - progressSentAt >= 1000) {
+                  progressSentAt = performance.now(); upstreamStream.progress();
+                }
+              }, onUsage: value => { stepUsage = value; }, usageGraceMs: codexTransport || reportUsage ? 150 : 0, nativeResponses: codexTransport });
+          } catch (error) {
+            if (upstreamSignal.aborted) throw error;
+            const stop = watch.signal.aborted ? stopReason(watch.signal) : null;
+            const code = stop?.code || (error instanceof ModelReadError && error.kind === 'interrupted'
+              ? error.networkCode || 'MODEL_STREAM_INTERRUPTED' : null);
+            streamIncomplete = streamInterrupted(code);
+            if (!managedStream || !streamIncomplete) throw error;
+            networkErrorCode = code;
+            if (!claim('stream', code)) {
+              recoveryStopReason = recoveryStop(connection.retryLimit > 0 ? recovery.snapshot() : null);
+              throw new ModelResponseError(streamRecoveryMessage(code, recovery.snapshot(), recoveryStopReason),
+                { httpStatus, code: 'APP_SERVER_STREAM_INTERRUPTED' });
+            }
+            onDraftDiscard();
+            upstreamStream.progress();
+            await recover();
+          }
+        }
+      };
+      let reply = await readReply();
+      if (!reply) return;
       if (reply.finishReason === 'length') throw new ModelResponseError('App Server: 模型输出达到长度上限，正文可能不完整。', { code: 'APP_SERVER_INCOMPLETE' });
       if (requestProtocol() === 'json') {
         if (reply.tool_calls?.length) throw new ModelResponseError('App Server: JSON 工具兼容响应不能混入原生工具调用。', { code: 'APP_SERVER_INCOMPLETE' });
         try { reply = structuredReply(reply); } catch (error) { throw new ModelResponseError('App Server: ' + error.message, { code: 'APP_SERVER_INCOMPLETE' }); }
         if (!reply) throw new ModelResponseError('App Server: JSON 工具兼容响应无效。', { code: 'APP_SERVER_INCOMPLETE' });
-        if (reply.content) onText(reply.content);
+        if (reply.content && !managedStream) {
+          if (!compacting && reply.content.trim()) firstVisibleTextMs ??= elapsed();
+          upstreamStream.delta(reply.content);
+        }
       }
       const calls = reply.tool_calls || [];
       if (compacting && calls.length || new Set(calls.map(call => call.id)).size !== calls.length
@@ -476,19 +587,34 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
         if (codexTransport) throw invalidModelResponse('模型未返回正文或有效工具调用。');
         throw new ModelResponseError('App Server: 模型未返回正文或有效工具调用。', { code: 'APP_SERVER_INCOMPLETE' });
       }
-      for (const call of calls) {
+      const validated = calls.map(call => {
         let args;
         try { args = JSON.parse(call.function.arguments); } catch { throw new Error('App Server: invalid tool arguments.'); }
         if (!args || typeof args !== 'object' || Array.isArray(args)) throw new Error('App Server: tool arguments must be an object.');
-        call.function.name = aliases.get(call.function.name);
-        sentCalls.set(call.id, { name: call.function.name, args });
+        return { call, args, alias: aliases.get(call.function.name) };
+      });
+      watch.signal.throwIfAborted();
+      for (const { call, args, alias } of validated) {
+        call.function.name = alias;
+        sentCalls.set(call.id, { name: alias, args });
+      }
+      if (managedStream) {
+        onDraftDiscard();
+        if (reply.content) {
+          if (reply.content.trim()) firstVisibleTextMs ??= elapsed();
+          upstreamStream.delta(reply.content);
+        }
       }
       if (stepUsage) usage = Object.fromEntries(Object.entries(stepUsage).map(([key, value]) => [key, (usage?.[key] || 0) + value]));
-      stream.end(reply.content, calls, stepUsage);
+      upstreamStream.end(reply.content, calls, stepUsage);
       status = 'succeeded';
     } catch (error) {
       const failure = error instanceof ModelReadError ? error : null;
+      const stop = watch.signal.aborted ? stopReason(watch.signal) : null;
+      networkErrorCode ||= stop?.code || failure?.networkCode || (failure?.kind === 'interrupted' ? 'MODEL_STREAM_INTERRUPTED' : null);
+      if (!attemptRecorded) responseError = failure?.kind === 'format' ? 'response-format' : failure?.kind === 'service' ? 'response-service' : undefined;
       if (signal.aborted || local.signal.aborted) {
+        recoveryStopReason = 'cancelled';
         status = signal.reason?.code === 'SCODEX_APP_SERVER_CONTROL_RESTART' ? 'steered' : 'cancelled';
         if (codexTransport && local.signal.aborted && !signal.aborted && res.headersSent) retryDraft = true;
       }
@@ -501,26 +627,34 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
         } else res.end(); // Native Codex decides whether to reconnect when no completed event exists.
         return;
       }
-      else if (codexTransport && (awaitingUpstream || failure?.kind === 'interrupted')) {
-        retryDraft = res.headersSent;
-        networkErrorCode = failure?.networkCode || null;
-        providerError = publicReadError('interrupted', httpStatus);
+      else if (error instanceof ModelResponseError && streamIncomplete) {
+        providerError = error;
+        if (!codexTransport) { failed = true; onFailure(error); }
+        upstreamStream.fail({ code: 'server_error', message: error.message });
+        return;
+      } else if (codexTransport && (awaitingUpstream || failure?.kind === 'interrupted' || stop?.timeout)) {
+        retryDraft = !recovery && res.headersSent;
+        if (stop?.timeout) recoveryStopReason ||= 'deadline';
+        providerError = recovery ? new ModelResponseError(stop?.message ||
+          `App Server: 模型网络请求失败（${networkErrorCode || '未知网络错误'}）。本轮未自动重发。`,
+        { httpStatus, code: 'APP_SERVER_NETWORK' }) : publicReadError('interrupted', httpStatus);
       } else {
         failed = true;
-        networkErrorCode = watch.signal.reason?.code || failure?.networkCode || null;
-        const localError = error instanceof ModelResponseError ? error
-          : String(error?.message || '').startsWith('App Server:')
-            ? new ModelResponseError(error.message, { code: 'APP_SERVER_INCOMPLETE' }) : null;
-        if (localError) providerError = localError;
-        onFailure(watch.signal.aborted ? stopReason(watch.signal)
-          : failure ? publicReadError(failure.kind, httpStatus)
-            : localError || new Error('App Server: 本机模型适配器启动失败。'));
+        if (stop?.timeout) recoveryStopReason ||= 'deadline';
+        providerError = stop || (failure ? publicReadError(failure.kind, httpStatus, failure.service?.code)
+          : error instanceof ModelResponseError ? error
+            : String(error?.message || '').startsWith('App Server:')
+              ? new ModelResponseError(error.message, { code: 'APP_SERVER_INCOMPLETE' })
+              : awaitingUpstream && networkErrorCode ? new ModelResponseError(
+                `App Server: 模型网络请求失败（${networkErrorCode}）。本轮未自动重发。`, { httpStatus, code: 'APP_SERVER_NETWORK' })
+                : new Error('App Server: 本机模型适配器启动失败。'));
+        if (providerError.discardDraft && recovery) onDraftDiscard();
+        onFailure(providerError);
       }
       if (!res.headersSent) res.writeHead(502).end(); else res.destroy();
     } finally {
       watch.close(); res.off('close', disconnect); busy = false; onRequestEnd();
-      if (requestKind) emit({ type: 'request-metrics', model, requestKind, toolProtocol: protocol, status, durationMs: elapsed(), httpStatus, responseHeadersMs,
-        firstTokenMs, firstByteMs, firstTextMs, firstToolCallMs, firstVisibleTextMs, delivery, usage: stepUsage, networkErrorCode });
+      recordAttempt();
     }
   };
   const handlers = new Set();
@@ -570,4 +704,4 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
   };
 }
 
-module.exports = { checkConnection, startProviderBridge };
+module.exports = { ModelResponseError, checkConnection, startProviderBridge };

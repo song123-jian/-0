@@ -9,17 +9,32 @@ const USAGE_ROLES = new Set(MODEL_MODES.map(mode => mode.role));
 const count = value => Number.isSafeInteger(value) && value >= 0 ? value : null;
 const isUsageId = value => typeof value === 'string' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(value);
 const groups = ['primary', 'collaboration', 'compact'];
-const failureStages = ['credentials', 'rate-limit', 'endpoint', 'proxy', 'connection', 'unknown-delivery', 'rejected', 'response-format', 'request'];
+const failureStages = ['credentials', 'rate-limit', 'endpoint', 'proxy', 'connection', 'unknown-delivery', 'rejected', 'response-format', 'stream-interrupted', 'response-service', 'request'];
 const transports = ['proxy', 'direct', 'system'];
 const cost = value => Number.isFinite(value) && value >= 0 ? value : null;
 const tokens = ['inputTokens', 'outputTokens', 'totalTokens'];
-const numbers = ['requests', 'succeeded', 'reported', 'estimated', 'retries', 'transportSwitches', ...tokens];
+const numbers = ['requests', 'succeeded', 'reported', 'estimated', 'retries', 'transportSwitches', 'cachedInputTokens', ...tokens];
 function normalizeUsageGroup(value) {
   return { ...Object.fromEntries(numbers.map(key => [key, count(value?.[key]) ?? 0])), estimatedCost: cost(value?.estimatedCost) };
 }
+function recoveryDetails(value) {
+  const out = {};
+  if (['completed', 'incomplete', 'not-sent', 'rejected', 'unknown'].includes(value.requestResult)) out.requestResult = value.requestResult;
+  if (['budget-exhausted', 'disabled', 'cancelled', 'deadline', 'retry-unsafe', 'circuit-open'].includes(value.recoveryStopReason)) out.recoveryStopReason = value.recoveryStopReason;
+  if (typeof value.responseHeadersReceived === 'boolean') out.responseHeadersReceived = value.responseHeadersReceived;
+  for (const key of ['lastChunkMs', 'lastProgressMs', 'responseHeadersMs']) if (count(value[key]) !== null) out[key] = value[key];
+  if (typeof value.lastChunkAt === 'string' && /^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{3}Z$/.test(value.lastChunkAt) && Number.isFinite(Date.parse(value.lastChunkAt))) out.lastChunkAt = value.lastChunkAt;
+  if (count(value.retryLimit) !== null && value.retryLimit <= 5 && count(value.retryIndex) !== null && value.retryIndex <= value.retryLimit) {
+    out.retryIndex = value.retryIndex; out.retryLimit = value.retryLimit;
+  }
+  const code = value.networkErrorCode;
+  if (typeof code === 'string' && (Object.hasOwn(MODEL_TIMEOUT_LABELS, code) || code === 'MODEL_STREAM_INTERRUPTED'
+    || code.length <= 512 && code.split(', ').every(isTransientNetworkCode))) out.networkErrorCode = code;
+  return out;
+}
 function normalizeFailure(value) {
   if (!failureStages.includes(value?.failureStage)) return null;
-  return { failureStage: value.failureStage, httpStatus: count(value.httpStatus), retryAfter: count(value.retryAfter) };
+  return { failureStage: value.failureStage, httpStatus: count(value.httpStatus), retryAfter: count(value.retryAfter), ...recoveryDetails(value) };
 }
 function normalizeTurnUsage(value) {
   if (!value || typeof value !== 'object') return null;
@@ -59,7 +74,11 @@ function createTurnUsage(previous) {
         if (input.status === 'succeeded') group.succeeded++;
         if (input.retry) group.retries++;
         if (input.transportFallback) group.transportSwitches++;
-        if (usage) { group.reported++; for (const key of tokens) group[key] += usage[key]; }
+        if (usage) {
+          group.reported++;
+          for (const key of tokens) group[key] += usage[key];
+          if (Number.isSafeInteger(usage.cachedInputTokens)) group.cachedInputTokens += usage.cachedInputTokens;
+        }
         if (amount !== null) { group.estimated++; group.estimatedCost = (group.estimatedCost ?? 0) + amount; }
       }
       if (input.kind === 'primary') {
@@ -103,9 +122,7 @@ function createUsageLedger(file) {
             record.budget[field] = count(input.contextCompression[field]);
           }
         }
-        const networkCode = input.networkErrorCode;
-        if (typeof networkCode === 'string' && (Object.hasOwn(MODEL_TIMEOUT_LABELS, networkCode)
-          || networkCode.length <= 512 && networkCode.split(', ').every(isTransientNetworkCode))) record.networkErrorCode = networkCode;
+        if (!failure) Object.assign(record, recoveryDetails(input));
         if (['plan', 'debate-proposal', 'debate-review', 'independent-work', 'candidate-scoring', 'implementation-review', 'owner-takeover', 'delegation', 'repeated-error', 'completion', 'quick-review', 'quick-compare'].includes(input.stage)) record.stage = input.stage;
         for (const key of ['preparationMs', 'responseHeadersMs', 'firstByteMs', 'firstToolCallMs', 'firstTextMs', 'firstVisibleTextMs']) record[key] = count(input[key]);
         const next = [...records, record].slice(-1000); const temporary = file + '.' + crypto.randomUUID() + '.tmp';

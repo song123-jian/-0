@@ -7,7 +7,7 @@ const { metadataCapability, capabilityIdentity } = require('./model-capabilities
 const { benchmarkChat, benchmarkApiChannels } = require('./model-chat-benchmark.cjs');
 const { probeReasoning, requestConnectionSample } = require('./model-reasoning-probe.cjs');
 const { redact } = require('./model-team.cjs');
-const { normalizeModelExecution, modelRequestTimeouts } = require('./model-execution-policy.cjs');
+const { normalizeModelExecution, modelRequestTimeouts, normalizeReliability, validateModelExecution } = require('./model-execution-policy.cjs');
 const { MODEL_MODES, modeField, modeForRole, modeRoutingError, modeRouteEnabled, singleModeDirectMode, effectiveModelMode } = require('./model-modes.cjs');
 
 const { apiProtocol } = require('./model-api-channel.cjs');
@@ -16,10 +16,11 @@ const { benchmarkArchitectureProfile } = require('./model-task-benchmark.cjs');
 const { normalizeRoleProfile, normalizeRoleProfiles, validProjectId } = require('./role-collaboration.cjs');
 const connectionProtocol = (config, mode = 'main') => apiProtocol(config[modeField(mode, 'apiProtocol')] || 'chat');
 const { normalizeDirectory, normalizeProxyAddress, serviceFor, directoryFields, legacyDirectory } = require('./model-directory.cjs');
+const { createFailoverController, isFailoverEligibleFailure } = require('./failover-policy.cjs');
 const EFFORTS = ['', 'none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max', 'ultra'];
 const EXTRA_MODES = MODEL_MODES.slice(3).map(mode => mode.id);
 const DEFAULT_CONNECTION = {
-  ...normalizeModelExecution(),
+  ...normalizeModelExecution(), ...normalizeReliability(),
   ...Object.fromEntries(MODEL_MODES.flatMap(mode => [[modeField(mode.id, 'apiProtocol'), 'chat'], [modeField(mode.id, 'credentialMode'), '']])),
   name: '聚合模组 2', note: '', website: 'https://catbee.online', baseUrl: 'https://catbee.online/v1', addresses: ['https://catbee.online/v1'], models: ['grok-4.7'], model: 'grok-4.7', reasoningEffort: '', toolProtocol: 'auto', contextWindowTokens: 0,
   subagentReasoningEffort: '', subagentToolProtocol: '', subagentContextWindowTokens: 0, subagentAllowEdits: false,
@@ -94,7 +95,8 @@ function normalizeConnection(input = DEFAULT_CONNECTION, { requireModel = true }
   const advisorModel = modelId(value.advisorModel);
   if (advisorModel && !advisorModels.includes(advisorModel)) advisorModels.push(advisorModel);
   const addresses = [...new Set([baseUrl, ...(Array.isArray(value.addresses) ? value.addresses : []).slice(0, 19).map((item) => normalizeAddress(item))])];
-  const retryLimit = Number.isSafeInteger(value.retryLimit) && value.retryLimit >= 0 ? value.retryLimit : 6;
+  const reliability = normalizeReliability(value);
+  const retryLimit = reliability.retryLimit;
   const maxOutputTokens = Number.isSafeInteger(value.maxOutputTokens) && value.maxOutputTokens >= 128 ? value.maxOutputTokens : 0;
   const contextWindowTokens = Number.isSafeInteger(value.contextWindowTokens) && value.contextWindowTokens > 0 ? value.contextWindowTokens : 0;
   const subagentContextWindowTokens = Number.isSafeInteger(value.subagentContextWindowTokens) && value.subagentContextWindowTokens > 0 ? value.subagentContextWindowTokens : 0;
@@ -123,7 +125,7 @@ function normalizeConnection(input = DEFAULT_CONNECTION, { requireModel = true }
     channelOptions[modeField(mode.id, 'apiProtocol')] = connectionProtocol(value, mode.id);
     channelOptions[modeField(mode.id, 'credentialMode')] = source === mode.id ? '' : source;
   }
-  const config = { ...channelOptions, ...normalizeAutoHandoff(value), ...normalizeModelExecution(value), ...extraChannels, ...independentFlags, ...judgeFlags, ...routeFlags, multiModelEnabled, implementationMode, independentPreferenceVersion: 1, retryLimit, maxOutputTokens, contextWindowTokens, subagentContextWindowTokens, advisorContextWindowTokens, reportUsage: value.reportUsage === true, imageModel: modelId(value.imageModel), name, note: clean(value.note, 500), website: value.website ? normalizeAddress(value.website, true) : '', baseUrl, addresses, models, model, reasoningEffort: value.reasoningEffort, toolProtocol: value.toolProtocol, subagentBaseUrl, subagentModels, subagentModel, subagentReasoningEffort: value.subagentReasoningEffort, subagentToolProtocol: value.subagentToolProtocol, subagentAllowEdits: true, advisorEnabled: value.advisorEnabled === true, advisorBaseUrl, advisorModels, advisorModel, advisorReasoningEffort: value.advisorReasoningEffort, advisorToolProtocol: value.advisorToolProtocol };
+  const config = { ...channelOptions, ...normalizeAutoHandoff(value), ...normalizeModelExecution(value), ...reliability, ...extraChannels, ...independentFlags, ...judgeFlags, ...routeFlags, multiModelEnabled, implementationMode, independentPreferenceVersion: 1, retryLimit, maxOutputTokens, contextWindowTokens, subagentContextWindowTokens, advisorContextWindowTokens, reportUsage: value.reportUsage === true, imageModel: modelId(value.imageModel), name, note: clean(value.note, 500), website: value.website ? normalizeAddress(value.website, true) : '', baseUrl, addresses, models, model, reasoningEffort: value.reasoningEffort, toolProtocol: value.toolProtocol, subagentBaseUrl, subagentModels, subagentModel, subagentReasoningEffort: value.subagentReasoningEffort, subagentToolProtocol: value.subagentToolProtocol, subagentAllowEdits: true, advisorEnabled: value.advisorEnabled === true, advisorBaseUrl, advisorModels, advisorModel, advisorReasoningEffort: value.advisorReasoningEffort, advisorToolProtocol: value.advisorToolProtocol };
   if (input.directory) {
     config.directory = normalizeDirectory(input.directory, normalizeAddress, modelId);
     directoryFields(config.directory, config, []);
@@ -420,14 +422,14 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
     if (!config.directory) {
       const sameAddress = config[modeField(id, 'baseUrl')] === config.baseUrl;
       const owner = selectedSource(config, id) || (id !== 'main' && sameAddress && !hasOwnKey(config, id) ? 'main' : id);
-      return { serviceId: 'legacy-' + owner, configRevision: state.revision || 0 };
+      return { reliability: { ...normalizeModelExecution(config), ...normalizeReliability(config) }, serviceId: 'legacy-' + owner, configRevision: state.revision || 0 };
     }
     const service = config.directory.services.find(item => item.id === config.directory.bindings[id]);
     const imageService = config.directory.services.find(item => item.id === config.directory.imageService);
     const pref = config.directory.preferences[id];
     const pricing = requestedModel && requestedModel === config[modeField(id, 'model')]
       && Number.isFinite(pref?.inputRate) && Number.isFinite(pref?.outputRate) ? { inputRate: pref.inputRate, outputRate: pref.outputRate } : null;
-    return { capabilities: modeCapabilities(config, id), serviceId: service?.id, compactThreshold: pref?.threshold,
+    return { reliability: { ...normalizeModelExecution(config), ...normalizeReliability(config) }, capabilities: modeCapabilities(config, id), serviceId: service?.id, compactThreshold: pref?.threshold,
       ...(pricing && { pricing }),
       configRevision: state.revision || 0,
       ...(service && { accountBinding: crypto.createHash('sha256').update(JSON.stringify([
@@ -438,6 +440,37 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
         ...(imageService.proxyUrl ? { imageProxyUrl: imageService.proxyUrl } : {}) } : {}),
       ...(imageService && config.imageModel ? { imageCredential: () => serviceKey(imageService) } : {}) };
   }
+  const failoverControllers = new Map();
+
+  const attachFailover = (connection, config, role, model) => {
+    if (!connection.serviceId || !config.directory || config.failoverEnabled !== true || config.directory.failover?.enabled !== true) return connection;
+    const policy = config.directory.failover;
+    const controllerKey = [config.revision || state.revision || 0, role, model].join(':');
+    const controller = failoverControllers.get(controllerKey) || createFailoverController(policy);
+    failoverControllers.set(controllerKey, controller);
+    const candidates = config.directory.services.filter(item => item.id !== connection.serviceId
+      && policy.order.includes(item.id) && item.models.includes(model)
+      && (!item.apiProtocol || item.apiProtocol === connection.apiProtocol));
+    const bind = (target, backup = false) => {
+      const serviceId = target.serviceId;
+      target.beginFailoverAttempt = () => controller.begin(serviceId, { backup });
+      target.onFailover = async ({ failure, signal } = {}) => {
+        if (signal?.aborted || !isFailoverEligibleFailure(failure)) return null;
+        const candidate = controller.next(serviceId, candidates);
+        if (!candidate) return null;
+        const apiKey = await serviceKey(candidate);
+        return bind(withAccountBinding({ ...target, serviceId: candidate.id,
+          endpoint: candidate.baseUrl + '/chat/completions', apiKey,
+          proxyUrl: candidate.proxyUrl || '',
+          accountBinding: crypto.createHash('sha256').update(JSON.stringify([
+            candidate.id, candidate.baseUrl, candidate.proxyUrl || '', vaultEntry(candidate)?.revision, target.apiProtocol,
+          ])).digest('hex'),
+        }), true);
+      };
+      return target;
+    };
+    return bind(connection);
+  };
   const withAccountBinding = target => {
     if (!target.accountBinding) target.accountBinding = crypto.createHash('sha256').update(JSON.stringify([
       target.serviceId, target.endpoint, target.apiProtocol, target.apiKey,
@@ -796,6 +829,7 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
         await ensure(); if (readError) throw new Error(readError);
         if (state.config.directory && !input?.directory) throw Error('请重新读取服务目录后保存。');
         if (input?.directory && input.revision !== (state.revision || 0)) throw Error('配置已在其他窗口更新，请重新载入后再保存。');
+        validateModelExecution(input);
         const config = normalizeConnection(input);
         if (config.directory) return saveDirectory(config, input);
         let encryptedKey = state.encryptedKey; let keyOrigin = state.keyOrigin;
@@ -893,13 +927,13 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
       if (directMode && implicitDelegate) throw new Error('单模型直达不允许子模型委派。');
       const explicitMode = selectedMode !== undefined || Boolean(directMode);
       const requestTimeouts = modelRequestTimeouts(config);
-      if (explicitMode && selectedEffort && !EFFORTS.includes(selectedEffort)) throw new Error('推理强度无效。');
+      if (selectedEffort !== undefined && !EFFORTS.includes(selectedEffort)) throw new Error('推理强度无效。');
       if (role === 'advisor') {
         if ((!explicitMode && !config.advisorEnabled) || !config.advisorModel) throw new Error('顾问模型尚未配置或启用。');
         const model = explicitMode && selectedModel ? modelId(selectedModel) : config.advisorModel;
         if (!config.advisorModels.includes(model)) throw new Error('所选模型3已不在配置列表中，请重新选择。');
         const effort = explicitMode && selectedEffort !== undefined ? selectedEffort : config.advisorReasoningEffort;
-        return withAccountBinding({ capabilities, ...connectionOptions(config, 'advisor', model), imageModel: config.imageModel, requestTimeouts, apiProtocol: connectionProtocol(config, 'advisor'), endpoint: config.advisorBaseUrl + '/chat/completions', apiKey: await keyFor(config, undefined, 'advisor'), model, toolProtocol: config.advisorToolProtocol || config.toolProtocol, retryLimit: config.retryLimit, temperature: null, reportUsage: config.reportUsage, maxOutputTokens: config.maxOutputTokens, contextWindowTokens: config.advisorContextWindowTokens, ...(effort ? { reasoning_effort: effort } : {}) });
+        return attachFailover(withAccountBinding({ capabilities, ...connectionOptions(config, 'advisor', model), imageModel: config.imageModel, requestTimeouts, apiProtocol: connectionProtocol(config, 'advisor'), endpoint: config.advisorBaseUrl + '/chat/completions', apiKey: await keyFor(config, undefined, 'advisor'), model, toolProtocol: config.advisorToolProtocol || config.toolProtocol, retryLimit: config.retryLimit, temperature: null, reportUsage: config.reportUsage, maxOutputTokens: config.maxOutputTokens, contextWindowTokens: config.advisorContextWindowTokens, ...(effort ? { reasoning_effort: effort } : {}) }), config, role, model);
       }
       if (EXTRA_MODES.includes(role)) {
         const modelField = modeField(role, 'model'), modelsField = modeField(role, 'models'), endpoint = config[modeField(role, 'baseUrl')];
@@ -907,11 +941,10 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
         if (explicitMode && selectedModel) model = modelId(selectedModel);
         if (!model || !config[modelsField].includes(model)) throw new Error('请先获取或选择' + role + '模型。');
         const effort = explicitMode && selectedEffort !== undefined ? selectedEffort : config[modeField(role, 'reasoningEffort')];
-        if (selectedEffort && !EFFORTS.includes(selectedEffort)) throw new Error('推理强度无效。');
-        return withAccountBinding({ capabilities, ...connectionOptions(config, role, model), requestTimeouts, apiProtocol: connectionProtocol(config, role), endpoint: endpoint + '/chat/completions', apiKey: await keyFor(config, undefined, role), model,
+        return attachFailover(withAccountBinding({ capabilities, ...connectionOptions(config, role, model), requestTimeouts, apiProtocol: connectionProtocol(config, role), endpoint: endpoint + '/chat/completions', apiKey: await keyFor(config, undefined, role), model,
           toolProtocol: config[modeField(role, 'toolProtocol')] || config.toolProtocol, retryLimit: config.retryLimit, reportUsage: config.reportUsage,
           maxOutputTokens: config.maxOutputTokens, contextWindowTokens: config[modeField(role, 'contextWindowTokens')], imageModel: config.imageModel,
-          ...(effort ? { reasoning_effort: effort } : {}) });
+          ...(effort ? { reasoning_effort: effort } : {}) }), config, role, model);
       }
       const subagent = role === 'subagent';
       const childOwnService = config.subagentBaseUrl !== config.baseUrl;
@@ -921,16 +954,16 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
         model = modelId(selectedModel);
         if (!(subagent ? config.subagentModels : config.models).includes(model)) throw new Error('所选模型已不在已配置列表中，请重新选择模型。');
       }
-      if (!subagent && selectedEffort && !EFFORTS.includes(selectedEffort)) throw new Error('推理强度无效。');
       const models = subagent ? config.subagentModels : config.models;
       if (subagent && !models.includes(model)) throw new Error('所选子模型已不在子模型列表中，请重新获取模型列表。');
       const effort = subagent ? (explicitMode && selectedEffort !== undefined ? selectedEffort : config.subagentReasoningEffort)
         : selectedEffort !== undefined ? selectedEffort : config.reasoningEffort;
       const target = subagent ? { ...config, baseUrl: config.subagentBaseUrl } : config;
-      return withAccountBinding({ capabilities, ...connectionOptions(config, role, model), requestTimeouts, apiProtocol: connectionProtocol(config, subagent ? 'subagent' : 'main'), endpoint: target.baseUrl + '/chat/completions', apiKey: await keyFor(config, undefined, subagent ? 'subagent' : 'main'), model, toolProtocol: subagent ? config.subagentToolProtocol || config.toolProtocol : config.toolProtocol, retryLimit: config.retryLimit, reportUsage: config.reportUsage, maxOutputTokens: config.maxOutputTokens, contextWindowTokens: subagent ? config.subagentContextWindowTokens : config.contextWindowTokens, imageModel: config.imageModel, ...(effort ? { reasoning_effort: effort } : {}) });
+      return attachFailover(withAccountBinding({ capabilities, ...connectionOptions(config, role, model), requestTimeouts, apiProtocol: connectionProtocol(config, subagent ? 'subagent' : 'main'), endpoint: target.baseUrl + '/chat/completions', apiKey: await keyFor(config, undefined, subagent ? 'subagent' : 'main'), model, toolProtocol: subagent ? config.subagentToolProtocol || config.toolProtocol : config.toolProtocol, retryLimit: config.retryLimit, reportUsage: config.reportUsage, maxOutputTokens: config.maxOutputTokens, contextWindowTokens: subagent ? config.subagentContextWindowTokens : config.contextWindowTokens, imageModel: config.imageModel, ...(effort ? { reasoning_effort: effort } : {}) }), config, role, model);
     },
     flush: () => queue,
   };
   return service;
 }
 module.exports = { DEFAULT_CONNECTION, EFFORTS, normalizeAddress, normalizeConnection, migrateLegacyContextWindows, createModelConnection };
+

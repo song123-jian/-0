@@ -1,10 +1,10 @@
 import React, { useState } from 'react';
-import { activityGroupState } from '../../lib/activity-model.js';
+import { activityGroupState, activityRowOpen } from '../../lib/activity-model.js';
 import { ActivityGroup } from './ActivityGroup.jsx';
 import { ActivityRow } from './ActivityRow.jsx';
 import './activity.css';
 
-export function ActivityTimeline({ entries, message, renderText, renderResult, onOpenFile, onBrowser, onServices, expandAll = false }) {
+export function ActivityTimeline({ entries, message, renderText, renderResult, onOpenFile, onBrowser, onServices }) {
   const [choices, setChoices] = useState(() => new Map());
   const active = message.pending && message.phase !== 'paused' && !message.approval && !message.inputQuestion;
   function setOpen(key, open) {
@@ -16,7 +16,7 @@ export function ActivityTimeline({ entries, message, renderText, renderResult, o
     const manualFailure = message.contextAction && message.error && operation.name === 'context_compaction' && operation.status === 'failed';
     return <React.Fragment key={key}>
       <ActivityRow operation={manualFailure ? { ...operation, output: message.error } : operation} index={index}
-        open={choices.get(key) ?? expandAll} onToggle={open => setOpen(key, open)} active={active}
+        open={activityRowOpen(operation, choices)} onToggle={open => setOpen(key, open)} active={active}
         onOpenFile={onOpenFile} onBrowser={onBrowser} onServices={onServices} />
       {renderResult?.(operation)}
     </React.Fragment>;
@@ -26,8 +26,7 @@ export function ActivityTimeline({ entries, message, renderText, renderResult, o
     if (entry.type === 'text') return renderText(entry);
     if (!entry.entries) return renderRow(entry);
     const { key, running, open } = activityGroupState(entry.entries, active, choices);
-    const groupOpen = choices.has(key) ? open : expandAll || open;
-    return <ActivityGroup key={key} entries={entry.entries} running={running} open={groupOpen}
+    return <ActivityGroup key={key} entries={entry.entries} running={running} open={open}
       onToggle={next => setOpen(key, next)}>{entry.entries.map(renderRow)}</ActivityGroup>;
   });
 }

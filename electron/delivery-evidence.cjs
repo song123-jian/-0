@@ -1,3 +1,4 @@
+const { summarizeTaskFiles } = require('./task-file-summary.cjs');
 'use strict';
 
 const fs = require('node:fs/promises');
@@ -179,7 +180,7 @@ async function buildDelivery({ workspaceRoot, kind, operations = [], terminal, e
   const beforeReview = requiredReview ? status : undefined;
   if (requiredReview) { issues.push(REVIEW_PENDING_ISSUE); status = 'pending'; }
   return normalizeDelivery({ version: 1, kind, status, beforeReview, artifacts, issues: [...new Set(issues)],
-    checks: { writes: candidates.size, verifiedWrites, commands: commandChecks.length, reads: readbacks.length, missing, ui } });
+    checks: { fileSummary: summarizeTaskFiles([...candidates.values()].map(entry => ({ path: slash(path.relative(root, entry.target)) })), !record?.warning && record?.coverage?.complete !== false), writes: candidates.size, verifiedWrites, commands: commandChecks.length, reads: readbacks.length, missing, ui } });
 }
 
 module.exports = { buildDelivery };

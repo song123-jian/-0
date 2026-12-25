@@ -11,7 +11,8 @@ const READ_TOOLS = new Set([
 ]);
 const NON_MUTATING_OPERATIONS = new Set([
   'confirm_implementation', '识别项目源码', 'architecture_route', 'model_adapter', 'network_transport', 'context_compression',
-  'network_retry', 'response_continue', 'context_compaction', 'task_resume', 'candidate_scores_reused', 'model_quality_warning',
+  'skill_applied', 'skill_verified', 'skill_read_instruction',
+  'network_retry', 'model_failover', 'model_failover_probe', 'response_continue', 'context_compaction', 'task_resume', 'candidate_scores_reused', 'model_quality_warning',
   'executor_switch', 'skill_use', 'connection_probe', 'ownership_review', 'independent_synthesis',
 ]);
 const WRITE_TOOLS = new Set([
@@ -56,4 +57,16 @@ const successfulWrite = operation => operation?.status === 'succeeded' && operat
   && (operation.exitCode === undefined || operation.exitCode === 0)
   && (classifyOperationEffect(operation) === 'write' || operation.name === 'run_command' && operation.trackedWritePaths?.length > 0);
 
-module.exports = { classifyOperationEffect, commandEffect, commandOf, successfulWrite, READ_TOOLS };
+// Evidence only: this does not grant command access or change tool permissions.
+function satisfiesToolAction({ name, args, result, status, replayed }, requirement = 'write', isImplementationEvidence = () => false) {
+  if (status !== 'succeeded' || replayed || result?.ok === false) return false;
+  const effect = classifyOperationEffect({ name, args });
+  if (requirement === 'verify' || requirement === 'command') {
+    return name === 'run_command' && result?.ok === true && !result.cancelled
+      && !['running', 'pending', 'queued'].includes(result.status) && (result.exitCode ?? result.activity?.exitCode) === 0
+      && (requirement === 'command' || effect === 'verify');
+  }
+  return effect === 'write' || isImplementationEvidence(name, result);
+}
+
+module.exports = { classifyOperationEffect, commandEffect, commandOf, successfulWrite, satisfiesToolAction, READ_TOOLS };

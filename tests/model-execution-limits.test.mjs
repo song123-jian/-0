@@ -37,7 +37,7 @@ test('transport gap and effective SSE idle are different failures; heartbeat is 
   const run = (fetchImpl, requestTimeouts) => runModelTask({ connection, messages, tools: [], fetchImpl, requestTimeouts });
   try {
     await assert.rejects(run(() => streamed({}), { chunkMs: 25, sseIdleMs: 500 }), { code: 'MODEL_CHUNK_TIMEOUT' });
-    await assert.rejects(run(() => streamed({ start(c) { heartbeat = setInterval(() => c.enqueue(encode.encode(': keepalive\n\n')), 8); }, cancel() { clearInterval(heartbeat); } }), { chunkMs: 500, sseIdleMs: 30 }), { code: 'MODEL_SSE_IDLE' });
+    await assert.rejects(run(() => streamed({ start(c) { heartbeat = setInterval(() => c.enqueue(encode.encode(': keepalive\n\n')), 8); }, cancel() { clearInterval(heartbeat); } }), { chunkMs: 500, initialSseIdleMs: 30, sseIdleMs: 30 }), { code: 'MODEL_SSE_IDLE' });
   } finally { clearInterval(heartbeat); }
 });
 

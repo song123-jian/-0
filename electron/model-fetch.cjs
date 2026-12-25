@@ -11,7 +11,7 @@ function createModelFetch(network, { directFetch = fetch, strategy = () => 'auto
   };
   return async (url, options = {}) => {
     const { onTransportFallback, onTransportAttempt, onSystemResponse, allowTransportFallback = true, fallbackOnGatewayError = true,
-      proxyUrl = '', proxyId = '', serviceId = '', recovery, mayRecover = () => false, beforeSend, ...input } = options;
+      proxyUrl = '', proxyId = '', serviceId = '', recovery, mayRecover = () => false, onRecoveryPhase, beforeSend, ...input } = options;
     const request = { ...input, credentials: 'omit', redirect: 'error', cache: 'no-store' };
     const isolate = isolatedFetch && input.method === 'POST' && (recovery || !allowTransportFallback);
     const send = async transport => {
@@ -43,6 +43,7 @@ function createModelFetch(network, { directFetch = fetch, strategy = () => 'auto
         if (request.signal?.aborted || !allowTransportFallback) throw error;
         if (recovery) {
           if (!fallback || !confirmedNotSent(failure?.code) || !mayRecover() || !recovery.claim('pre-send', failure.code)) throw error;
+          await recovery.wait({ signal: request.signal, emit: onRecoveryPhase });
         } else if (!failure?.transient) throw error;
         if (fallback) { onTransportFallback?.({ from: channel, to: fallback, code: failure.code }); continue; }
         throw new Error('系统网络与直连通道均未连接，请检查网络与服务。', { cause: new AggregateError(errors) });

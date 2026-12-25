@@ -20,3 +20,8 @@ resources/workspace-tools/
 /resources/local-model-runtime/*.exe
 /resources/workspace-tools-bundle/git.zip
 *.bak
+
+# Local diagnostic output and user data, never distributed with source.
+/tmp/
+/scodex-workbench/
+/scodex-workbench-workspace/

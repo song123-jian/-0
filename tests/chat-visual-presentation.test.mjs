@@ -1,5 +1,5 @@
 import { groupHeading, readActivity } from '../src/lib/activity-format.js';
-import { activityGroupState } from '../src/lib/activity-model.js';
+import { activityGroupState, activityRowOpen } from '../src/lib/activity-model.js';
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import * as presentation from '../src/lib/message-presentation.js';
@@ -206,16 +206,34 @@ test('candidate diagnostics keep their original order around native reads', () =
     [['steps', 'adapter', 'open', 'read', 'search', 'failed', 'cmd']]);
 });
 
+test('read groups show actual file and directory counts, with failed reads visible in their summary', () => {
+  const entries = [
+    ...['README.md', 'package.json', 'src/index.js', 'src/app.js', 'docs/guide.md'].map((path, index) => ({
+      operation: { ...operation('read_file', String(index)), path },
+    })),
+    ...['src', 'docs', 'tests'].map((path, index) => ({
+      operation: { ...operation('list_directory', 'dir-' + index), path },
+    })),
+  ];
+  assert.equal(groupHeading(entries).caption, '已读取 5 个文件，已查看 3 个目录');
+  const failed = { operation: { ...operation('read_file', 'failed', 0, 'failed'), path: 'missing.md' } };
+  assert.equal(groupHeading([failed, ...entries.slice(0, 1)]).caption, '未能读取 1 个文件，已读取 1 个文件');
+});
+
 test('groups use natural language and remember manual choices through progress and regrouping', () => {
   const read = { operation: operation('read_file', 'file') };
   const command = { operation: operation('run_command', 'cmd', 0, 'running') };
   const entries = [command, read];
   const choices = new Map();
-  assert.equal(groupHeading(entries).caption, '已读取文件 运行了命令');
+  assert.equal(groupHeading(entries).caption, '已读取 1 个文件，运行了命令');
   assert.equal(groupHeading([command, command]).caption, '运行了命令');
   const state = activityGroupState(entries, true, choices);
-  assert.equal(state.open, true);
+  assert.equal(state.open, false);
   assert.equal(activityGroupState(entries, false, choices).open, false);
+  assert.equal(activityRowOpen(command.operation, choices), false);
+  choices.set('row:cmd', true);
+  assert.equal(activityRowOpen(command.operation, choices), true);
+  choices.delete('row:cmd');
   choices.set(state.key, false);
   assert.equal(activityGroupState(entries, true, choices).open, false);
   command.operation.status = 'failed';
@@ -226,15 +244,33 @@ test('groups use natural language and remember manual choices through progress a
   assert.equal(activityGroupState(entries, false, new Map([['row:cmd', true]])).open, true);
 });
 
+test('activity details stay collapsed in every lifecycle state without losing manual choices or live progress', () => {
+  for (const status of ['running', 'succeeded', 'failed', 'cancelled', 'interrupted']) {
+    const entries = [{ operation: operation('run_command', 'first', 0, status) }, { operation: operation('read_file', 'second') }];
+    const choices = new Map();
+    const state = activityGroupState(entries, true, choices);
+    assert.equal(state.open, false, status);
+    assert.equal(state.running, status === 'running', status);
+    assert.equal(activityRowOpen(entries[0].operation, choices), false, status);
+    choices.set('row:first', true);
+    assert.equal(activityRowOpen(entries[0].operation, choices), true, status);
+    assert.equal(activityGroupState(entries, true, choices).open, true, status);
+    choices.set(state.key, false);
+    assert.equal(activityGroupState(entries, true, choices).open, false, 'Explicit group collapse takes priority');
+    choices.set('row:first', false);
+    assert.equal(activityRowOpen(entries[0].operation, choices), false, status);
+  }
+});
+
 test('directory and browser groups name their actual subject and failed reads never claim success', () => {
   const rows = (...names) => names.map((name, i) => ({ operation: operation(name, String(i)) }));
-  assert.equal(groupHeading(rows('list_directory', 'independent_list_directory')).caption, '已查看目录');
-  assert.equal(groupHeading(rows('browser_read', 'browser_snapshot')).caption, '已读取网页');
-  assert.equal(groupHeading(rows('inspect_path', 'run_command')).caption, '已检查路径 运行了命令');
-  assert.equal(groupHeading(rows('list_directory', 'run_command', 'read_file')).caption, '已读取文件 运行了命令');
+  assert.equal(groupHeading(rows('list_directory', 'independent_list_directory')).caption, '已查看 2 个目录');
+  assert.equal(groupHeading(rows('browser_read', 'browser_snapshot')).caption, '已读取 2 个网页');
+  assert.equal(groupHeading(rows('inspect_path', 'run_command')).caption, '已检查 1 个路径，运行了命令');
+  assert.equal(groupHeading(rows('list_directory', 'run_command', 'read_file')).caption, '已查看 1 个目录，已读取 1 个文件，运行了命令');
   const failures = rows('read_file', 'read_files');
   for (const row of failures) row.operation.status = 'failed';
-  assert.equal(groupHeading(failures).caption, '未能读取文件');
+  assert.equal(groupHeading(failures).caption, '未能读取 2 个文件');
 });
 
 test('recorded aliases preserve command details and known incomplete file targets without inventing links', () => {

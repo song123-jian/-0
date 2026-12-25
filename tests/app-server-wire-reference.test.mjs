@@ -5,11 +5,16 @@ import fs from 'node:fs/promises';
 import http from 'node:http';
 import os from 'node:os';
 import path from 'node:path';
+import { fileURLToPath } from 'node:url';
+import { checkAppServerExecutable, resolveAppServerExecutable } from './app-server-test-entry.cjs';
 import { createInterface } from 'node:readline';
 import test from 'node:test';
 
 // Drive the bundled Codex binary directly against the Responses wire, without Scodex's bridge.
-const executable = path.resolve(process.env.SCODEX_TEST_APP_SERVER || '../bin/codex.exe');
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const executable = resolveAppServerExecutable({ env: process.env, projectRoot });
+// Preflight before any test registers subprocess cleanup; a missing CLI must fail fast, never hang a t.after hook.
+checkAppServerExecutable(executable);
 const traceNative = process.env.SCODEX_TRACE_NATIVE === '1';
 const frame = (reply, type, fields) => reply.write('data: ' + JSON.stringify({ type, ...fields }) + '\n\n');
 const item = text => ({ id: 'msg_fixture', type: 'message', status: 'completed', role: 'assistant', content: [{ type: 'output_text', text, annotations: [] }] });

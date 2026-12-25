@@ -175,6 +175,7 @@ function normalizeMessage(message) {
     ? { ...normalizedFileContextMeta, sourceResolved: false, truncated: true } : normalizedFileContextMeta;
   return {
     id: validId(message.id), role: message.role, content: message.content,
+    ...(message.role === 'user' && message.resumeCommand === true ? { resumeCommand: true } : {}),
     ...(message.role === 'user' && ['attached', 'reference'].includes(message.attachmentClarification) ? { attachmentClarification: message.attachmentClarification } : {}),
     ...(message.role === 'user' && typeof message.queueItemId === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(message.queueItemId) ? { queueItemId: message.queueItemId } : {}),
     ...(message.role === 'assistant' && message.runtimeNarrative === true ? { runtimeNarrative: true } : {}),

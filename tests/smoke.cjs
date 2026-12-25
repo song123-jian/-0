@@ -483,7 +483,7 @@ async function main() {
         singleRow: true, captionFits: true, railBelow: true, duplicateHistory: false }, 'The Windows native buttons and workbench navigation must share one top row');
       console.log('Verified Windows single-row title bar and navigation.');
     }
-    assert.equal(state.hasCredential, false, 'Smoke must not depend on real model credentials.');
+    assert.equal(Boolean(state.cloudConnection?.hasCredential), false, 'Smoke must not depend on real cloud model credentials.');
     assert.equal(await cdp.evaluate(`window.scodex.listSkills().then(items => items.some(skill => skill.name === ${JSON.stringify(smokeSkillName)}))`), true, 'Expected the fixture SKILL.md to be discoverable.');
     await waitFor(() => cdp.evaluate("document.querySelector('.message-list')?.textContent.includes('旧版中文对话')"), 'legacy conversation migration');
     if (smokeScope === 'workbench-changes') {

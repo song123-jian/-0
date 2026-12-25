@@ -99,7 +99,8 @@ async function createInstructionContext({ workspaceRoot, scodexRoot, personalRul
   }
   await guard(); if (signal?.aborted) throw new Error('任务已停止。');
   const registry = createInstructionRegistry(entries);
-  return { entries: registry.entries, content: registry.content, fingerprint: registry.fingerprint, registry,
+  const ruleStatus = registry.entries.length ? 'loaded' : 'empty';
+  return { entries: registry.entries, content: registry.content, fingerprint: registry.fingerprint, ruleStatus, registry,
     async assertCurrent() {
       if (getPersonalRulesFile && getPersonalRulesFile() !== personalRulesFile) throw new Error('个人规则来源设置已变化，请重新提交以加载当前规则。');
       for (const [directory, present] of markers) if (await repositoryMarker(directory) !== present) throw new Error('项目 AGENTS.md 规则范围已变化，已暂停本轮操作；请继续任务以加载最新规则。');

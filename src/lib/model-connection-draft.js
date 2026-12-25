@@ -1,5 +1,5 @@
 import modeDefinitions from '../../electron/model-modes.cjs';
-import { boundModes, field, project } from './model-center.js';
+import { boundModes, field, project, validateModelExecution } from './model-center.js';
 import { saveAndRead } from './model-setup.js';
 
 export function validModelId(value) {
@@ -48,6 +48,7 @@ export function connectionTrials(config, saved, selected) {
 
 export async function saveConnectionDraft(api, draft, saved, selected, isCurrent = () => true) {
   const config = project(draft, saved, draft.serviceKeys || {});
+  validateModelExecution(config);
   const serviceVerificationTokens = {};
   const trials = [];
   const pending = connectionTrials(config, saved, selected);

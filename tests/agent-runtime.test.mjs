@@ -594,3 +594,75 @@ test('desktop screenshots are forwarded to the model as actual image evidence', 
     } });
   assert.equal(requests, 2);
 });
+
+test('execution-only verification and explicit commands finish without unrelated writes', async () => {
+  for (const [toolActionRequirement, command] of [['verify', 'node --test verify.cjs'], ['command', 'node --version']]) {
+    let requests = 0;
+    const actionTools = [{ type: 'function', function: { name: 'run_command', parameters: { type: 'object' } } }];
+    const result = await runModelTask({ connection, messages: [{ role: 'user', content: '请执行项目测试，用语法检查核验项目脚本并报告结果。' }],
+      tools: actionTools, requireToolAction: true, toolActionRequirement,
+      executeTool: async () => ({ ok: true, exitCode: 0 }),
+      fetchImpl: async () => ++requests === 1 ? toolReply('run_command', JSON.stringify({ command }))
+        : stream([delta({ content: '已按请求真实执行并报告结果。' }), delta({}, 'stop')]) });
+    assert.equal(requests, 2, command);
+    assert.equal(result.operations, 1, command);
+  }
+});
+
+test('execution-only verification rejects queries, plans, failed commands and unfinished commands', async () => {
+  for (const [name, args, result] of [
+    ['run_command', { command: 'Get-ChildItem .' }, { ok: true, exitCode: 0 }],
+    ['update_plan', { steps: [] }, { ok: true }],
+    ['run_command', { command: 'node --test verify.cjs' }, { ok: false, exitCode: 1 }],
+    ['run_command', { command: 'node --test verify.cjs' }, { ok: true, exitCode: 1 }],
+    ['run_command', { command: 'node --test verify.cjs' }, { ok: true, status: 'running' }],
+  ]) {
+    let requests = 0;
+    await assert.rejects(runModelTask({ connection, messages: [{ role: 'user', content: '请执行项目测试' }],
+      tools: [{ type: 'function', function: { name, parameters: { type: 'object' } } }],
+      requireToolAction: true, toolActionRequirement: 'verify', executeTool: async () => result,
+      fetchImpl: async () => ++requests === 1 ? toolReply(name, JSON.stringify(args))
+        : stream([delta({ content: '已完成。' }), delta({}, 'stop')]) }), /没有成功执行/);
+    assert.equal(requests, 4, name);
+  }
+});
+
+test('execution-only goal completion accepts real verification but not an initial promise', async () => {
+  let requests = 0;
+  const result = await runModelTask({ connection, messages: [{ role: 'user', content: '请执行项目测试' }],
+    tools: [{ type: 'function', function: { name: 'run_command', parameters: { type: 'object' } } }],
+    requireToolAction: true, toolActionRequirement: 'verify', goal: {}, executeTool: async () => ({ ok: true, exitCode: 0 }),
+    fetchImpl: async () => ++requests === 2 ? toolReply('run_command', '{"command":"node --test verify.cjs"}')
+      : toolReply('goal_finish', '{"status":"completed","summary":"已完成","evidence":"测试执行结果"}') });
+  assert.equal(requests, 3);
+  assert.equal(result.goalStatus, 'completed');
+});
+
+
+test('unknown continuation side effects are blocked while read-only verification remains available', async () => {
+  const { restoreContinuationMessages } = require('../electron/task-continuation.cjs');
+  const messages = restoreContinuationMessages('system rules', { messages: [
+    { role: 'user', content: 'Update important.txt after checking its current state.' },
+    { role: 'assistant', content: '', tool_calls: [{ id: 'pending-write', type: 'function', function: {
+      name: 'write_file', arguments: JSON.stringify({ path: 'important.txt', content: 'replacement' }),
+    } }] },
+  ] });
+  const actionTools = ['read_file', 'write_file'].map(name => ({ type: 'function', function: { name, parameters: { type: 'object' } } }));
+  const executed = [];
+  let requests = 0;
+  let blockedResult;
+  await runModelTask({ connection, messages, tools: actionTools, resumeCompletedEffects: true,
+    executeTool: async (name, args) => { executed.push({ name, args }); return { ok: true, content: 'current file state' }; },
+    fetchImpl: async (_url, init) => {
+      const body = JSON.parse(init.body);
+      if (++requests === 1) return toolReply('read_file', '{"path":"important.txt"}');
+      if (requests === 2) return toolReply('write_file', '{"content":"replacement","path":"important.txt"}');
+      blockedResult = JSON.parse(body.messages.filter(item => item.role === 'tool').at(-1).content);
+      return stream([delta({ content: '已完成只读核验，未重放写入。' }), delta({}, 'stop')]);
+    } });
+  assert.deepEqual(executed.map(item => item.name), ['read_file']);
+  assert.equal(blockedResult?.ok, false);
+  assert.equal(blockedResult?.outcome_unknown, true);
+  assert.equal(blockedResult?.loop_replay_blocked, true);
+  assert.match(blockedResult?.error || '', /结果未知/);
+});

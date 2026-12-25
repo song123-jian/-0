@@ -23,11 +23,23 @@ function modelCapability(endpoint, model, records = {}) {
   }
   return { supported: null, efforts: [], complete: false, source: 'unknown' };
 }
+function selectableEfforts(capability, allowedEfforts = EFFORT_ORDER, protocol = 'chat') {
+  if (capability?.supported === false) return [];
+  // An accepted value confirms only that value. Only an exhaustive provider record narrows the menu.
+  const candidates = capability?.complete === true ? capability.efforts || [] : allowedEfforts;
+  return allowedEfforts.filter(effort => candidates.includes(effort) && protocolAllowsEffort(protocol, effort));
+}
 function compatibleEffort(requested, capability) {
   if (!requested || capability.supported === false) return '';
   if (!capability.efforts.length || !capability.complete || capability.efforts.includes(requested)) return requested;
   const lower = capability.efforts.filter(e => EFFORT_ORDER.indexOf(e) <= EFFORT_ORDER.indexOf(requested));
   return lower.at(-1) || capability.efforts[0] || '';
+}
+// Preserve an explicit user choice until the selected service has positively
+// reported that reasoning is unsupported. Unknown capability is not the same
+// as an unsupported parameter and must not silently erase the request.
+function resolveRequestedEffort(requested, capability = { supported: null, efforts: [], complete: false }) {
+  return capability?.supported === false ? '' : compatibleEffort(requested, capability);
 }
 // Share observations only within the same service, credential revision and wire protocol.
 function capabilityIdentity(config, mode, revision, model) {
@@ -73,4 +85,4 @@ function metadataCapability(model) {
   if (model?.supports_reasoning === false || model?.capabilities?.reasoning === false) return normalizeCapability({ supported: false, efforts: [], source: 'metadata' });
   return null;
 }
-module.exports = { capabilityIdentity, EFFORT_ORDER, capabilityKey, normalizeCapability, modelCapability, compatibleEffort, connectionCapability, protocolAllowsEffort, reasoningSupport, metadataCapability };
+module.exports = { capabilityIdentity, EFFORT_ORDER, capabilityKey, normalizeCapability, modelCapability, compatibleEffort, resolveRequestedEffort, selectableEfforts, connectionCapability, protocolAllowsEffort, reasoningSupport, metadataCapability };

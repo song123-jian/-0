@@ -7,7 +7,7 @@ const MODE_INSTRUCTIONS = {
 const { normalizeChatImages, modelMessageContent } = require('./chat-images.cjs');
 const { chatAttachmentContext, normalizeAttachmentRecords, modelMessageWithVideo } = require('./chat-attachments.cjs');
 const { continuationSource, isReadOnlyIntent, isTextOnlyIntent, resolvePlanTurn } = require('./chat-continuation.cjs');
-const { isClearlyReadOnlyRequest, requiresToolExecution } = require('./chat-task-intent.cjs');
+const { isClearlyReadOnlyRequest, requiresToolExecution, toolActionRequirement } = require('./chat-task-intent.cjs');
 const { deliveryInstruction } = require('./delivery-policy.cjs');
 
 function modeInstruction(mode) {
@@ -115,4 +115,4 @@ function requestToolsEnabled(payload = {}, preferences = {}, continuation) {
   return true;
 }
 
-module.exports = { modeInstruction, implementationProgressInstruction, turnContractInstruction, safeHistory, compactionHistory, continuationSource, isClearlyReadOnlyRequest, desktopTaskIntent, requiresToolExecution, implementationConfirmationContext, replyMessageContext, goalInstruction, requestToolsEnabled };
+module.exports = { modeInstruction, implementationProgressInstruction, turnContractInstruction, safeHistory, compactionHistory, continuationSource, isClearlyReadOnlyRequest, desktopTaskIntent, requiresToolExecution, toolActionRequirement, implementationConfirmationContext, replyMessageContext, goalInstruction, requestToolsEnabled };

@@ -1,6 +1,7 @@
 import { skillDisplayName } from '../electron/skill-presentation.mjs';
 import modelCapabilities from '../electron/model-capabilities.cjs';
-const { connectionCapability, compatibleEffort } = modelCapabilities;
+import { modeField } from '../electron/model-modes.cjs';
+const { connectionCapability, compatibleEffort, resolveRequestedEffort, selectableEfforts } = modelCapabilities;
 import { draftFor } from './lib/model-center.js';
 import { repairableError } from './lib/model-setup.js';
 import { Chooser } from './components/model-center/Chooser.jsx';
@@ -446,7 +447,7 @@ function App() {
   const messages = currentChat?.messages || [];
   const queuedMessages = currentChat?.queuedMessages;
   const displayMessages = useMemo(() => conversationDisplayMessages(currentChat?.messages || [], queuedMessages), [currentChat?.messages, queuedMessages]);
-  const { index: latestUserIndex, editMessageId, retryMessageId } = turnActions(currentChat);
+  const { index: latestUserIndex, editMessageId, retryMessageId, resumeMessageId } = turnActions(currentChat);
   const latestTurnNeedsFolder = needsFolderReattachment(messages[latestUserIndex], messages);
   const messageDays = useMemo(() => messageDayMarkers(displayMessages), [displayMessages]);
   const prompt = currentChat?.draft || '';
@@ -462,7 +463,8 @@ function App() {
   const selectedCapability = connectionCapability(appState?.connection, modelMode, selectedModel);
   const composerSettings = scopedDraftSettings?.agentSettings || agentSettings;
   const allowedEfforts = composerSettings.availableReasoningEfforts || DEFAULT_AGENT_SETTINGS.availableReasoningEfforts;
-  const availableReasoningEfforts = ['', ...selectedCapability.efforts.filter(effort => allowedEfforts.includes(effort))];
+  const composerProtocol = appState?.connection?.[modeField(modelMode, 'apiProtocol')] || 'chat';
+  const availableReasoningEfforts = ['', ...selectableEfforts(selectedCapability, allowedEfforts, composerProtocol)];
   const preferredEffort = currentChat?.reasoningEffort ?? composerSettings.defaultReasoningEffort;
   const reasoningEffort = availableReasoningEfforts.includes(preferredEffort) ? preferredEffort : '';
   const browserCapability = connectionCapability(appState?.connection);
@@ -488,7 +490,7 @@ function App() {
     updateChat(chat => {
       const previous = resolveChatModel(appState, chat);
       return { modelMode: mode, model, modelSelection: selection, modelArchitecture: selection === 'manual' ? architecture : '',
-        reasoningEffort: effort && support.efforts.includes(effort) ? effort : '',
+        reasoningEffort: resolveRequestedEffort(effort, support),
         modelSelections: { ...chat.modelSelections, ...(previous.model ? { [previous.mode]: previous.model } : {}), [mode]: model } };
     }, currentChat.id);
     return true;
@@ -2969,6 +2971,7 @@ function App() {
     if (continuation && needsFolderReattachment(continuation.source, targetMessages)) throw Error(FOLDER_REPLAY_MESSAGE);
     if (continuation && targetChat.planMode && continuation.mode !== 'plan') throw Error('请先退出计划模式，再接续原实施任务。');
     if (continuation && !continuation.permissionHandoff) { resuming = true; resumeMessageId = continuation.interrupted.id; }
+    const typedContinuation = resuming && !explicitResume;
     const pendingReply = workflow?.planMessageId ? { messageId: workflow.planMessageId }
       : retryContent?.replyTo || (!replayAction && !handoff && !workflow && !continuation ? targetChat.replyTo : null);
     let replyTo = pendingReply ? resolveReplyReference(targetMessages, pendingReply) : null;
@@ -2996,7 +2999,7 @@ function App() {
       : retryContent?.reasoningEffort && availableReasoningEfforts.includes(retryContent.reasoningEffort)
       ? retryContent.reasoningEffort : availableReasoningEfforts.includes(targetChat.reasoningEffort) ? targetChat.reasoningEffort : (newDraft ? composerSettings : agentSettings).defaultReasoningEffort);
     const requestSupport = connectionCapability(appState?.connection, requestModelMode, requestModel);
-    const requestEffort = requestSupport.supported === true ? compatibleEffort(requestedEffort, requestSupport) : '';
+    const requestEffort = resolveRequestedEffort(requestedEffort, requestSupport);
     const context = !compactOnly && !resuming && !detached && (!newDraft || composerInWorkspace || fileContext?.kind === 'chat') ? fileContext : null;
     const outgoingContextSource = workflow?.queueItem?.fileContext ? workflow.queueItem : retryContent?.fileContext ? retryContent : priorAttachment?.fileContext ? priorAttachment : context;
     const outgoingContext = !compactOnly && !resuming ? workflow?.queueItem?.fileContext || retryContent?.fileContext || priorAttachment?.fileContext || formatAttachedContext(context) : '';
@@ -3067,6 +3070,8 @@ function App() {
     const quickChoice = !roleProfile && !detached && !workflow && !handoff && !retryContent && !goalExecution && !compactOnly && !resuming && !clarification
       ? quickCollaborationByChat[targetChat.id] : null;
     const requestId = resuming ? resumeMessageId : window.crypto.randomUUID();
+    const resumeCommandEntry = typedContinuation ? { id: window.crypto.randomUUID(), role: 'user',
+      createdAt: new Date().toISOString(), content: text, resumeCommand: true } : null;
     const retrySkill = retryContent?.skillId ? enabledSkills.find((item) => item.id === retryContent.skillId) : null;
     const resumedSkill = continuation?.source.skillId ? enabledSkills.find((item) => item.id === continuation.source.skillId) : null;
     const attachedSkill = availableSkills.find((item) => item.id === activeSkill?.id);
@@ -3138,7 +3143,9 @@ function App() {
       }
     } else if (replay) updateChat(chat => ({ messages: [...targetMessages, userEntry, assistantEntry], queuePaused: true,
       ...(chat.replyTo && !targetMessages.some(item => item.id === chat.replyTo.messageId) ? { replyTo: undefined } : {}) }), targetChat.id);
-    else if (resuming) setMessages(current => current.map(item => item.id === requestId ? assistantEntry : item), targetChat.id);
+    else if (resuming) setMessages(current => current.flatMap(item => item.id === requestId
+      ? resumeCommandEntry ? [resumeCommandEntry, assistantEntry] : [assistantEntry]
+      : [item]), targetChat.id);
     else if (workflow?.queueItem) updateChat(chat => {
       const messages = [...chat.messages, userEntry, assistantEntry];
       return { messages, title: chat.title === '新对话' ? firstMessageTitle(messages) : chat.title,
@@ -4144,7 +4151,7 @@ function App() {
                       openTurnUsage={message.turnExecution?.usage?.requests ? () => openModels({ diagnosticTurnId: message.turnExecution.turnId }) : undefined}
                       onStopAuxiliary={() => window.scodex.cancelMessage(message.id).catch(error => showNotice(readableError(error)))}
                       onRetry={message.id === retryMessageId && message.id !== goalMessageId ? () => retryFailed(currentChat, message.id) : undefined}
-                      onContinue={!latestTurnNeedsFolder && !message.contextAction && (message.cancelled || message.resumable) && messages.at(-1)?.id === message.id
+                      onContinue={!latestTurnNeedsFolder && !message.contextAction && (message.cancelled || message.resumable || resumeMessageId === message.id) && messages.at(-1)?.id === message.id
                         ? () => (message.id === goalMessageId ? startGoalExecution(currentChat.id, currentChat.goal) : continueMessage(currentChat.id, message.id))
                           .catch(error => showNotice(readableError(error))) : undefined}
                       folderReplayNeeded={latestTurnNeedsFolder && messages.at(-1)?.id === message.id && Boolean(message.error || message.cancelled || message.resumable)}
@@ -4742,7 +4749,7 @@ export function MessageBubble({ message, dayMarker, conversationId, copied, onCo
   }, [changeKey]);
   if (message.role === 'user') return <>
     {dayMarker && <div className="message-day-marker"><time dateTime={dayMarker.dateTime}>{dayMarker.label}</time></div>}
-    <article data-message-id={message.id} className={'user-message' + (dayMarker ? ' user-message-day-start' : '') + (message.images?.length ? ' user-message-with-images' : '') + (editRequest ? ' user-message-editing' : '')}>
+    <article data-message-id={message.id} {...(message.resumeCommand ? {'data-resume-command': 'true'} : {})} className={'user-message' + (dayMarker ? ' user-message-day-start' : '') + (message.images?.length ? ' user-message-with-images' : '') + (editRequest ? ' user-message-editing' : '')}>
       {message.steering && <div className="user-message-meta steering-message-status" data-state={message.steering.status}>
         <span role="status">{steeringLabel(message, steeringEntry)}</span>
         {message.steering.status === 'queued' && steeringEntry?.ready && !steeringEntry.dispatching && !steeringEntry.deferred && onWithdrawSteering && <button type="button" className="text-tool" aria-label="撤回补充" disabled={steeringEntry.withdrawing} onClick={onWithdrawSteering}>撤回</button>}

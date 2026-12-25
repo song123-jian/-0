@@ -3,7 +3,7 @@ const { randomUUID } = require('node:crypto');
 const fs = require('node:fs/promises');
 const os = require('node:os');
 const path = require('node:path');
-const { classifyOperationEffect } = require('./tool-effects.cjs');
+const { classifyOperationEffect, satisfiesToolAction } = require('./tool-effects.cjs');
 const { createInterface } = require('node:readline');
 const toml = require('@iarna/toml');
 const { checkConnection, startProviderBridge } = require('./app-server-provider.cjs');
@@ -13,7 +13,7 @@ const { readModelContext } = require('./app-server-model-context.cjs');
 const { abortable, stopReason } = require('./model-execution-policy.cjs');
 const { redact } = require('./model-team.cjs');
 const { completedEffectKey, createModelLoopGuard } = require('./model-loop-guard.cjs');
-const { trackWriteVerification, IMPLEMENTATION_FOLLOW_UP, verificationFollowUp, unverifiedWriteText,
+const { trackWriteVerification, IMPLEMENTATION_FOLLOW_UP, EXECUTION_FOLLOW_UP, verificationFollowUp, unverifiedWriteText,
   GOAL_FINISH_TOOL, goalFinishInput } = require('./agent-runtime.cjs');
 const { MAX_CHAT_IMAGES, normalizeChatImages, toolImageForModel, TOOL_IMAGE_EVIDENCE } = require('./chat-images.cjs');
 
@@ -197,7 +197,7 @@ function toolBindings(tools, executeTool) {
 async function runAppServerSegment({ executable, tempRoot = os.tmpdir(), connection, messages, tools = [], executeTool, signal,
   fetchImpl = fetch, emit = () => {}, onPartialText = () => {}, onContext = () => {}, initialText = '',
   resumeCompletedEffects = false, resumedOperations, waitIfPaused = async () => {}, workspaceRoot,
-  requireToolAction = false, verifyChangedFiles = false, externalVerificationOperations, isImplementationEvidence = () => false,
+  requireToolAction = false, toolActionRequirement = 'write', verifyChangedFiles = false, externalVerificationOperations, isImplementationEvidence = () => false,
   onProgress = () => {}, beforeFinal, team = null, autoHandoff = null, maxRounds, goal = null, runtime, control,
   compactOnly = false, onNativeCompaction, referenceRoot }) {
   if (signal?.aborted) throw stopReason(signal);
@@ -217,6 +217,7 @@ async function runAppServerSegment({ executable, tempRoot = os.tmpdir(), connect
     const review = beforeFinal ? await beforeFinal(content, context) : await team?.beforeFinal?.(content, context);
     return typeof review === 'string' ? { status: 'revise', message: review } : review;
   };
+  const actionFollowUp = toolActionRequirement === 'write' ? IMPLEMENTATION_FOLLOW_UP : EXECUTION_FOLLOW_UP;
   let goalFinish, teamDeferral = '', goalOrdinal = 0;
   const goalTool = GOAL_FINISH_TOOL.function.name;
   const dispatch = goal ? async (name, args, context) => {
@@ -229,7 +230,7 @@ async function runAppServerSegment({ executable, tempRoot = os.tmpdir(), connect
       error: 'Codex 要求同一真实阻塞在 3 个连续目标回合中出现。记录本轮依据，保持目标运行并结束本轮；不要在本轮重复调用。' };
     if (requested.status === 'completed') {
       if (requireToolAction && !implementationActions) {
-        return { ok: false, error: '尚无成功的实施操作。请实际实施并核对结果；如确实受阻，请用 blocked 报告原因。' };
+        return { ok: false, error: actionFollowUp };
       }
       const missing = verification?.missing();
       if (missing) return { ok: false, error: verificationFollowUp(missing) };
@@ -321,7 +322,24 @@ async function runAppServerSegment({ executable, tempRoot = os.tmpdir(), connect
     emit({ type: 'replace-content', text });
     onPartialText(text.slice(checkpointTextOffset));
   };
-  const discardUnfinished = () => { if (text.length > checkpointTextOffset) replaceDraft(); };
+  // This preview is visible to Workbench but is not part of the CLI's model history or tool ledger.
+  let providerDraft = '';
+  const previewProviderDelta = delta => {
+    const visible = !providerDraft && initialText && text === initialText ? '\n\n' + delta : delta;
+    providerDraft += visible;
+    emit({ type: 'delta', text: visible });
+    onPartialText((text.slice(checkpointTextOffset) + providerDraft).slice(-64_000));
+  };
+  const discardProviderDraft = () => {
+    if (!providerDraft) return;
+    providerDraft = '';
+    emit({ type: 'replace-content', text });
+    onPartialText(text.slice(checkpointTextOffset));
+  };
+  const discardUnfinished = () => {
+    discardProviderDraft();
+    if (text.length > checkpointTextOffset) replaceDraft();
+  };
   const textResult = (success, value) => ({ success, contentItems: [{ type: 'inputText', text: value }] });
   const receive = async ({ id, method, params }) => {
     if (scope.aborted) return;
@@ -406,7 +424,7 @@ async function runAppServerSegment({ executable, tempRoot = os.tmpdir(), connect
         }
         const endedAt = new Date().toISOString();
         const effectKey = status === 'succeeded' && data.ok === true ? completedEffectKey(name, args, workspaceRoot) : null;
-        if (!replay && status === 'succeeded' && data.ok !== false && (classifyOperationEffect({ name, args }) === 'write' || isImplementationEvidence(name, data))) implementationActions++;
+        if (satisfiesToolAction({ name, args, result: data, status, replayed: replay }, toolActionRequirement, isImplementationEvidence)) implementationActions++;
         if (status === 'succeeded' && data.ok === true || name === 'run_command' && status === 'failed') {
           verification?.record(name, activity?.path || data.path || args.path, data.exitCode ?? activity?.exitCode, status, endedAt, args.command);
         }
@@ -475,6 +493,8 @@ async function runAppServerSegment({ executable, tempRoot = os.tmpdir(), connect
       if (method !== 'turn/completed') return;
     }
     if (method === 'error' && params.willRetry === true) {
+      // In managed mode only the request-local bridge spends and reports recovery slots.
+      if (connection.recovery) return;
       // The CLI reports the actual retry budget; upstream text never enters this notification.
       const retry = /^Reconnecting\.\.\. (\d{1,3})\/(\d{1,3})$/.exec(params.error?.message || '');
       if (retry && Number(retry[1]) <= Number(retry[2])) {
@@ -520,7 +540,7 @@ async function runAppServerSegment({ executable, tempRoot = os.tmpdir(), connect
       },
       beforeRequest: async () => { await wait(waitIfPaused()); await control.poll('request'); teamDeferral = ''; control.beginRequest(); },
       onAccepted: () => control.accepted(), onRequestEnd: () => control.endRequest(),
-      onRetry: discardUnfinished,
+      onRetry: discardUnfinished, onDraftDelta: previewProviderDelta, onDraftDiscard: discardProviderDraft,
       onFailure: fault.reject, emit, onProgress, maxRounds, continuousGoal: Boolean(goal), protocolState: runtime.protocolState ||= {} });
     // Work rules come only from Scodex's AGENTS loader, never an ambient CLI home.
     await fs.mkdir(configDirectory);
@@ -534,7 +554,7 @@ async function runAppServerSegment({ executable, tempRoot = os.tmpdir(), connect
       features: { shell_tool: false, shell_snapshot: false, hooks: false, plugins: false, remote_plugin: false, goals: nativeGoal },
       model_providers: { [PROVIDER]: { name: 'Scodex request-local model bridge', base_url: bridge.baseUrl,
         wire_api: 'responses', env_key: 'SCODEX_BRIDGE_TOKEN', supports_websockets: false,
-        ...(maxRounds != null ? { request_max_retries: 0, stream_max_retries: 0 } : {}) } },
+        ...(maxRounds != null || connection.recovery ? { request_max_retries: 0, stream_max_retries: 0 } : {}) } },
     }), { flag: 'wx' });
     scope.throwIfAborted();
     let toolQueue = Promise.resolve();
@@ -613,7 +633,7 @@ async function runAppServerSegment({ executable, tempRoot = os.tmpdir(), connect
       } else if (requireToolAction && !implementationActions) {
         replaceDraft();
         if (++planOnlyFinals > 2) throw new Error('实施请求没有成功执行实施操作，不能把只读检查、方案或承诺当作已完成结果。');
-        followUp = IMPLEMENTATION_FOLLOW_UP;
+        followUp = actionFollowUp;
       } else {
         const missing = verification?.missing();
         if (missing && !askedForVerification) {
@@ -661,6 +681,7 @@ async function runAppServerSegment({ executable, tempRoot = os.tmpdir(), connect
     if (primaryError && activeTurn?.id && !activeTurn.finished) await rpc.call('turn/interrupt', { threadId, turnId: activeTurn.id }, 1500).catch(() => {});
     const cleanup = await Promise.allSettled([rpc?.close(), bridge?.close(), work?.catch(() => {}), reviewWork?.catch(() => {}), toolHandling]);
     runtime.implementationActions = implementationActions;
+    if (primaryError?.code === 'SCODEX_APP_SERVER_CONTROL_RESTART') discardProviderDraft();
     control.capture(snapshot());
     if (cleanup[0].status === 'fulfilled' && path.dirname(home) === homeRoot && path.basename(home).startsWith('scodex-app-engine-')) {
       try {

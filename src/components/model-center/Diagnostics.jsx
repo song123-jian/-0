@@ -1,5 +1,5 @@
 import React, { useEffect, useState } from 'react';
-import { callFailureLabels } from '../../lib/model-diagnostics.js';
+import { callFailureLabels, recoveryDetails } from '../../lib/model-diagnostics.js';
 import { enabled, modes, field, modeField, serviceFor, formatTokens, estimatedCost, protocols, modelName, requestKindLabel } from '../../lib/model-center.js';
 import { ModelOptions } from './Models.jsx';
 import { diagnosticProbes } from '../../lib/model-diagnostics.js';
@@ -111,7 +111,8 @@ function Usage({ config, turnId }) {
         <span>{row.model}<small>{new Date(row.at).toLocaleString()} · {requestKindLabel(row)} · {row.durationMs} ms
           {row.retry && ' · 重试'}{row.transportFallback && ' · 切换传输'}</small>
           {row.budget?.sentTokens != null && <small>发送估算 {formatTokens(row.budget.sentTokens)} · 窗口 {formatTokens(row.budget.capacityTokens)}</small>}
-          {row.status !== 'succeeded' && <small>{callFailureLabels[row.failureStage] || row.networkErrorCode || '未完成'}{row.httpStatus && ` · HTTP ${row.httpStatus}`}</small>}</span>
+          {row.status !== 'succeeded' && <small>{callFailureLabels[row.failureStage] || row.networkErrorCode || '未完成'}{row.httpStatus && ` · HTTP ${row.httpStatus}`}</small>}
+          {recoveryDetails(row) && <small>{recoveryDetails(row)}</small>}</span>
         <span>{row.usage ? formatTokens(row.usage.totalTokens) + ' token' : '用量未知'}
           {estimatedCost(row) !== null && <small>估算 ¥{estimatedCost(row).toFixed(4)}</small>}</span>
       </div>)}</details>

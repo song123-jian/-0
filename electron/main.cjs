@@ -7,7 +7,7 @@ const blinkFeatures = new Set(app.commandLine.getSwitchValue('enable-blink-featu
 blinkFeatures.add('WebMCP');
 app.commandLine.appendSwitch('enable-blink-features', [...blinkFeatures].join(','));
 const { createModelFetch } = require('./model-fetch.cjs');
-const { successfulWrite } = require('./tool-effects.cjs');
+const { successfulWrite, satisfiesToolAction } = require('./tool-effects.cjs');
 const { createModelSystemTransport } = require('./model-system-transport.cjs');
 let modelNetwork = 'auto';
 const proxySessions = new Map();
@@ -92,7 +92,7 @@ let desktopTeam;
 const { createWorkspaceWindows } = require('./workspace-windows.cjs');
 const { createMiniShortcutRegistration } = require('./mini-shortcut.mjs');
 const { exportConversation } = require('./conversation-actions.cjs');
-const { modeInstruction, turnContractInstruction, compactionHistory, continuationSource, isClearlyReadOnlyRequest, desktopTaskIntent, requiresToolExecution, implementationConfirmationContext, replyMessageContext, goalInstruction, requestToolsEnabled } = require('./chat-policy.cjs');
+const { modeInstruction, turnContractInstruction, compactionHistory, continuationSource, isClearlyReadOnlyRequest, desktopTaskIntent, requiresToolExecution, toolActionRequirement, implementationConfirmationContext, replyMessageContext, goalInstruction, requestToolsEnabled } = require('./chat-policy.cjs');
 const { matchesGoalPrompt, validateConversationGoal } = require('./conversation-goals.cjs');
 const { resolvePlanTurn } = require('./chat-continuation.cjs');
 const { MAX_CHAT_IMAGE_BYTES, normalizeChatImages } = require('./chat-images.cjs');
@@ -112,7 +112,7 @@ const { createAgentTools, sensitive: sensitiveTaskPath } = require('./agent-tool
 const { createTaskFileChanges } = require('./task-file-changes.cjs');
 const { createMoveRecovery } = require('./project-file-moves.cjs');
 const { moveJournalEncryption } = require('./move-journal-encryption.cjs');
-const { createTaskContinuationStore, restoreContinuationMessages } = require('./task-continuation.cjs');
+const { createTaskContinuationStore, restoreContinuationMessages, createTaskProgress, updateTaskProgress, taskProgressSummary, captureFileVersionSnapshot } = require('./task-continuation.cjs');
 const { normalizeContextCycle } = require('./context-cycle.cjs');
 const { messagePayloadTokens, estimateTokens } = require('./context-compression.cjs');
 const { sourceMessage, sourceTools } = require('./context-accounting.cjs');
@@ -1041,10 +1041,10 @@ function requestUserInput(turn, args) {
 async function executeChatTurn(turn, payload) {
   const { receiver: webContents, requestId, controller, pauseGate, steering: steeringQueue, emit: emitTurnEvent } = turn;
   const selectedProjectId = activeProjectId, requestStarted = performance.now();
-  const recovery = createModelRecovery();
+  let recovery;
   let turnUsage = createTurnUsage();
-  const requestOnline = async (...args) => Object.assign(await modelConnection.request(...args), { recovery });
-  let turnExecution, quickChoice, quickJob, roleRunner;
+  let turnExecution, quickChoice, quickJob, roleRunner, taskProgress, checkpointGeneration;
+  let verificationEvidence = [];
   let requestedDeliveryKind = 'answer';
   const deliveryOperations = new Map();
   const quickController = new AbortController();
@@ -1094,7 +1094,8 @@ async function executeChatTurn(turn, payload) {
   let ownershipRegistry, ownershipGate, takeoverRole = null;
   let runtimeCycle;
   let teamAccessTimer, teamAccessError;
-  let continuationBinding, restoredCheckpoint, architectureRoute, runtimeContext = [], partialText = '', currentRulesFingerprint = '', checkpointWarning = false;
+  let continuationBinding, restoredCheckpoint, architectureRoute, continuationTaskId = requestId;
+  let runtimeContext = [], partialText = '', currentRulesFingerprint = '', checkpointWarning = false;
   let instructionRulesChanged = false, instructionReviewDelivered = false, instructionChangeMessage = '';
   let continuationWriteQueue = Promise.resolve();
   const saveContinuation = (required = false) => {
@@ -1105,9 +1106,15 @@ async function executeChatTurn(turn, payload) {
         const checkpoint = JSON.parse(JSON.stringify({ messages: runtimeContext, contextCycle: runtimeCycle, partialText, rulesFingerprint: currentRulesFingerprint, architectureRoute,
           stage: stageProgress ? { ...stageProgress, checkpoints: [...stageProgress.checkpoints], createdAt: Date.now() } : undefined,
           fragments: ownershipRegistry?.summary() || restoredCheckpoint?.fragments || [],
-          roleCollaboration: roleRunner?.snapshot(),
+          roleCollaboration: roleRunner?.snapshot(), taskProgress,
+          fileVersions: await captureFileVersionSnapshot(fileTracker, restoredCheckpoint?.fileVersions),
+          operationResults: [...deliveryOperations.values()].filter(operation => operation.status !== 'running').map(operation => ({
+            id: operation.id, name: operation.name, status: operation.status, path: operation.path,
+            detail: operation.name === 'run_command' ? operation.detail : undefined, exitCode: operation.exitCode,
+          })), verificationEvidence, executionBinding: { workspaceRoot: requestWorkspace,
+            policy: turnExecution?.policy, route: turnExecution?.route },
         }, (_key, item) => typeof item === 'string' ? redact(item, secrets) : item));
-        await continuationStore().save(requestId, continuationBinding, checkpoint);
+        await continuationStore().save(continuationTaskId, continuationBinding, checkpoint, { generation: checkpointGeneration });
       }
       catch (error) {
         if (required) throw error;
@@ -1259,7 +1266,7 @@ async function executeChatTurn(turn, payload) {
             emit({ type: 'notice', message: '模型服务暂时不可用，正在重试生成正文。' });
           }, onlineTaskPilot),
         track: action => {
-          fileTracker = taskChanges().begin(requestId, requestWorkspace, payload.conversationId);
+          fileTracker = taskChanges().begin(continuationTaskId, requestWorkspace, payload.conversationId);
           return fileTracker.run(action);
         },
       });
@@ -1282,6 +1289,9 @@ async function executeChatTurn(turn, payload) {
     const continuation = continuationSource(payload.prompt, payload.messages, payload.resumeMessageId);
     if (resuming && (!continuation || payload.prompt || payload.compactOnly || payload.requestKind)) throw new Error('无法接续此任务，原回答已变化。');
     const taskPrompt = continuation?.task || String(payload.prompt || '').trim();
+    // A resumed run owns the interrupted answer's durable checkpoint. Keep this
+    // stable across the new request id so it continues the same task.
+    continuationTaskId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(continuation?.interrupted?.id || '') ? continuation.interrupted.id : requestId;
     const requestedMode = continuation?.mode || payload.mode;
     const sourceInput = continuation?.source || payload;
     const planHistory = continuation ? payload.messages.slice(0, payload.messages.indexOf(continuation.source)) : payload.messages;
@@ -1335,8 +1345,26 @@ async function executeChatTurn(turn, payload) {
       reasoningEffort: payload.reasoningEffort, ...checkpointInput })).digest('hex');
     if (!intentPreview && !ephemeralFolderTurn && payload.conversationId && !payload.requestKind && !payload.compactOnly) {
       continuationBinding = { conversationId: payload.conversationId, workspaceRoot: requestWorkspace, fingerprint: checkpointFingerprint, task: taskPrompt };
-      if (resuming) restoredCheckpoint = await continuationStore().load(continuation.interrupted.id, continuationBinding)
-        || await continuationStore().load(continuation.interrupted.id, { ...continuationBinding, fingerprint: requestFingerprint });
+      if (resuming) {
+        let issue;
+        const options = { onUnavailable: reason => { issue = reason; } };
+        restoredCheckpoint = await continuationStore().load(continuation.interrupted.id, continuationBinding, options);
+        if (!restoredCheckpoint && issue === 'binding') restoredCheckpoint = await continuationStore().load(continuation.interrupted.id,
+          { ...continuationBinding, fingerprint: requestFingerprint }, options);
+        if (!restoredCheckpoint) {
+          const label = { missing: '没有可用断点', invalid: '断点格式无效', oversize: '断点超过容量限制', encryption: '系统加密不可用',
+            binding: '断点与当前任务或权限不匹配', unreadable: '断点无法读取或解密' };
+          emit({ type: 'notice', message: (label[issue] || '断点不可用') + '，将依据聊天及操作记录核对现状，不沿用旧授权。' });
+        }
+      }
+    }
+    if (continuationBinding) {
+      const retained = restoredCheckpoint || (resuming ? await continuationStore().load(continuation.interrupted.id, continuationBinding, { progressOnly: true }) : null);
+      taskProgress = retained?.taskProgress || createTaskProgress({ taskId: requestId, task: taskPrompt,
+        proposal: planTurn?.kind === 'confirmed' ? planTurn.proposal : null,
+        source: planTurn?.kind === 'confirmed' ? planTurn.source : sourceInput, scope: planTurn?.scope || '' });
+      verificationEvidence = restoredCheckpoint?.verificationEvidence || [];
+      checkpointGeneration = continuationStore().begin(continuationTaskId);
     }
     const attachmentOnlyAnswer = workMode === 'answer' && !taskPrompt
       && Boolean(continuationInput.images.length || continuationInput.attachments.length || continuationInput.fileContext || ephemeralFolderTurn);
@@ -1352,7 +1380,9 @@ async function executeChatTurn(turn, payload) {
     if (payload.goalExecution && !goalExecution) throw new Error('请先保存目标并开启任务访问；规划、定时和协作请求不启动持续目标。');
     if (goalExecution && resuming && !matchesGoalPrompt(taskPrompt, goalExecution.objective)) throw new Error('原运行记录与当前目标不匹配。');
     const implementationRequested = !inlineTextOnly && requiresToolExecution(taskPrompt, workMode, planTurn);
-    requestedDeliveryKind = deliveryKind({ mode: workMode, readOnly: requestReadOnly, implementationRequested, compactOnly: payload.compactOnly });
+    const actionRequirement = toolActionRequirement(taskPrompt, workMode, planTurn);
+    requestedDeliveryKind = deliveryKind({ mode: workMode, readOnly: requestReadOnly,
+      implementationRequested: implementationRequested && actionRequirement === 'write', compactOnly: payload.compactOnly });
     const selectedMode = directMode || payload.modelMode || (payload.requestKind === 'subagent' ? 'subagent' : undefined);
     const previousRoleExecution = resuming ? normalizeRoleExecution(restoredCheckpoint?.roleCollaboration) || requestScope.resumeReceipt?.roleCollaboration : null;
     const inputRoleProfile = normalizeRoleProfile(payload.roleProfile);
@@ -1399,6 +1429,25 @@ async function executeChatTurn(turn, payload) {
       signal.throwIfAborted();
       await assertConnectionRevision(target);
     };
+    const requestOnline = async (...args) => {
+      const selected = await modelConnection.request(...args);
+      recovery ??= createModelRecovery({ ...selected.reliability, retryLimit: selected.retryLimit, signal: controller.signal });
+      const guardFailover = current => {
+        const selectFailover = current.onFailover;
+        if (typeof selectFailover !== 'function') return Object.assign(current, { recovery });
+        return Object.assign(current, {
+          recovery,
+          onFailover: async ({ failure, signal } = {}) => {
+            const next = await selectFailover({ failure, signal });
+            if (!next) return null;
+            // Every hop can expose current chat and tool results to a different account.
+            await shareWithDifferentAccount(next, current.serviceId, '当前任务、聊天和已确认的工具结果', signal || controller.signal);
+            return guardFailover(next);
+          },
+        });
+      };
+      return guardFailover(selected);
+    };
     const taskInput = { prompt: taskPrompt, mode: workMode,
       technical: implementationRequested || codeReview || Boolean(goalExecution),
       attached: attachedInput, pinned: Boolean(payload.goalExecution || planTurn),
@@ -1440,9 +1489,10 @@ async function executeChatTurn(turn, payload) {
       && !intentPreview && !resuming && !goalExecution ? normalizeQuickChoice(payload.quickCollaboration) : null;
     const previousUsage = resuming ? requestScope.resumeReceipt?.usage : null;
     if (previousUsage) turnUsage = createTurnUsage(previousUsage);
-    updateTurnExecution({ policy: { version: 1, task: workMode, tools: execution, readOnly: toolsReadOnly,
+    const initialRuleStatus = payload.compactOnly ? 'skipped' : requestPreferences.contextAccess === 'chat-only' ? 'chat-only' : '';
+    updateTurnExecution({ taskProgress: taskProgressSummary(taskProgress), policy: { version: 1, task: workMode, tools: execution, readOnly: toolsReadOnly,
       explicitPlanMode: payload.explicitPlanMode === true, sandboxMode: requestPermissionSettings.sandboxMode,
-      approvalPolicy: requestPermissionSettings.approvalPolicy,
+      approvalPolicy: requestPermissionSettings.approvalPolicy, ...(initialRuleStatus && { ruleStatus: initialRuleStatus }),
       ...(planTurn?.kind === 'confirmed' && { proposalId: planTurn.proposal.id, sourceId: planTurn.source.id, scope: planTurn.scope }) },
       ...(previousUsage && { usage: turnUsage.snapshot() }), ...(quickChoice && { collaboration: quickChoice }), scope: { history: Array.isArray(payload.messages) ? payload.messages.length : 0,
       attachments: continuationInput.attachments.length, images: continuationInput.images.length, folders: sourceInput.droppedFolders?.length || 0,
@@ -1618,10 +1668,10 @@ async function executeChatTurn(turn, payload) {
     if (payload.requestKind === 'scheduled') assertContextAccess(preferences, { attachments, images });
     const modelProtection = { managed: false, paths: modelFileProtectedPaths() };
     const managedWorkspace = Boolean(modelProtection?.managed);
-    const resumedOwnChanges = resuming && continuation.interrupted.fileChanges?.id === requestId;
+    const resumedOwnChanges = resuming && continuation.interrupted.fileChanges?.id === continuationTaskId;
     if (execution && !toolsReadOnly && workMode !== 'plan' && !['scheduled','subagent'].includes(payload.requestKind)) {
-      fileTracker = resumedOwnChanges ? await taskChanges().resume(requestId, requestWorkspace, payload.conversationId)
-        : taskChanges().begin(requestId, requestWorkspace, payload.conversationId);
+      fileTracker = resumedOwnChanges ? await taskChanges().resume(continuationTaskId, requestWorkspace, payload.conversationId)
+        : taskChanges().begin(continuationTaskId, requestWorkspace, payload.conversationId);
     }
     if (goalExecution && fileTracker) turn.verifyGoalFiles = () => fileTracker.verifyCurrentFiles();
     const interruptedChangeIds = continuation?.interruptions.map(item => item.fileChanges?.id).filter(Boolean) || [];
@@ -1831,7 +1881,7 @@ async function executeChatTurn(turn, payload) {
     if (resuming) for (const operation of resumedOperations) {
       if (operation.id && !deliveryOperations.has(operation.id)) deliveryOperations.set(operation.id, operation);
     }
-    const localReviewNeedsVerification = localModelSelected && implementationRequested;
+    const localReviewNeedsVerification = localModelSelected && implementationRequested && actionRequirement === 'write';
     const orderedLocalRoles = localReviewNeedsVerification && !toolsReadOnly && !independentEnabled
       && delegateRoles?.includes('evidence') && delegateRoles.includes('review')
       && /\bevidence\b|取证/iu.test(taskPrompt) && /\breview\b|复审/iu.test(taskPrompt);
@@ -1979,12 +2029,19 @@ async function executeChatTurn(turn, payload) {
       }
       return result;
     };
-    const instructionContext = payload.compactOnly || requestPreferences.contextAccess === 'chat-only' ? null
-      : await createInstructionContext({ scodexRoot: codexRoot, workspaceRoot: requestScope.projectId ? requestWorkspace : undefined,
-      personalRulesFile: activePersonalRulesFile(), getPersonalRulesFile: activePersonalRulesFile,
-      guard, signal: controller.signal });
+    let instructionContext = null;
+    try {
+      instructionContext = payload.compactOnly || requestPreferences.contextAccess === 'chat-only' ? null
+        : await createInstructionContext({ scodexRoot: codexRoot, workspaceRoot: requestScope.projectId ? requestWorkspace : undefined,
+        personalRulesFile: activePersonalRulesFile(), getPersonalRulesFile: activePersonalRulesFile,
+        guard, signal: controller.signal });
+    } catch (error) {
+      updateTurnExecution({ policy: { ...turnExecution?.policy, ruleStatus: 'failed' } });
+      throw error;
+    }
     if (instructionContext) updateTurnExecution({ policy: { ...turnExecution?.policy,
-      fingerprint: instructionContext.fingerprint, rules: instructionContext.entries.map(({ path, hash, scope }) => ({ path, hash, scope })) } });
+      ruleStatus: instructionContext.ruleStatus, fingerprint: instructionContext.fingerprint,
+      rules: instructionContext.entries.map(({ path, hash, scope }) => ({ path, hash, scope })) } });
     const assertTurnInstructions = async () => {
       if (!instructionContext || instructionRulesChanged) return { ok: !instructionRulesChanged, error: instructionChangeMessage };
       try {
@@ -2361,11 +2418,23 @@ async function executeChatTurn(turn, payload) {
       let appliedSkill;
       if (skillEffects.has(name) && Object.hasOwn(args, 'skill_id')) appliedSkill = await skillTools.assertLoaded(skillId);
       const recordSkillCheck = name === 'run_command' ? skillVerification?.prepare(appliedSkill && isVerificationCommand(args.command) ? args : withoutSkill) : null;
+      const verificationBefore = name === 'run_command' && isVerificationCommand(args.command) ? await fileTracker?.versions() : null;
       const action = () => executeUntrackedTool(name, skillEffects.has(name) ? withoutSkill : args, context);
       let result;
       try { result = await (fileTracker ? fileTracker.run(action) : action()); }
       catch (error) { recordSkillCheck?.(); throw error; }
       recordSkillCheck?.(result);
+      if (name === 'update_plan' && result?.ok === true) {
+        taskProgress = updateTaskProgress(taskProgress, result.plan);
+        updateTurnExecution({ taskProgress: taskProgressSummary(taskProgress) });
+      }
+      if (verificationBefore) {
+        const files = await fileTracker.versions();
+        verificationEvidence = [...verificationEvidence, { id: crypto.randomUUID(), command: args.command,
+          exitCode: Number.isInteger(result?.exitCode) ? result.exitCode : null,
+          status: result?.ok === true && result.exitCode === 0 ? 'passed' : 'failed',
+          files, versionStable: JSON.stringify(verificationBefore) === JSON.stringify(files), at: new Date().toISOString() }].slice(-100);
+      }
       if (appliedSkill && result?.ok === true && !result.requires_instruction_review && !skillsWithEffect.has(skillId) && !controller.signal.aborted) {
         skillsWithEffect.add(skillId);
         skillTools.markSkill?.(skillId, 'applied', { appliedTool: name });
@@ -2377,7 +2446,10 @@ async function executeChatTurn(turn, payload) {
     } : undefined;
     const projectRules = instructionContext?.content || '';
     currentRulesFingerprint = instructionContext?.fingerprint || crypto.createHash('sha256').update(projectRules).digest('hex');
-    if (restoredCheckpoint?.rulesFingerprint !== currentRulesFingerprint) restoredCheckpoint = null;
+    if (restoredCheckpoint && restoredCheckpoint.rulesFingerprint !== currentRulesFingerprint) {
+      restoredCheckpoint = null; verificationEvidence = [];
+      emit({ type: 'notice', message: '项目规则已变化，已停用旧执行上下文，将按当前规则重新核对进度。' });
+    }
     const executionListeners = new Set();
     const executorControl = { closed: false, pending: null, serial: 0, attempt: 0, handoff: autoHandoff,
       publish() {
@@ -2824,7 +2896,9 @@ async function executeChatTurn(turn, payload) {
       finalMessages = [{ role: 'system', content: systemPrompt() }, ...preparedContext.slice(1, -1), merge.message, preparedContext.at(-1)];
     }
     if (restoreRuntime) finalMessages = [{ role: 'system', content: systemPrompt() }, ...preparedContext.slice(1)];
-    const priorAction = resumedOperations.some(operation => successfulWrite(operation));
+    const priorAction = resumedOperations.some(operation => successfulWrite(operation) && actionRequirement === 'write'
+      || actionRequirement !== 'write' && satisfiesToolAction({ ...operation, args: { command: operation.detail },
+        result: { ok: true, exitCode: operation.exitCode } }, actionRequirement));
     const dispatchFinalTool = scoringBlocked || !executeTool ? undefined : (name, args, context) => {
       if (stageProgress && name !== 'update_plan' && !independentModelTools([{ function: { name } }]).length) implementationToolStarted = true;
       return executeTool(name, args, context);
@@ -3025,6 +3099,7 @@ async function executeChatTurn(turn, payload) {
         selectRoundControls: nativeManual || scoringBlocked ? null : (tools, currentConnection) => currentConnection.model === LOCAL_TRANSLATION_MODEL
           ? { tools: [] } : selectLocalRoleControls?.(tools) || { tools },
         goal: goalExecution, workspaceRoot: requestWorkspace, requireToolAction: execution && !scoringBlocked && !priorAction && implementationRequested,
+        toolActionRequirement: actionRequirement,
         initialText: resuming ? continuation.interrupted.content || '' : '', resumeCompletedEffects: resuming, resumedOperations,
         onContext: async (messages, state) => {
           runtimeContext = messages;
@@ -3144,7 +3219,7 @@ async function executeChatTurn(turn, payload) {
     }
     if (terminalEvent?.type !== 'complete' || terminalEvent.goalStatus === 'blocked') await saveContinuation();
     else if (continuationBinding) {
-      try { await continuationWriteQueue; await continuationStore().remove(requestId); } catch {}
+      try { await continuationWriteQueue; await continuationStore().remove(continuationTaskId, { generation: checkpointGeneration }); } catch {}
     }
     if (connection) connection.apiKey = null;
     for (const item of debateConnections) if (item.connection) item.connection.apiKey = null;

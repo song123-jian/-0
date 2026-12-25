@@ -1,8 +1,13 @@
 const { hasVideoAttachments, DEFAULT_VIDEO_PROMPT } = require('./chat-video-format.cjs');
 const { classifyOperationEffect, successfulWrite } = require('./tool-effects.cjs');
-const CONTINUE_PROMPT = /^继续(?:任务|执行)?[。.!！]?$/u;
+// Standalone continuation commands may explicitly say to continue implementation.
+// Arbitrary prose containing "继续" must not take over a task.
+const CONTINUE_PROMPT = /^(?:继续(?:任务|执行|实施|原方案)?|接着(?:做|执行|实施)?)[。.!！]?$/u;
 const WORK_MODES = new Set(['answer', 'plan', 'code', 'office']);
-const interruptedAssistant = item => item?.role === 'assistant' && (item.cancelled === true || item.resumable === true);
+const uncertainFailure = item => /(?:HTTP\s*5\d\d|结果未确认|响应流中断|未自动重发)/u.test(String(item?.error || ''));
+const interruptedAssistant = item => item?.role === 'assistant' && (item.cancelled === true || item.resumable === true
+  || uncertainFailure(item) || (item.operations || []).some(operation => operation?.status === 'succeeded'
+    && (successfulWrite(operation) || classifyOperationEffect(operation) === 'unknown')));
 const implementationAction = /(?:修复|修改|实现|实施|新增|增加|添加|补充|删除|写入|保存|创建|构建|打包|安装|替换|运行|执行|部署|优化|调整|更新|修正|改进|开发|制作|生成|完成|移动|移到|放置|放在|放到|接入|配置|重构)/u;
 const implementationTarget = /(?:程序|代码|文件|配置|脚本|功能|版本|项目|模块|界面|工作流|测试|错误|异常|颜色|配色|图标|主题|页面|菜单|按钮|布局|单据|样式|组件|上下文|压缩|附件|任务|快捷方式|安装包|对话|聊天)/u;
 const permissionHandoff = item => /(?:切换|切到|改成|更改|启用|打开)[\s\S]{0,60}(?:允许|项目|文件|修改|编辑|工具|权限|模式|访问|完全访问)[\s\S]{0,80}(?:发送|输入|回复|再发)[\s\S]{0,8}[「“"']?继续[」”"']?/u.test(String(item?.content || ''));
@@ -61,6 +66,8 @@ function isPlanExecutionRequest(value) {
   const text = String(value || '').trim();
   if (!text || isReadOnlyIntent(text) || /[？?]\s*$/u.test(text)) return false;
   return Boolean(explicitApproval(text)) || namedRecommendation.test(text)
+    || /(?:(?:全部|都)\s*)?(?:确认|同意|授权)[，,、\s]*(?:按(?:照)?|根据)(?:(?:上(?:述|面))|以上|前述|这版)?\s*\d+\s*步(?:骤)?(?:开始)?(?:实施|执行|落实|修改|修复)/u.test(text)
+    || /(?:按(?:照)?(?:以上|上述|前述|上面)\s*\d+\s*步(?:骤)?(?:开始)?(?:实施|执行|落实|修改|修复))/u.test(text)
     || /(?:按(?:照)?|采用|采纳).{0,40}(?:方案|计划|建议|推荐|第[一二三四五六七八九十\d]+(?:版|种|个)).{0,16}(?:实施|执行|落实|开工|修改|修复|动手|做|来)/u.test(text)
     || /按(?:照)?(?:你|您)(?:刚才|之前)?(?:说的|建议的|推荐的)(?:去)?(?:做|来|办|执行|实施|落实)/u.test(text)
     || /按(?:照)?(?:这个|这套|上面|之前的|刚才的|上述)(?:去)?(?:做|办|来|实施|执行|落实)/u.test(text)
@@ -82,7 +89,7 @@ const uncertainEffect = operation => operation?.status === 'succeeded' && classi
 const changed = message => Boolean(message?.fileChanges) || message?.operations?.some(operation => hasExecuted(operation) || uncertainEffect(operation));
 
 function planHistory(messages) {
-  return (Array.isArray(messages) ? messages : []).filter(item => ['user', 'assistant'].includes(item?.role) && !item.contextAction && !item.steering);
+  return (Array.isArray(messages) ? messages : []).filter(item => ['user', 'assistant'].includes(item?.role) && !item.contextAction && !item.steering && !item.resumeCommand);
 }
 
 function isProposal(message, source) {
@@ -136,7 +143,7 @@ function findPlanProposal(messages = [], reference) {
   const { proposal, sourceIndex, continued } = found;
   const source = history[sourceIndex];
   const supplements = messages.slice(messages.indexOf(source) + 1, messages.indexOf(proposal))
-    .filter(item => item?.role === 'user' && !item.contextAction && (!item.steering || item.steering.status === 'accepted'));
+    .filter(item => item?.role === 'user' && !item.contextAction && !item.resumeCommand && (!item.steering || item.steering.status === 'accepted'));
   if (proposal !== history[index]) supplements.push(...history.slice(history.indexOf(proposal) + 1, index).filter(item => item.role === 'user'));
   const completedOperations = continued ? history.slice(sourceIndex + 1, index)
     .filter(item => item?.role === 'assistant').flatMap(item => item.operations || []).filter(hasExecuted)
@@ -180,7 +187,7 @@ function continuationSource(prompt, messages, resumeMessageId) {
   if (!interruptedAssistant(interrupted) && !permissionHandoffContinuation) return null;
   if (explicit && (typeof resumeMessageId !== 'string' || !resumeMessageId || resumeMessageId !== interrupted.id || !interruptedAssistant(interrupted))) return null;
   const sourceIndex = messages.findLastIndex((item, index) => index < messages.length - 1 && item?.role === 'user'
-    && !item.steering && !item.contextAction && !CONTINUE_PROMPT.test(String(item.content || '').trim()));
+    && !item.steering && !item.contextAction && !item.resumeCommand && !CONTINUE_PROMPT.test(String(item.content || '').trim()));
   const source = messages[sourceIndex];
   const task = String(source?.content || '').trim() || (hasVideoAttachments(source?.attachments) ? DEFAULT_VIDEO_PROMPT
     : source?.images?.length ? '请描述这些图片。' : source?.attachments?.length || source?.fileContext ? '请查看这些附件。' : '');

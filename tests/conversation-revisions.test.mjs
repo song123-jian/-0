@@ -3,12 +3,15 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createRequire } from 'node:module';
 import turns from '../electron/conversation-turns.cjs';
 import conversations from '../electron/conversations.cjs';
 import storage from '../electron/conversation-storage.cjs';
 import bridge from '../electron/workspace-windows.cjs';
 import { forkChatAtMessage, forkChatRecord } from '../src/lib/conversation-actions.js';
 
+const require = createRequire(import.meta.url);
+const { continuationSource } = require('../electron/chat-continuation.cjs');
 const { turnStamp, turnActions, prepareTurnReplay } = turns;
 const { normalizeLibrary, recoverQueuedSteering } = conversations;
 const now = '2026-11-28T10:00:00.000Z';
@@ -68,6 +71,37 @@ test('retry is only for the last failed or stopped answer, uses its prompt, and 
   assert.equal(prepared.undoIds, undefined);
   assert.deepEqual(prepared.messages.map(m => m.id), ['u1', 'a1']);
   assert.throws(() => prepareTurnReplay(c, { ...retry(), messageId: 'a1' }), /失败/);
+});
+
+test('legacy 520 and successful-write failures accepted by the UI also resolve to a real continuation', () => {
+  for (const failure of [
+    { error: '模型请求失败（HTTP 520）' },
+    { error: 'connection closed', operations: [{ name: 'write_file', path: 'example.txt', status: 'succeeded' }] },
+  ]) {
+    const chat = fixture(), answer = chat.messages.at(-1);
+    Object.assign(answer, failure);
+    const id = turnActions(chat).resumeMessageId;
+    assert.equal(id, answer.id);
+    const continuation = continuationSource('继续', chat.messages, id);
+    assert.equal(continuation?.interrupted.id, answer.id);
+    assert.equal(continuation.source.id, 'u2');
+    assert.equal(continuation.interruptions.length, 1);
+  }
+});
+
+test('an uncertain model failure or an interrupted write only offers continuation, never raw replay', () => {
+  const chat = fixture(), answer = chat.messages.at(-1);
+  const retry = replay(chat, { type: 'retry-message', messageId: answer.id });
+  answer.error = '模型请求失败（HTTP 520）';
+  assert.equal(turnActions(chat).resumeMessageId, answer.id);
+  assert.equal(turnActions(chat).retryMessageId, undefined);
+  assert.throws(() => prepareTurnReplay(chat, retry), /继续/);
+  answer.error = 'other error';
+  answer.operations = [{ name: 'write_file', path: 'example.txt', status: 'succeeded' }];
+  assert.equal(turnActions(chat).resumeMessageId, answer.id);
+  assert.throws(() => prepareTurnReplay(chat, retry), /继续/);
+  answer.operations = [{ name: 'read_file', path: 'example.txt', status: 'succeeded' }];
+  assert.equal(turnActions(chat).retryMessageId, answer.id);
 });
 
 test('answer and whole-chat forks have new IDs, no live state, and visible operation evidence', () => {

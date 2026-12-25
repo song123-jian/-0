@@ -1,6 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { commandEffect, classifyOperationEffect, successfulWrite } from '../electron/tool-effects.cjs';
+import { commandEffect, classifyOperationEffect, successfulWrite, satisfiesToolAction } from '../electron/tool-effects.cjs';
 
 test('commands distinguish observation, verification, mutations and unknown scripts', () => {
   for (const value of ['Get-ChildItem .', 'rg 优化 src', 'Get-Content x | Select-String y', 'git diff --stat']) assert.equal(commandEffect(value), 'read', value);
@@ -15,8 +15,30 @@ test('commands distinguish observation, verification, mutations and unknown scri
 });
 
 test('runtime receipts for confirmed plans and project discovery do not count as unknown effects', () => {
-  for (const name of ['confirm_implementation', '识别项目源码', 'architecture_route', 'model_adapter']) {
+  for (const name of ['confirm_implementation', '识别项目源码', 'architecture_route', 'model_adapter', 'model_failover', 'model_failover_probe']) {
     assert.equal(classifyOperationEffect({ name, status: 'succeeded' }), 'read', name);
     assert.equal(successfulWrite({ name, status: 'succeeded' }), false, name);
   }
+});
+
+test('skill lifecycle receipts are known non-mutating evidence', () => {
+  for (const name of ['skill_applied', 'skill_verified', 'skill_read_instruction']) {
+    assert.equal(classifyOperationEffect({ name, status: 'succeeded' }), 'read', name);
+    assert.equal(successfulWrite({ name, status: 'succeeded' }), false, name);
+  }
+});
+
+test('execution receipts require a completed successful non-replayed command of the requested kind', () => {
+  const operation = { name: 'run_command', args: { command: 'node --test verify.cjs' }, status: 'succeeded', result: { ok: true, exitCode: 0 } };
+  assert.equal(satisfiesToolAction(operation, 'verify'), true);
+  assert.equal(satisfiesToolAction(operation, 'write'), false);
+  assert.equal(satisfiesToolAction({ ...operation, replayed: true }, 'verify'), false);
+  assert.equal(satisfiesToolAction({ ...operation, status: 'failed' }, 'verify'), false);
+  for (const result of [{ ok: true }, { ok: false, exitCode: 0 }, { ok: true, exitCode: 1 },
+    { ok: true, exitCode: 0, status: 'running' }, { ok: true, exitCode: 0, cancelled: true }]) {
+    assert.equal(satisfiesToolAction({ ...operation, result }, 'verify'), false);
+  }
+  assert.equal(satisfiesToolAction({ ...operation, args: { command: 'Get-ChildItem .' } }, 'verify'), false);
+  assert.equal(satisfiesToolAction({ ...operation, args: { command: 'node --version' } }, 'command'), true);
+  assert.equal(satisfiesToolAction({ ...operation, name: 'update_plan' }, 'command'), false);
 });

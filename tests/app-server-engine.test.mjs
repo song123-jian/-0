@@ -6,9 +6,13 @@ import os from 'node:os';
 import path from 'node:path';
 import test from 'node:test';
 import { createRequire } from 'node:module';
+import { fileURLToPath } from 'node:url';
 
 const require = createRequire(import.meta.url);
-const executable = path.resolve(process.env.SCODEX_TEST_APP_SERVER || '../bin/codex.exe');
+const { resolveAppServerExecutable, checkAppServerExecutable } = require('./app-server-test-entry.cjs');
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const executable = resolveAppServerExecutable({ projectRoot });
+checkAppServerExecutable(executable);
 const getEngine = () => require('../electron/app-server-engine.cjs').runAppServerTask;
 const history = [
   { role: 'system', content: 'Scodex test policy' },
@@ -72,6 +76,27 @@ test('real App Server runs six distinct routes and streams only the authored his
     assert.equal(body.tools, undefined);
     assert.equal(Object.hasOwn(body, 'temperature'), false, 'Unspecified routes use provider-default sampling');
   }
+});
+
+test('real App Server surfaces an upstream HTTP 520 as resumable without replaying automatically', { timeout: 20_000 }, async t => {
+  const engine = getEngine();
+  const events = [];
+  const gateway = await fixture(t, res => {
+    res.writeHead(520, { 'content-type': 'application/json' });
+    res.end(JSON.stringify({ error: { message: 'fixture gateway failure' } }));
+  });
+  await assert.rejects(engine(gateway.options(1, { maxRounds: 1, emit: event => events.push(event),
+    connection: { apiProtocol: 'chat' } })), error => {
+    assert.equal(error.resumable, true);
+    assert.match(error.message, /HTTP 520/);
+    assert.match(error.message, /继续/);
+    return true;
+  });
+  assert.equal(gateway.requests.length, 1);
+  assert.equal(gateway.requests[0].body.reasoning_effort, undefined);
+  const metrics = events.find(event => event.type === 'request-metrics' && event.status === 'failed');
+  assert.equal(metrics.httpStatus, 520);
+  assert.equal(metrics.failureStage, 'unknown-delivery');
 });
 
 test('real App Server calls the registered business tool once and passes its result to the same model', { timeout: 25_000 }, async t => {
@@ -1381,4 +1406,48 @@ test('a Codex goal token budget stops the native goal without asserting completi
   assert.equal(result.goalStatus, 'paused');
   assert.match(result.goalSummary, /令牌预算.*不能报告完成/);
   assert.equal(gateway.requests.length, 1);
+});
+
+test('App Server execution-only tasks accept real verification or explicit commands without file mutations', { timeout: 25_000 }, async t => {
+  for (const [toolActionRequirement, command] of [['verify', 'node --test verify.cjs'], ['command', 'node --version']]) {
+    const gateway = await fixture(t, (res, _body, index) => {
+      if (index === 1) return finishCalls(res, ['run_command'], [{ command }], 'execution-only');
+      finishText(res, '指定命令已执行并核对终态。');
+    });
+    const result = await getEngine()(gateway.options(1, { requireToolAction: true, toolActionRequirement,
+      tools: [{ type: 'function', function: { name: 'run_command', description: 'Run a command',
+        parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'], additionalProperties: false } } }],
+      executeTool: async () => ({ ok: true, exitCode: 0 }) }));
+    assert.equal(result.text, '指定命令已执行并核对终态。');
+    assert.equal(gateway.requests.length, 2);
+  }
+});
+
+test('App Server execution-only verification rejects a successful query or a failed test', { timeout: 25_000 }, async t => {
+  for (const [command, exitCode] of [['Get-ChildItem .', 0], ['node --test verify.cjs', 1]]) {
+    const gateway = await fixture(t, (res, _body, index) => {
+      if (index === 1) return finishCalls(res, ['run_command'], [{ command }], 'execution-only-failure');
+      finishText(res, '已完成。');
+    });
+    await assert.rejects(getEngine()(gateway.options(1, { requireToolAction: true, toolActionRequirement: 'verify',
+      tools: [{ type: 'function', function: { name: 'run_command', description: 'Run a command',
+        parameters: { type: 'object', properties: { command: { type: 'string' } }, required: ['command'], additionalProperties: false } } }],
+      executeTool: async () => ({ ok: exitCode === 0, exitCode }) })), /没有成功执行/);
+    assert.equal(gateway.requests.length, 4);
+  }
+});
+
+
+test('App Server provider uses one shared five-reconnect budget for explicit rate-limit rejections', { timeout: 25000 }, async t => {
+  const { createModelRecovery } = require('../electron/model-recovery.cjs');
+  const delays = [], events = [], recovery = createModelRecovery({ sleep: async ms => delays.push(ms) });
+  const gateway = await fixture(t, (res, _body, index) => {
+    if (index <= 5) { res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '2' }); res.end(JSON.stringify({ error: { message: 'fixture rate limit' } })); }
+    else finishText(res, '恢复后完成');
+  });
+  const result = await getEngine()(gateway.options(1, { connection: { recovery, retryLimit: 5 }, emit: event => events.push(event) }));
+  assert.equal(result.text, '恢复后完成'); assert.equal(gateway.requests.length, 6);
+  assert.deepEqual(delays, [2000, 2000, 4000, 8000, 16000]);
+  assert.deepEqual(events.filter(event => event.phase === 'retry').map(event => event.retryIndex), [1, 2, 3, 4, 5]);
+  assert.equal(recovery.snapshot().retryIndex, 5);
 });

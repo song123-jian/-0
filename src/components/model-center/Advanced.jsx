@@ -1,10 +1,58 @@
 import React, { useRef } from 'react';
-import { field, modeField, EXECUTION_FIELDS, importSettings, exportSettings, restoreParameters } from '../../lib/model-center.js';
+import { field, modeField, EXECUTION_FIELDS, RELIABILITY_DEFAULTS, validateModelExecution, importSettings, exportSettings, restoreParameters } from '../../lib/model-center.js';
 import { Budget } from './Diagnostics.jsx';
 
 const executionLabels = { responseHeaderTimeoutSec: '等待响应头（秒）', responseChunkTimeoutSec: '数据块间隔（秒）',
   sseIdleTimeoutSec: '流式空闲（秒）', requestTotalTimeoutSec: '请求总时限（秒，0 为不限）', subagentStallTimeoutSec: '子任务停滞（秒）',
-  sameTaskAttempts: '同任务尝试次数', subagentMaxConcurrent: '子任务并发数' };
+  sameTaskAttempts: '单个子任务最大尝试次数', subagentMaxConcurrent: '子任务并发数', initialResponseTimeoutSec: '首个有效响应（秒）',
+  reconnectInitialDelaySec: '首次重连等待（秒）', reconnectMaxDelaySec: '最大重连等待（秒）' };
+
+const executionHelp = { responseHeaderTimeoutSec: '连接后等待 HTTP 响应头，不包含服务端持续生成时间。',
+  initialResponseTimeoutSec: '已收到响应头后，等待第一段有效正文、推理或工具数据。心跳不计进展。',
+  responseChunkTimeoutSec: '底层网络数据块的最大间隔；收到心跳也会更新。', sseIdleTimeoutSec: '有效内容的最大间隔，心跳和空帧不会更新。',
+  requestTotalTimeoutSec: '0 为不额外限制单次 HTTP 请求总时长；其他空闲保护仍有效。',
+  subagentStallTimeoutSec: '只作用于子任务，没有有效进展时停止等待。', sameTaskAttempts: '子任务执行尝试上限，不是网络重连次数。',
+  subagentMaxConcurrent: '同时执行的子任务数，不会扩大同轮网络恢复预算。',
+  reconnectInitialDelaySec: '第一次恢复前的等待时间，首次请求不计入恢复次数。',
+  reconnectMaxDelaySec: '本地退避上限；服务端 Retry-After 更长时仍尊重服务端等待。' };
+
+function Reliability({ config, set, dirty, directory, edit }) {
+  let validation = '';
+  try { validateModelExecution(config); } catch (error) { validation = error.message; }
+  const numeric = keys => <div className="mc-grid">{keys.map(key => {
+    const { min, max, default: recommended } = EXECUTION_FIELDS[key];
+    const invalid = !Number.isSafeInteger(config[key]) || config[key] < min || config[key] > max;
+    return <label key={key}>{executionLabels[key]}
+      <input aria-label={executionLabels[key]} type="number" min={min} max={max} step="1" value={config[key] ?? ''} aria-invalid={invalid || undefined}
+        onChange={event => set(key, event.target.value === '' ? null : Number(event.target.value))} />
+      <small>{executionHelp[key]} 范围 {min}—{max}，推荐 {recommended}。<button type="button" onClick={() => set(key, recommended)}>恢复此项推荐值</button></small>
+    </label>;
+  })}</div>;
+  const delays = Array.from({ length: Math.min(5, Math.max(0, config.retryLimit || 0)) }, (_, index) =>
+    Math.min(config.reconnectMaxDelaySec, config.reconnectInitialDelaySec * (config.reconnectStrategy === 'fixed' ? 1 : 2 ** index)) + 's').join(' → ');
+  return <section className="mc-reliability" aria-label="连接与可靠性">
+    <h3>连接与可靠性</h3>
+    <p role="status">{dirty ? '存在未保存修改；保存并回读后生效' : '已保存配置；新请求按此策略执行'}</p>
+    <small>作用范围：全局在线请求，普通 API 与 App Server 共用同一轮恢复预算。结果未知的请求不自动重发；更换供应商不能额外获得恢复次数。</small>
+    {validation && <p role="alert">{validation}</p>}
+    <section className="mc-section"><h4>自动重连</h4>
+      <label className="mc-line">异常后自动恢复<input className="mc-switch" role="switch" type="checkbox" checked={config.autoReconnect === true} onChange={event => set('autoReconnect', event.target.checked)} /></label>
+      <div className="mc-grid"><label>最大自动重连次数<input aria-label="最大自动重连次数" type="number" min="0" max="5" step="1" value={config.retryLimit ?? ''} aria-invalid={!Number.isSafeInteger(config.retryLimit) || config.retryLimit < 0 || config.retryLimit > 5 || undefined} onChange={event => set('retryLimit', event.target.value === '' ? null : Number(event.target.value))} /><small>0 为关闭，上限 5；不包含首次请求。<button type="button" onClick={() => set('retryLimit', 5)}>恢复此项推荐值</button></small></label>
+      <label>重连间隔策略<select aria-label="重连间隔策略" value={config.reconnectStrategy} onChange={event => set('reconnectStrategy', event.target.value)}><option value="exponential">指数退避</option><option value="fixed">固定间隔</option></select></label></div>
+      {numeric(['reconnectInitialDelaySec', 'reconnectMaxDelaySec'])}<small>预计间隔：{delays || '不自动重连'}。用户停止后立即取消等待及后续恢复。</small>
+    </section>
+    <section className="mc-section"><h4>请求超时</h4>{numeric(['responseHeaderTimeoutSec', 'initialResponseTimeoutSec', 'responseChunkTimeoutSec', 'sseIdleTimeoutSec', 'requestTotalTimeoutSec'])}</section>
+    <section className="mc-section"><h4>任务恢复</h4><p>自动保存已确认的上下文与工具结果。继续按钮、输入“继续”和重启后的继续均恢复同一任务。</p><small>已完成且仍有效的操作不重放；工作区、权限或规则变化时先核对。结果未知先查询实际状态，不把恢复连接当成重复执行写入的许可。</small></section>
+    <section className="mc-section"><h4>子任务调度</h4>{numeric(['subagentStallTimeoutSec', 'sameTaskAttempts', 'subagentMaxConcurrent'])}</section>
+    <section className="mc-section"><h4>备用线路与熔断</h4><small>跨供应商切换默认关闭。只有显式配置、兼容并获准的线路才能进入队列；不能绕过资料共享与权限确认。结果未知、认证、取消和参数错误不会切换。</small><label className="mc-line">允许已授权备用线路<input className="mc-switch" role="switch" type="checkbox" checked={config.failoverEnabled === true} onChange={event => { const enabled = event.target.checked; set('failoverEnabled', enabled); edit((_, dir) => { dir.failover = { ...(dir.failover || {}), enabled }; }); }} /></label>
+      <div className="mc-grid"><label>连续失败阈值<input aria-label="备用线路连续失败阈值" type="number" min="1" max="5" value={directory.failover?.failureThreshold ?? 2} onChange={e => edit((_, dir) => { dir.failover = { ...(dir.failover || {}), failureThreshold: Number(e.target.value) }; })} /></label>
+      <label>熔断冷却（秒）<input aria-label="备用线路熔断冷却秒数" type="number" min="5" max="3600" value={directory.failover?.cooldownSec ?? 60} onChange={e => edit((_, dir) => { dir.failover = { ...(dir.failover || {}), cooldownSec: Number(e.target.value) }; })} /></label>
+      <label>探测成功次数<input aria-label="备用线路探测成功次数" type="number" min="1" max="3" value={directory.failover?.probeSuccesses ?? 1} onChange={e => edit((_, dir) => { dir.failover = { ...(dir.failover || {}), probeSuccesses: Number(e.target.value) }; })} /></label></div>
+      <fieldset><legend>备用线路顺序（仅勾选且兼容当前模型的服务参与）</legend>{directory.services.filter(item => item.id !== directory.bindings?.main).map(item => { const checked = (directory.failover?.order || []).includes(item.id); return <label className="mc-line" key={item.id}>{item.name}<input type="checkbox" checked={checked} onChange={e => edit((_, dir) => { const current = dir.failover?.order || []; dir.failover = { ...(dir.failover || {}), enabled: config.failoverEnabled === true, order: e.target.checked ? [...current, item.id] : current.filter(id => id !== item.id) }; })} /></label>; })}</fieldset>
+    </section>
+    <button type="button" onClick={() => { for (const [key, value] of Object.entries(RELIABILITY_DEFAULTS)) set(key, value); for (const [key, field] of Object.entries(EXECUTION_FIELDS)) set(key, field.default); }}>恢复可靠性推荐值</button>
+  </section>;
+}
 
 export function ModelParameters({ config, selected, directory, edit }) {
   const pref = directory.preferences[selected];
@@ -55,11 +103,7 @@ export function Advanced({ config, directory, edit, perform, dirty, image }) {
       <label>最大输出 token<input type="number" min="128" value={config.maxOutputTokens || ''} placeholder="服务默认" onChange={e => set('maxOutputTokens', Number(e.target.value))} /></label>
     </div>
     <label className="mc-line">请求用量回报<input className="mc-switch" role="switch" type="checkbox" checked={config.reportUsage} onChange={e => set('reportUsage', e.target.checked)} /></label>
-    <details><summary>超时、重试与并发</summary><div className="mc-grid">
-      <label>网络重试次数<input type="number" min="0" value={config.retryLimit} onChange={e => set('retryLimit', Number(e.target.value))} /></label>
-      {Object.entries(EXECUTION_FIELDS).map(([key, { min, max }]) => <label key={key}>{executionLabels[key]}
-        <input type="number" min={min} max={max} value={config[key]} onChange={e => set(key, Number(e.target.value))} /></label>)}
-    </div></details>
+    <Reliability {...{ config, set, dirty, directory, edit }} />
     <details open={image || undefined}><summary>图像生成</summary><div className="mc-grid">
       <label>图像服务<select value={directory.imageService} onChange={e => {
         const value = e.target.value;

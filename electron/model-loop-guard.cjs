@@ -53,7 +53,7 @@ function boundedSet(map, key, value) {
 
 // Only actual tool results establish progress. Reworded prose and changing activity timestamps do not.
 function createModelLoopGuard({ workspaceRoot, resumedOperations = [] } = {}) {
-  const observed = new Map(), successfulEffects = new Map(), resumedEffects = new Map(), completedOperations = new Map();
+  const observed = new Map(), successfulEffects = new Map(), resumedEffects = new Map(), unknownEffects = new Map(), completedOperations = new Map();
   for (const operation of resumedOperations) {
     if (operation.status !== 'succeeded') continue;
     // Older histories retained the actual command and resolved directory, but no fingerprint.
@@ -75,14 +75,28 @@ function createModelLoopGuard({ workspaceRoot, resumedOperations = [] } = {}) {
         } catch { /* Skip unusable legacy results. */ }
       }
     },
+    protectUnknownEffects(messages) {
+      const calls = new Map();
+      for (const item of messages) {
+        for (const call of item.tool_calls || []) calls.set(call.id, call.function);
+        const call = item.role === 'tool' && calls.get(item.tool_call_id);
+        if (!call || READ_ONLY.has(call.name)) continue;
+        try {
+          const args = JSON.parse(call.arguments), result = JSON.parse(item.content);
+          if (result?.outcome_unknown === true) boundedSet(unknownEffects, callKey(call.name, args), true);
+        } catch { /* Skip unusable legacy results. */ }
+      }
+    },
     protectSuccessfulEffects() { replayGuard = true; },
     replay(name, args) {
       if (READ_ONLY.has(name)) return null;
+      const key = callKey(name, args);
+      if (unknownEffects.has(key)) return { ok: false, outcome_unknown: true, loop_replay_blocked: true,
+        error: '此前副作用的执行结果未知，已阻止自动重发。请先只读核验相关资源；仍无法确认时停止并报告不确定性。' };
       const completed = completedOperations.size && completedOperations.get(completedEffectKey(name, args, workspaceRoot));
       if (completed) return { ok: false, loop_replay_blocked: true, cached_result: completed,
         error: '该操作已在接续前成功完成。请使用原操作记录核对结果，并继续未完成的步骤。' };
       if (!replayGuard && !resumedEffects.size) return null;
-      const key = callKey(name, args);
       const previous = resumedEffects.get(key) || (replayGuard && successfulEffects.get(key));
       return previous ? { ok: false, loop_replay_blocked: true, cached_result: previous,
         error: '循环恢复已拦截相同成功操作的重复提交。以下是已执行结果，请核对实际状态后换方法继续，不能重放副作用。' } : null;

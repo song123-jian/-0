@@ -262,7 +262,7 @@ export function AssistantTranscript({ message, onApplyCode, onPath, onApproval, 
       <summary>推理摘要</summary>
       {message.reasoningSummaries.map(item => <p key={item.id}>{item.text}</p>)}
     </details>}
-    <ActivityTimeline key={message.id} message={message} entries={entries} expandAll onOpenFile={onOpenFile}
+    <ActivityTimeline key={message.id} message={message} entries={entries} onOpenFile={onOpenFile}
       onBrowser={onBrowser} onServices={onServices} renderResult={!separate ? renderResult : undefined}
       renderText={entry => entry.text && <MessageContent key={'text-' + entry.start} content={entry.text}
         onPath={onPath} onApplyCode={entry.final && !message.error ? onApplyCode : undefined} />} />
@@ -277,7 +277,7 @@ export function AssistantTranscript({ message, onApplyCode, onPath, onApproval, 
     {interrupted && <MessageProgress message={message} />}
     {message.approval && <AgentApproval key={message.approval.id} approval={message.approval} onApproval={onApproval} />}
     {question}
-    {compactActivity ? hasActivity || separate && duration ? <details key={settled ? 'settled' : 'active'} className={'assistant-activity' + (interrupted ? ' assistant-activity-interrupted' : '')}
+    {compactActivity ? hasActivity || separate && duration ? <details className={'assistant-activity' + (interrupted ? ' assistant-activity-interrupted' : '')}
       data-state={interrupted ? 'interrupted' : settled ? 'complete' : 'active'} open>
       <summary aria-label={duration ? '执行过程，用时 ' + duration : '执行过程'}
         title={!duration ? undefined : measured ? '本条回复的实际处理时长' : '根据历史操作记录估算'}>

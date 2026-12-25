@@ -9,6 +9,7 @@ const { createHash } = require('node:crypto');
 const { connect, freePort, wait } = require('./agent-workflow-ui.cjs');
 const { prepareDeviceProfile } = require('../electron/device-profile.cjs');
 const { MODEL_MODES, modeField } = require('../electron/model-modes.cjs');
+const { EXECUTION_FIELDS, RELIABILITY_DEFAULTS } = require('../electron/model-execution-policy.cjs');
 
 const [exe, version, evidence] = process.argv.slice(2);
 const devSource = exe === '--source-dev';
@@ -677,6 +678,66 @@ async function testAdvanced(profile) {
   assert.equal((await state()).reportUsage, true);
   assert.equal(await render(() => document.querySelector('.mc-more-content [role="switch"]').checked), true);
   check('并行保存冲突提示重载，保留另一份设置', { newerRevisionLoaded: true, staleOverwrite: false });
+  const reliabilityScope = '.mc-reliability';
+  assert.equal(await textOf(reliabilityScope + ' h3'), '连接与可靠性');
+  const reliabilitySections = await render(() => [...document.querySelectorAll('.mc-reliability .mc-section h4')].map(node => node.textContent.trim()));
+  assert.deepEqual(reliabilitySections, ['自动重连', '请求超时', '任务恢复', '子任务调度', '备用线路与熔断']);
+  assert.match(await textOf(reliabilityScope), /全局在线请求/);
+  assert.match(await textOf(reliabilityScope), /结果未知的请求不自动重发/);
+
+  await render(() => {
+    const switches = [...document.querySelectorAll('.mc-reliability input[role="switch"]')];
+    switches[0].click();
+    switches[1].click();
+    return switches.length;
+  });
+  await wait(() => render(() => {
+    const switches = [...document.querySelectorAll('.mc-reliability input[role="switch"]')];
+    return switches.length === 2 && !switches[0].checked && switches[1].checked;
+  }), 'Reliability switch settings');
+  await save();
+  const toggledReliability = await state();
+  assert.equal(toggledReliability.autoReconnect, false);
+  assert.equal(toggledReliability.failoverEnabled, true);
+  check('自动重连和备用线路开关保存回读', { autoReconnect: false, failoverEnabled: true });
+
+  await setControl(reliabilityScope, '最大自动重连次数', '6');
+  const invalidRetry = await render(() => ({
+    invalid: document.querySelector('.mc-reliability [aria-label="最大自动重连次数"]')?.getAttribute('aria-invalid'),
+    alert: document.querySelector('.mc-reliability [role="alert"]')?.textContent || '',
+  }));
+  assert.equal(invalidRetry.invalid, 'true');
+  assert.match(invalidRetry.alert, /retryLimit.*0—5/);
+  await button('恢复此项推荐值', reliabilityScope);
+  assert.equal(await valueOf('.mc-reliability [aria-label="最大自动重连次数"]'), '5');
+
+  await setControl(reliabilityScope, '首次重连等待（秒）', '5');
+  await setControl(reliabilityScope, '最大重连等待（秒）', '4');
+  const invalidDelay = await textOf(reliabilityScope + ' [role="alert"]');
+  assert.match(invalidDelay, /最大重连等待不能小于首次重连等待/);
+
+  await button('恢复可靠性推荐值', reliabilityScope);
+  await save();
+  const restoredReliability = await state();
+  const recommendedReliability = { ...RELIABILITY_DEFAULTS,
+    ...Object.fromEntries(Object.entries(EXECUTION_FIELDS).map(([key, field]) => [key, field.default])) };
+  for (const [key, value] of Object.entries(recommendedReliability)) {
+    assert.equal(restoredReliability[key], value, 'Recommended reliability setting: ' + key);
+  }
+  check('可靠性分组、无效反馈及全部推荐值恢复保存回读', { settingCount: Object.keys(recommendedReliability).length });
+
+  await setControl(reliabilityScope, '最大自动重连次数', '3');
+  await setControl(reliabilityScope, '重连间隔策略', 'fixed');
+  await setControl(reliabilityScope, '首次重连等待（秒）', '2');
+  await setControl(reliabilityScope, '最大重连等待（秒）', '10');
+  await save();
+  const savedReliability = await state();
+  const expectedReliability = { retryLimit: 3, autoReconnect: true, failoverEnabled: false,
+    reconnectStrategy: 'fixed', reconnectInitialDelaySec: 2, reconnectMaxDelaySec: 10 };
+  for (const [key, value] of Object.entries(expectedReliability)) {
+    assert.equal(savedReliability[key], value, 'Saved reliability setting: ' + key);
+  }
+  check('可靠性单项修改保存并回读', { settingCount: Object.keys(expectedReliability).length });
 }
 
 const opener = 'summary[aria-label="模型与执行选项"]';
@@ -938,6 +999,9 @@ async function testTurnExecution(accounts, profile, executableContext, blockedPr
   assert.equal(requests.at(-1).account, 'rotated');
   check('跨账号历史需明确授权，拒绝零出站，允许只发送一次', { noRequestBeforeApproval: true, refusedRequests: 0, approvedRequests: 1 });
 
+  // These assertions isolate error presentation and prove no replay for each response.
+  // The five-reconnect policy has separate coverage in model-recovery-policy.test.mjs.
+  await updateSandboxConnection({ retryLimit: 0 });
   const failures = [];
   for (const [code, label] of [[401, '服务授权'], [404, '接口或模型未找到'], [429, '配额或限流'], [502, '送达或完成状态未知'], [503, '送达或完成状态未知']]) {
     await newManualMain();
@@ -954,7 +1018,9 @@ async function testTurnExecution(accounts, profile, executableContext, blockedPr
   const startPartial = requests.length;
   await sendTurn('回环流中断');
   const failed = await settleDetails('未完成');
-  assert.match(failed, /送达或完成状态未知/);
+  assert.match(failed, /响应流中断/);
+  assert.match(failed, /响应未完成/);
+  assert.match(failed, /已收响应头/);
   assert.match(await textOf(lastReply), new RegExp(partialText));
   assert.equal(requests.length, startPartial + 1);
   check('401、404、429、502、503 及中断流均不自动重发，保留已收正文', { failures, attemptsPerCase: 1, keptPartial: true });
@@ -984,7 +1050,7 @@ async function testTurnExecution(accounts, profile, executableContext, blockedPr
     return quick && { client: pane.clientWidth, scroll: pane.scrollWidth, scale: devicePixelRatio,
       targetAccessible: [...quick.querySelectorAll('button')].every(item => !item.disabled) };
   }), 'Narrow collaboration picker');
-  assert.equal(quickLayout.scale, 1.25);
+  assert.ok(Math.abs(quickLayout.scale - 1.25) < 1e-6, 'Device scale factor is 1.25 within Chromium float precision');
   assert.ok(quickLayout.targetAccessible && quickLayout.scroll <= quickLayout.client + 1);
   await key('Escape', 27);
   await page.command('Emulation.clearDeviceMetricsOverride');
@@ -1132,7 +1198,7 @@ async function testRoleCollaboration(accounts, profile, executableContext, works
         const panel = document.querySelector('.mc-chooser');
         return { client: panel.clientWidth, scroll: panel.scrollWidth, scale: devicePixelRatio };
       });
-      assert.equal(layout.scale, 1.25);
+      assert.ok(Math.abs(layout.scale - 1.25) < 1e-6, 'Device scale factor is 1.25 within Chromium float precision');
       assert.ok(layout.scroll <= layout.client + 1, JSON.stringify(layout));
       const shot = await page.command('Page.captureScreenshot', { format: 'png' });
       await fs.writeFile(path.join(output, 'roles-composer.png'), Buffer.from(shot.data, 'base64'), { flag: 'wx' });
@@ -1499,7 +1565,7 @@ async function testDiagnosticsAndLayout(primary, secondary) {
   assert.equal(layout.theme, 'dark');
   assert.notEqual(layout.color, light.color);
   assert.equal(layout.width, 960);
-  assert.equal(layout.scale, 1.25);
+  assert.ok(Math.abs(layout.scale - 1.25) < 1e-6, 'Device scale factor is 1.25 within Chromium float precision');
   assert.ok(layout.reducedMotion);
   assert.ok(layout.contrast >= 4.5, 'Default button text contrast: ' + layout.contrast);
   assert.ok(layout.panelScroll <= layout.panelClient + 2 && layout.headerScroll <= layout.headerClient + 2);
@@ -1605,7 +1671,7 @@ async function testComposerDialogLayout(baseUrl) {
       theme: document.querySelector('.reference-shell').dataset.theme };
   }, summary);
   assert.deepEqual(layout.viewport, [520, 620]);
-  assert.equal(layout.scale, 1.25);
+  assert.ok(Math.abs(layout.scale - 1.25) < 1e-6, 'Device scale factor is 1.25 within Chromium float precision');
   assert.equal(layout.theme, 'dark');
   assert.equal(layout.alias, alias);
   assert.ok(layout.lines > 1 && layout.textInside && layout.scroll <= layout.client + 1, JSON.stringify(layout));
@@ -1728,6 +1794,9 @@ async function main() {
     await backToChat();
     assert.doesNotMatch(await fs.readFile(path.join(profile, 'model-connection.json'), 'utf8'), /fixture-account/);
     check('退出重开后模型、路由、密钥版本和高级参数一致', { cleanExit: true, plaintextKeyOnDisk: false });
+    const reliabilityKeys = Object.keys({ ...RELIABILITY_DEFAULTS, ...EXECUTION_FIELDS });
+    for (const key of reliabilityKeys) assert.equal(reopened[key], before[key], 'Reliability setting persisted after restart: ' + key);
+    check('可靠性参数退出重开后保持一致', { settingCount: reliabilityKeys.length });
     await testChat(accounts.secondary, workspace);
     await testRoutedChats();
     await testDiagnosticsAndLayout(accounts.primary, accounts.secondary);
@@ -1738,6 +1807,8 @@ async function main() {
     report.status = 'passed';
   } catch (error) {
     report.status = 'failed';
+    report.failureType = typeof error?.name === 'string' ? error.name : 'Error';
+    report.failureCode = typeof error?.code === 'string' && /^[A-Z0-9_]{1,80}$/.test(error.code) ? error.code : undefined;
     report.error = error.stack;
     if (page) {
       report.uiState = await render(() => ({
@@ -1770,7 +1841,30 @@ async function main() {
     } else {
       report.isolatedProfile = profile;
     }
-    await fs.writeFile(path.join(output, 'report.json'), JSON.stringify(report, null, 2) + '\n', { flag: 'wx' });
+    const safeReport = {
+      schema: 'scodex-model-center-ui-report-v1',
+      status: report.status ?? 'unknown',
+      version: report.version,
+      platform: report.platform,
+      arch: report.arch,
+      execution: report.execution,
+      scope: report.scope,
+      checks: report.checks.map(({ name, passed, detail }) => ({
+        name,
+        passed: passed === true,
+        ...(Number.isSafeInteger(detail?.settingCount) && detail.settingCount >= 0 ? { settingCount: detail.settingCount } : {}),
+      })),
+      proxyAttempts: { allowed: proxyAttempts.allowed, blocked: proxyAttempts.blocked },
+      fixtureFailed: Boolean(report.fixtureError),
+      proxyFailed: Boolean(report.proxyError),
+      failureType: report.failureType,
+      failureCode: report.failureCode,
+      exitCode: report.exitCode,
+      applicationExited: !application || application.exitCode !== null,
+      cleanupFailed: Boolean(report.cleanupError),
+      exitFailed: Boolean(report.exitError),
+    };
+    await fs.writeFile(path.join(output, 'report.json'), JSON.stringify(safeReport, null, 2) + '\n', { flag: 'wx' });
   }
 }
 

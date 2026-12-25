@@ -34,7 +34,7 @@ test('HTTP 524 remains explicitly retryable when automatic retries are disabled'
   assert.equal(calls, 1);
 });
 
-test('configured retry counts remain honored without an application ceiling for HTTP 503', async () => {
+test('legacy low-level calls honor direct retry budgets for HTTP 503', async () => {
   for (const [limit, expected] of [[0, 1], [1, 2], [2, 3], [6, 7], [8, 9]]) {
     let calls = 0;
     await assert.rejects(task({ connection: { ...connection, retryLimit: limit }, fetchImpl: async () => {
@@ -42,9 +42,21 @@ test('configured retry counts remain honored without an application ceiling for 
     } }), /HTTP 503/);
     assert.equal(calls, expected);
   }
-  assert.equal(normalizeConnection(DEFAULT_CONNECTION).retryLimit, 6);
-  for (let limit = 0; limit <= 6; limit++) assert.equal(normalizeConnection({ ...DEFAULT_CONNECTION, retryLimit: limit }).retryLimit, limit);
-  assert.equal(normalizeConnection({ ...DEFAULT_CONNECTION, retryLimit: 999 }).retryLimit, 999);
+});
+
+test('saved desktop connections enforce at most five recoveries after the initial HTTP 503', async () => {
+  assert.equal(normalizeConnection(DEFAULT_CONNECTION).retryLimit, 5);
+  for (let limit = 0; limit <= 5; limit++) assert.equal(normalizeConnection({ ...DEFAULT_CONNECTION, retryLimit: limit }).retryLimit, limit);
+  assert.equal(normalizeConnection({ ...DEFAULT_CONNECTION, retryLimit: 6 }).retryLimit, 5);
+  assert.equal(normalizeConnection({ ...DEFAULT_CONNECTION, retryLimit: 999 }).retryLimit, 5);
+
+  const { retryLimit } = normalizeConnection({ ...DEFAULT_CONNECTION, retryLimit: 6 });
+  let calls = 0;
+  await assert.rejects(task({ connection: { ...connection, retryLimit }, fetchImpl: async () => {
+    calls++;
+    return new Response('', { status: 503 });
+  } }), /HTTP 503/);
+  assert.equal(calls, 6);
 });
 
 test('authentication, other statuses, and unidentified or invalid responses never retry', async () => {
@@ -133,8 +145,8 @@ test('disabled retries still report an interrupted sample as resumable', async (
     },
   }), { retryable: true, resumable: true });
   assert.equal(calls, 1);
-  assert.equal(partials.at(-1), '');
-  assert.ok(events.some(event => event.type === 'replace-content' && event.text === ''));
+  assert.equal(partials.at(-1), '临时正文');
+  assert.ok(!events.some(event => event.type === 'replace-content' && event.text === ''));
 });
 
 test('network recovery blocks a completed command followed by a separate file write', async () => {
@@ -175,7 +187,7 @@ test('header, chunk and SSE idle watchdogs retry without restarting the task', a
   for (const [code, timeout, stall] of [
     ['MODEL_HEADERS_TIMEOUT', { headersMs: 20 }, () => new Promise(() => {})],
     ['MODEL_CHUNK_TIMEOUT', { chunkMs: 20 }, () => new Response(new ReadableStream(), { headers: { 'content-type': 'application/json' } })],
-    ['MODEL_SSE_IDLE', { sseIdleMs: 20 }, () => new Response(new ReadableStream(), { headers: { 'content-type': 'text/event-stream' } })],
+    ['MODEL_SSE_IDLE', { initialSseIdleMs: 20, sseIdleMs: 20 }, () => new Response(new ReadableStream(), { headers: { 'content-type': 'text/event-stream' } })],
   ]) {
     const events = [];
     let calls = 0;

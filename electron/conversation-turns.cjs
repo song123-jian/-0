@@ -1,19 +1,32 @@
+const { classifyOperationEffect, successfulWrite } = require('./tool-effects.cjs');
+
 // Both renderers and the detached-window bridge use the same transcript rules.
 function turnStamp(chat) {
   const messages = chat.messages || [];
   return JSON.stringify([chat.id, messages.length, messages.at(-1)?.id]);
 }
 
+function hasUncertainOrMutatingEvidence(message) {
+  return (message?.operations || []).some(operation => operation?.status === 'succeeded'
+    && (successfulWrite(operation) || classifyOperationEffect(operation) === 'unknown'));
+}
+function shouldPreferContinuation(message) {
+  const uncertainFailure = /(?:HTTP\s*5\d\d|结果未确认|响应流中断|未自动重发)/u.test(String(message?.error || ''));
+  return Boolean(message?.resumable || message?.cancelled || uncertainFailure || hasUncertainOrMutatingEvidence(message));
+}
 function turnActions(chat) {
   const messages = chat?.messages || [];
-  const index = messages.findLastIndex(message => message.role === 'user' && !message.steering && !message.contextAction);
+  const index = messages.findLastIndex(message => message.role === 'user' && !message.steering && !message.contextAction && !message.resumeCommand);
   const last = messages.findLast(message => !message.contextAction && !message.steering);
   const queueItemId = messages[index]?.queueItemId;
   const awaitingQueue = queueItemId && chat.queuedMessages?.some(item => item.id === queueItemId);
   if (awaitingQueue) return { index };
+  const failedOrStopped = index >= 0 && last?.role === 'assistant' && !last.pending && (last.error || last.cancelled);
+  const continuationPreferred = failedOrStopped && shouldPreferContinuation(last);
   return {
     index, editMessageId: messages[index]?.id,
-    retryMessageId: index >= 0 && last?.role === 'assistant' && !last.pending && (last.error || last.cancelled) ? last.id : undefined,
+    resumeMessageId: continuationPreferred ? last.id : undefined,
+    retryMessageId: failedOrStopped && !continuationPreferred ? last.id : undefined,
   };
 }
 
@@ -26,6 +39,8 @@ function assertReplayTarget(chat, action) {
   if (action.type === 'edit-message') {
     if (!editMessageId || action.messageId !== editMessageId) throw Error('只能编辑最新的用户消息。');
   } else if (action.type === 'retry-message') {
+    const last = chat.messages.at(-1);
+    if (action.messageId === last?.id && shouldPreferContinuation(last)) throw Error('本轮存在可续接上下文或已执行操作，请使用“继续”，不要重试以免重复执行。');
     if (!retryMessageId || action.messageId !== retryMessageId) throw Error('只能重试最新一轮失败或停止的回答。');
   } else throw Error('不支持此消息操作。');
   return index;
@@ -39,6 +54,8 @@ function needsFolderReattachment(user, messages = []) {
 }
 
 function prepareTurnReplay(chat, action) {
+  const latestUserIndex = (chat?.messages || []).findLastIndex(message => message.role === 'user' && !message.steering && !message.contextAction && !message.resumeCommand);
+  if (action.type === 'retry-message' && latestUserIndex >= 0 && needsFolderReattachment(chat.messages[latestUserIndex], chat.messages)) throw Error(FOLDER_REPLAY_MESSAGE);
   const index = assertReplayTarget(chat, action);
   const user = structuredClone(chat.messages[index]);
   if (needsFolderReattachment(user, chat.messages)) throw Error(FOLDER_REPLAY_MESSAGE);
@@ -88,4 +105,4 @@ function cloneHistoricalMessages(messages, chatId) {
   });
 }
 
-module.exports = { turnStamp, turnActions, assertReplayTarget, prepareTurnReplay, needsFolderReattachment, FOLDER_REPLAY_MESSAGE, isForkableAnswer, cloneHistoricalMessages };
+module.exports = { turnStamp, turnActions, assertReplayTarget, prepareTurnReplay, needsFolderReattachment, FOLDER_REPLAY_MESSAGE, isForkableAnswer, cloneHistoricalMessages, hasUncertainOrMutatingEvidence, shouldPreferContinuation };

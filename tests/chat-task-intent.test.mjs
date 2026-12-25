@@ -19,7 +19,7 @@ test('a natural-language request for a full optimization plan stays read-only ev
   assert.equal(resolvePlanTurn(request.content, 'code', []).kind, 'plan');
 });
 
-for (const [prompt, scope] of [[approval, ''], ['**确认** 1-9实施授权', '1-9'], ['仅执行第1步', '第1步'], [IMPLEMENT_PLAN_PROMPT, '']]) {
+for (const [prompt, scope] of [[approval, ''], ['全部确认，按照以上12步开始实施', ''], ['**确认** 1-9实施授权', '1-9'], ['仅执行第1步', '第1步'], [IMPLEMENT_PLAN_PROMPT, '']]) {
   test('automatic planning mode honors explicit approval and its scope ' + prompt, () => {
     assert.equal(inferWorkMode(prompt), 'code');
     const turn = resolve(prompt);

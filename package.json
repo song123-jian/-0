@@ -1,6 +1,6 @@
 {
   "name": "scodex-workbench",
-  "version": "1.3.228",
+  "version": "1.3.236",
   "private": true,
   "type": "module",
   "main": "electron/main.cjs",
@@ -88,12 +88,19 @@
       {
         "from": "resources/local-model-runtime",
         "to": "local-model",
-        "filter": ["llama-server.exe", "*.dll", "LICENSE-*"]
+        "filter": [
+          "llama-server.exe",
+          "*.dll",
+          "LICENSE-*"
+        ]
       },
       {
         "from": "resources/windows-command-sandbox",
         "to": "windows-command-sandbox",
-        "filter": ["wxc-exec.exe", "LICENSE-mxc.md"]
+        "filter": [
+          "wxc-exec.exe",
+          "LICENSE-mxc.md"
+        ]
       },
       {
         "from": "resources/workspace-tools-bundle",
@@ -108,7 +115,9 @@
     ],
     "win": {
       "icon": "build/icon.ico",
-      "signExts": ["!wxc-exec.exe"],
+      "signExts": [
+        "!wxc-exec.exe"
+      ],
       "target": [
         {
           "target": "portable",

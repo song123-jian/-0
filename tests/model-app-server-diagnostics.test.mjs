@@ -11,7 +11,11 @@ const require = createRequire(import.meta.url);
 const { createModelConnection } = require('../electron/model-connection.cjs');
 const { createModelCapabilityStore } = require('../electron/model-capability-store.cjs');
 const { runAppServerTask } = require('../electron/app-server-engine.cjs');
-const executable = process.env.SCODEX_TEST_APP_SERVER?.trim() || fileURLToPath(new URL('../../bin/codex.exe', import.meta.url));
+const { checkAppServerExecutable, resolveAppServerExecutable } = require('./app-server-test-entry.cjs');
+const projectRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
+const executable = resolveAppServerExecutable({ env: process.env, projectRoot });
+// Fail before test cleanup hooks or the first fixture turn if the native CLI cannot start.
+checkAppServerExecutable(executable);
 const address = 'http://127.0.0.1:49712/diagnostics/v1';
 const endpoint = address + '/chat/completions';
 const model = 'preview-fixture';

@@ -30,4 +30,15 @@ function requiresToolExecution(prompt, mode, planTurn = null) {
   return /按.{0,40}(?:计划|方案|建议).{0,16}(?:实施|执行|落实)|(?:实施|执行|落实).{0,24}(?:计划|方案|建议)|(?:请|帮我|开始|继续|直接)\s*(?:实施|执行|落实|修复|修改|写入|构建|安装)|(?:修复|修改|实现|实施|落实|新增|删除|写入|保存|创建|构建|打包|安装|替换|运行|执行|优化|调整|更新|修正|改进|开发).{0,48}(?:程序|代码|文件|配置|脚本|功能|版本|包|项目|模块|界面|工作流|测试|错误|异常)|^(?:修复|实施|执行|落实|构建|安装)(?:[。.!！]|$)/u.test(text);
 }
 
-module.exports = { isClearlyReadOnlyRequest, requiresToolExecution };
+// Execution-only requests need real command evidence, not an unrelated file mutation.
+// Ambiguous or mixed requests keep the stronger write requirement.
+function toolActionRequirement(prompt, mode, planTurn = null) {
+  if (!requiresToolExecution(prompt, mode, planTurn) || planTurn?.kind === 'confirmed') return 'write';
+  const text = String(prompt || '').trim();
+  if (isPlanExecutionRequest(text)
+    || /(?:修复|修改|实现|实施|落实|新增|增加|添加|补充|追加|删除|写入|保存|创建|构建|打包|安装|替换|部署|上传|发送|提交|优化|调整|更新|修正|改进|开发|制作|生成|移动|重构)/u.test(text)) return 'write';
+  if (/^(?:(?:请|帮我|麻烦|现在|直接|开始|继续)\s*)*(?:运行|执行)(?:一下)?(?:命令|指令)/u.test(text)) return 'command';
+  return /(?:运行|执行|重跑|复测).{0,32}(?:测试|语法检查|类型检查|回归|核验|校验|验证)/u.test(text) ? 'verify' : 'write';
+}
+
+module.exports = { isClearlyReadOnlyRequest, requiresToolExecution, toolActionRequirement };

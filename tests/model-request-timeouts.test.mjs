@@ -34,7 +34,7 @@ test('progressive complete tool arguments execute exactly once beyond the old-st
 });
 test('heartbeats and empty frames do not replay completed effects', async () => {
   let requests=0,executed=0;
-  await assert.rejects(runModelTask({ connection, messages: [], requestTimeouts: {sseIdleMs:100,totalMs:2000},
+  await assert.rejects(runModelTask({ connection, messages: [], requestTimeouts: {initialSseIdleMs:100,sseIdleMs:100,totalMs:2000},
     tools:[{type:'function',function:{name:'write_file'}}],executeTool:async()=>{executed++;return {ok:true};},
     fetchImpl:async()=>++requests===1?timedResponse([frame({tool_calls:[{index:0,id:'done_1',function:{name:'write_file',arguments:'{}'}}]},'tool_calls')]):timedResponse(Array.from({length:30},()=>': keepalive\n\n'+frame({})),10) }), { code: 'MODEL_SSE_IDLE' });
   assert.equal(executed,1);assert.equal(requests,2);

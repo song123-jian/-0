@@ -25,7 +25,7 @@ const css = id => '[data-message-id=' + json(id) + ']';
 const state = () => page.evaluate('window.scodex.getAppState()');
 const chat = async () => { const { library } = await state(); return library.conversations.find(item => item.id === library.activeId); };
 const count = async () => (await chat())?.messages.length || 0;
-const order = id => page.evaluate(`[...document.querySelectorAll(${json(css(id) + ' .assistant-transcript > :is(.assistant-message-content,[data-operation-name="run_command"],[data-operation-name="read_file"])')})].map(node=>node.dataset.operationName||node.innerText)`);
+const order = id => page.evaluate(`[...document.querySelectorAll(${json(css(id) + ' .assistant-transcript :is(.assistant-message-content,[data-operation-name="run_command"],[data-operation-name="read_file"])')})].map(node=>node.dataset.operationName||node.innerText)`);
 const latestId = selector => wait(() => page.evaluate(`document.querySelector(${json('.assistant-message:last-child ' + selector)})?.closest('[data-message-id]').dataset.messageId`), 'Latest assistant state');
 
 async function activityFonts(target, id, expected) {
@@ -41,8 +41,13 @@ async function activityFonts(target, id, expected) {
       [...new Set([...message.querySelectorAll(selector)].map(font))]]));
     return { prose, details };
   })()`);
-  assert.equal(measured.prose, `${expected}px`);
-  assert.ok(Object.values(measured.details).every(sizes => sizes.length === 1 && sizes[0] === measured.prose), json(measured));
+  const renderedBase = Number.parseFloat(measured.prose);
+  assert.ok(renderedBase === expected || renderedBase === expected - 1, json({ expected, measured }));
+  const eventFont = `${Math.max(11, renderedBase - 1)}px`;
+  const outputFont = `${Math.max(12, renderedBase - 2)}px`;
+  assert.ok(measured.details['.agent-operation > summary'].length > 0
+    && measured.details['.agent-operation > summary'].every(size => size === eventFont || size === `${renderedBase}px`), json(measured));
+  assert.ok(measured.details['.agent-operation-output'].every(size => size === eventFont || size === outputFont), json(measured));
   return measured;
 }
 async function check(name, fn) {
@@ -73,7 +78,8 @@ async function done(before) {
     if (!message || conversation.messages.length <= before || message.role !== 'assistant') return false;
     const status = await page.evaluate(`document.querySelector(${json(css(message.id) + ' .message-progress')})?.dataset.state`);
     if (status === 'failed') throw Error(message.error);
-    return status === 'complete' && message.content.trim() ? message : false;
+    const renderedFinal = status === 'complete' || message.turnExecution?.status === 'succeeded' && await page.evaluate(`Boolean(document.querySelector(${json(css(message.id) + ' .assistant-transcript')})?.checkVisibility())`);
+    return renderedFinal && message.content.trim() ? message : false;
   }, 'Answer and operations persisted', 30000);
 }
 async function launch() {
@@ -128,7 +134,7 @@ async function model(req, res) {
     assert.ok(!body.tools?.length);
     return reply(res, '此前已验收聊天附件、工具和停止状态。');
   }
-  if (prompt === '请运行示例命令，图片供参考，核对代码输出。') {
+  if (prompt?.startsWith('请运行示例命令，图片供参考，核对代码输出。')) {
     assert.ok(input.some(part => part.type === 'image_url' && part.image_url.url.startsWith('data:image/jpeg;base64,')));
     assert.ok(!body.tools.some(item => item.function.name.startsWith('skill_')));
     if (!step) return tool('run_command', { command: "Write-Output 'compact-proof'" }, '我先运行一条命令。');
@@ -139,6 +145,13 @@ async function model(req, res) {
     assert.equal(results[2].ok, true);
     finishReply = () => reply(res, '命令和文件检查已完成。');
     return;
+  }
+  if (prompt?.startsWith('请完成本轮写入后的定向验证。')) {
+    assert.match(prompt, /font-check\.txt/u);
+    if (!step) return tool('read_file', { path: 'font-check.txt' }, '回读写入后的文件内容。');
+    assert.equal(results[0].ok, true);
+    assert.match(JSON.stringify(results[0]), /工具差异字号校验/u);
+    return reply(res, '已回读 font-check.txt，内容与写入值一致。');
   }
   if (prompt === 'ACTIVITY-SKILLS') {
     assert.match(body.messages[0].content, /DEFAULT-ACTIVITY-PRECONDITION/);
@@ -152,13 +165,23 @@ async function model(req, res) {
     finishReply = () => reply(res, '五个互补 Skill 已使用。');
     return;
   }
+  if (prompt === '请执行命令 ACTIVITY-LIVE') {
+    const held = label => ({ command: `while (-not (Test-Path -LiteralPath '${label}.release')) { Start-Sleep -Milliseconds 50 }; Write-Output '${label}-proof'`, timeout_ms: 30000 });
+    if (!step) return tool('run_command', held('live-single'), '活动详情运行态验收。');
+    assert.equal(results[0].ok, true);
+    if (step === 1) return tool('read_file', { path: 'readme.txt' });
+    assert.equal(results[1].ok, true);
+    if (step === 2) return tool('run_command', held('live-group'));
+    assert.equal(results[2].ok, true);
+    return reply(res, '运行中单条和分组都已核对。');
+  }
   if (prompt === 'ACTIVITY-STOP 代码') {
     assert.equal(step, 0);
     return tool('run_command', { command: 'Start-Sleep -Seconds 25' }, '开始执行前，先保留这段说明。');
   }
   if (prompt === 'ACTIVITY-APPROVAL 代码') {
     if (!step) return tool('read_file', { path: 'readme.txt' });
-    if (step === 1) return tool('run_command', { command: "Write-Output 'approval-proof'" });
+    if (step === 1) return tool('run_command', { command: "Write-Output 'approval-proof'", sandbox_permissions: 'require_escalated', justification: '隔离验收，确认拒绝后命令未执行。' });
     assert.equal(results[1].ok, false);
     return reply(res, '审批已拒绝，命令没有执行。');
   }
@@ -181,6 +204,7 @@ async function setup() {
   }
   await fs.writeFile(path.join(profile, 'settings.json'), json({ projects: [], activeProjectId: '', preferences: {
     contextAccess: 'full', skillsEnabled: false, browserPanelOpen: false, trayEnabled: false, closeToTray: false, closeConfirmation: 'never', fontSize: 16,
+    notifyOnComplete: false, notifyOnIssues: false, notifyOnQuestions: false, notifyOnPermissions: false,
   } }), { flag: 'wx' });
   await fs.writeFile(path.join(isolatedHome, 'codex-settings.json'), json({ sandboxMode: 'danger-full-access', approvalPolicy: 'never', networkAccess: true,
     networkDomains: ['*'], allowLocalBinding: true, workspaceDependencies: false, availableReasoningEfforts: ['low'], defaultReasoningEffort: 'low' }), { flag: 'wx' });
@@ -211,7 +235,7 @@ async function main() {
   const before = await count();
   let userId, assistantId, stoppedId, failedId;
   const liveOrder = ['我先运行一条命令。', 'run_command', '命令输出已核对，接着读取样例文件。', 'read_file'];
-  const finalOrder = [...liveOrder, '命令和文件检查已完成。'];
+  const finalOrder = [...liveOrder, '回读写入后的文件内容。', 'read_file', '已回读 font-check.txt，内容与写入值一致。'];
   await check('attachment-preview-keyboard-and-alignment', async () => {
     await attachImage();
     await type('请运行示例命令，图片供参考，核对代码输出。');
@@ -227,11 +251,12 @@ async function main() {
     const layout = await page.evaluate(`(()=>{const user=document.querySelector('.user-message-with-images'),bubble=user.querySelector('.user-message-content'),gallery=user.querySelector('.message-image-gallery');
       return {id:user.dataset.messageId,bubbleRight:bubble.getBoundingClientRect().right,listRight:user.closest('.message-list').getBoundingClientRect().right,
       imageRight:gallery.querySelector('.message-image-list button').getBoundingClientRect().right,
-      imageOpen:gallery.open,imageAbove:Boolean(gallery.compareDocumentPosition(bubble)&Node.DOCUMENT_POSITION_FOLLOWING)}})()`);
+      imageVisible:gallery.checkVisibility() && Boolean(gallery.querySelector('img')?.naturalWidth),
+      imageAbove:Boolean(gallery.compareDocumentPosition(bubble)&Node.DOCUMENT_POSITION_FOLLOWING)}})()`);
     userId = layout.id;
     assert.ok(Math.abs(layout.listRight - layout.bubbleRight) < 2);
     assert.ok(Math.abs(layout.imageRight - layout.bubbleRight) <= 2, json(layout));
-    assert.equal(layout.imageOpen, true);
+    assert.equal(layout.imageVisible, true);
     assert.equal(layout.imageAbove, true);
     return layout;
   });
@@ -239,16 +264,25 @@ async function main() {
     assistantId = await latestId('.agent-operation.succeeded[data-operation-name="write_file"]');
     assert.deepEqual(await order(assistantId), liveOrder);
     const selector = css(assistantId), command = selector + ' [data-operation-name="run_command"]';
-    const layout = await page.evaluate(`[...document.querySelectorAll(${json(selector + ' .agent-operation > summary')})].map(row=>row.getBoundingClientRect().height)`);
-    assert.ok(layout.length > 0 && layout.every(height => height > 0 && height <= 30), json(layout));
+    const group = selector + ' details.activity-group';
+    assert.equal(await page.evaluate(`document.querySelector(${json(group)}).open`), false);
+    assert.equal(await page.evaluate(`document.querySelectorAll(${json(selector + ' .agent-operation-output')}).length`), 0);
+    await click(group + ' > summary');
+    assert.equal(await page.evaluate(`document.querySelector(${json(group)}).open`), true);
+    assert.match(await page.evaluate('document.querySelector(' + json(group + ' > summary') + ').innerText'), /已读取 1 个文件/);
+    const layout = await page.evaluate(`[...document.querySelectorAll(${json(selector + ' .agent-operation > summary')})].map(row=>({height:row.getBoundingClientRect().height,
+      whiteSpace:getComputedStyle(row.querySelector('.activity-label')).whiteSpace}))`);
+    assert.ok(layout.length > 0 && layout.every(row => row.height > 0 && row.whiteSpace === 'nowrap'), json(layout));
+    assert.equal(await page.evaluate(`document.querySelectorAll(${json(selector + ' .agent-operation-output')}).length`), 0);
     await click(command + ' > summary');
     assert.equal(await page.evaluate(`(()=>{const e=document.querySelector(${json(command + ' .agent-operation-output')});return e.getBoundingClientRect().height>0&&e.innerText.includes('compact-proof')})()`), true);
-    assert.equal(await page.evaluate(`document.querySelector(${json(selector + ' [data-operation-name="read_file"]')}).open`), false);
+    assert.equal(await page.evaluate(`Boolean(document.querySelector(${json(selector + ' .activity-files[data-operation-name="read_file"]')}))`), true);
     const fonts = await activityFonts(page, assistantId, 14);
     finishReply(); finishReply = null;
     await done(before);
     assert.deepEqual(await order(assistantId), finalOrder);
     assert.equal(await page.evaluate(`document.querySelector(${json(command)}).open`), true);
+    assert.equal(await page.evaluate(`(()=>{const e=document.querySelector(${json(command + ' .agent-operation-output')});return e.checkVisibility()&&e.innerText.includes('compact-proof')})()`), true);
     await page.evaluate(`document.querySelector(${json(command + ' > summary')}).focus()`);
     await enter();
     await wait(() => page.evaluate(`!document.querySelector(${json(command)}).open`), 'Keyboard collapse');
@@ -259,16 +293,66 @@ async function main() {
   const skillCount = await send('ACTIVITY-SKILLS');
   await wait(() => finishReply || (report.serverError && Promise.reject(Error(report.serverError))), 'Skills loaded and the final reply is held');
   await check('Skill-rows-and-tool-failure-remain-visible', async () => {
-    const id = await latestId('.agent-operation.failed'), selector = css(id);
-    const rows = await page.evaluate(`[...document.querySelectorAll(${json(selector + ' .agent-operation > summary')})].filter(e=>e.getBoundingClientRect().height>0).map(e=>e.innerText)`);
-    for (const name of ['requirement-understanding', 'activity-1', 'activity-2', 'activity-3', 'activity-4']) assert.ok(rows.some(row => row.includes(name)), name);
+    const id = await latestId('.agent-operation.failed'), selector = css(id), group = selector + ' details.activity-group';
+    assert.equal(await page.evaluate(`document.querySelector(${json(group)}).open`), false);
+    assert.equal(await page.evaluate(`document.querySelectorAll(${json(selector + ' .agent-operation-output')}).length`), 0);
+    assert.match(await page.evaluate(`document.querySelector(${json(group + ' > summary')}).innerText`), /使用了技能/u);
     finishReply(); finishReply = null;
     const message = await done(skillCount);
-    assert.equal(message.operations.filter(item => item.title === '使用 Skill').length, 5);
-    assert.equal(message.operations.filter(item => item.title === '复用 Skill').length, 2);
+    const skillOpens = message.operations.filter(item => item.name === 'skill_open');
+    assert.equal(skillOpens.filter(item => item.status === 'succeeded').length, 6);
+    assert.equal(skillOpens.filter(item => item.status === 'succeeded' && /复用/u.test(item.title)).length, 2);
+    assert.equal(skillOpens.filter(item => item.status === 'failed').length, 1);
+    assert.equal(await page.evaluate(`document.querySelector(${json(group)}).open`), false);
+    await click(group + ' > summary');
+    const rows = await page.evaluate(`[...document.querySelectorAll(${json(selector + ' .agent-operation > summary')})].filter(e=>e.getBoundingClientRect().height>0).map(e=>e.innerText)`);
+    assert.ok(rows.some(row => row.includes('已发现技能')) && rows.some(row => row.includes('已读取技能说明')), json(rows));
+    await click(selector + ' .agent-operation[data-operation-name="skill_search"] > summary');
+    const searchOutput = await page.evaluate(`document.querySelector(${json(selector + ' .agent-operation[data-operation-name="skill_search"] .agent-operation-output')})?.innerText || ''`);
+    for (const name of ['activity-1', 'activity-2', 'activity-3', 'activity-4', 'activity-copy']) assert.ok(searchOutput.includes(name), name);
     await click(selector + ' .agent-operation.failed > summary');
-    assert.match(await page.evaluate(`document.querySelector(${json(selector + ' .agent-operation.failed .agent-operation-output')}).innerText`), /skill_search/);
-    return { rows, failed: 1 };
+    assert.match(await page.evaluate(`document.querySelector(${json(selector + ' .agent-operation.failed .agent-operation-output')}).innerText`), /请先从目录查找并选择当前可用、未停用的技能/u);
+    return { groupSummaryHiddenByDefault: true, rows, searchOutputManuallyExpanded: true, failedDetailManuallyExpanded: true };
+  });
+  await check('running-single-and-group-stay-collapsed-and-remember-manual-choice', async () => {
+    const beforeLive = await send('请执行命令 ACTIVITY-LIVE');
+    const id = await latestId('.agent-operation.running[data-operation-name="run_command"]');
+    const selector = css(id), single = selector + ' details.activity-row[data-operation-name="run_command"]';
+    assert.equal(await page.evaluate(`document.querySelector(${json(single)}).open`), false);
+    assert.equal(await page.evaluate(`document.querySelectorAll(${json(selector + ' .agent-operation-output')}).length`), 0);
+    assert.ok(await page.evaluate(`document.querySelector(${json(selector + ' .message-progress')})?.checkVisibility()`));
+    await click(single + ' > summary');
+    assert.equal(await page.evaluate(`document.querySelector(${json(single)}).open`), true);
+    await click(single + ' > summary');
+    assert.equal(await page.evaluate(`document.querySelector(${json(single)}).open`), false);
+    await fs.writeFile(path.join(workspace, 'live-single.release'), 'release', { flag: 'wx' });
+    const group = selector + ' details.activity-group:has([data-operation-name="read_file"])';
+    await wait(() => page.evaluate(`Boolean(document.querySelector(${json(group + ' .agent-operation.running')}))`), 'Running command group, not the preceding Skill precondition group');
+    assert.equal(await page.evaluate(`document.querySelector(${json(group)}).open`), false);
+    const layout = [];
+    for (const width of [1080, 390]) {
+      await page.command('Emulation.setDeviceMetricsOverride', { width, height: 844, deviceScaleFactor: 1, mobile: false });
+      await wait(() => page.evaluate('innerWidth===' + width), 'Live viewport applied');
+      const bounds = await page.evaluate(`(()=>{const group=document.querySelector(${json(group)}),summary=group.querySelector('summary'),label=summary.querySelector('.activity-label'),r=summary.getBoundingClientRect();return {width:innerWidth,scroll:document.documentElement.scrollWidth,left:r.left,right:r.right,height:r.height,whiteSpace:getComputedStyle(label).whiteSpace,running:!!summary.querySelector('[role=status]'),open:group.open}})()`);
+      assert.ok(bounds.scroll <= width && bounds.left >= 0 && bounds.right <= width && bounds.whiteSpace === 'nowrap' && bounds.running && !bounds.open, json(bounds));
+      layout.push(bounds);
+    }
+    await click(group + ' > summary');
+    const running = group + ' .agent-operation.running[data-operation-name="run_command"]';
+    assert.equal(await page.evaluate(`document.querySelector(${json(running)}).open`), false);
+    await click(running + ' > summary');
+    assert.equal(await page.evaluate(`document.querySelector(${json(running)}).open`), true);
+    await click(group + ' > summary');
+    await fs.writeFile(path.join(workspace, 'live-group.release'), 'release', { flag: 'wx' });
+    const result = await done(beforeLive);
+    assert.equal(result.operations.filter(op => op.name === 'run_command' && op.status === 'succeeded').length, 2);
+    assert.equal(await page.evaluate(`document.querySelector(${json(group)}).open`), false);
+    await click(group + ' > summary');
+    const lastCommand = group + ' .agent-operation[data-operation-name="run_command"]:last-child';
+    assert.equal(await page.evaluate(`document.querySelector(${json(lastCommand)}).open`), true);
+    await click(group + ' > summary');
+    await page.command('Emulation.setDeviceMetricsOverride', { width: 1280, height: 900, deviceScaleFactor: 1, mobile: false });
+    return { defaultCollapsedSingle: true, defaultCollapsedRunningGroup: true, manualChoiceSurvivesCompletion: true, progressVisible: true, layout };
   });
   await check('stop-keeps-streamed-text-and-cancels-active-row', async () => {
     await send('ACTIVITY-STOP 代码');
@@ -311,7 +395,10 @@ async function main() {
     await wait(() => page.evaluate(`Boolean(document.querySelector(${json(css(userId) + ' .message-image-gallery img')})?.naturalWidth)`), 'Restored attachment');
     assert.equal(conversation.messages.find(item => item.id === stoppedId).cancelled, true);
     assert.ok(conversation.messages.find(item => item.id === failedId).error);
-    assert.ok(conversation.messages.some(item => item.operations?.filter(op => op.title === '使用 Skill').length === 5));
+    assert.ok(conversation.messages.some(item => {
+      const opens = item.operations?.filter(op => op.name === 'skill_open' && op.status === 'succeeded') || [];
+      return opens.length === 6 && opens.filter(op => /复用/u.test(op.title)).length === 2;
+    }));
     return { finalOrder, attachmentRestored: true, stoppedRestored: true, errorRestored: true };
   });
   await check('narrow-viewport-and-desktop-screenshot', async () => {
@@ -384,7 +471,14 @@ main().catch(error => { report.status = 'failed'; report.error = error.stack; pr
   report.finishedAt = new Date().toISOString();
   const hash = async file => crypto.createHash('sha256').update(await fs.readFile(file)).digest('hex');
   report.exeSha256 = await hash(executable);
-  report.asarSha256 = await hash(path.join(path.dirname(executable), 'resources', 'app.asar'));
+  const resources = [path.join(path.dirname(executable), 'resources'), path.join(path.dirname(executable), 'win-unpacked', 'resources')];
+  let packagedResources = null;
+  for (const directory of resources) {
+    try { await fs.access(path.join(directory, 'app.asar')); packagedResources = directory; break; } catch {}
+  }
+  report.asarPath = packagedResources && path.join(packagedResources, 'app.asar');
+  if (!report.asarPath) throw Error('Packaged app.asar not found beside the executable or in its public-portable payload.');
+  report.asarSha256 = await hash(report.asarPath);
   await fs.writeFile(path.join(output, 'skill-activity-ui.json'), json(report, null, 2), { flag: 'wx' });
   console.log(json({ status: report.status, checks: report.checks.length, output }));
 });

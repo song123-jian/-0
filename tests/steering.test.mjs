@@ -177,6 +177,46 @@ test('runtime injects steering at the next model request boundary and acknowledg
   assert.deepEqual(events.filter(event => event.type === 'steering-accepted').map(event => event.steeringId), ['s1']);
 });
 
+test('a running supplement asks the model to update an existing plan before continuing', async () => {
+  const queue = createSteeringQueue(), requests = [], events = [], plans = [];
+  const originalPlan = [
+    { text: '已完成的核对', status: 'completed' },
+    { text: '继续实施现有功能', status: 'in_progress' },
+  ];
+  const revisedPlan = [
+    originalPlan[0],
+    { text: '先把补充要求纳入当前计划', status: 'in_progress' },
+    { text: '继续实施并按补充要求验收', status: 'pending' },
+  ];
+  const result = await runModelTask({
+    connection: { endpoint: 'http://fixture/v1/chat/completions', model: 'fixture', apiKey: 'fixture' },
+    messages: [{ role: 'user', content: '执行原任务' }],
+    takeSteering: () => queue.drain(),
+    emit: event => events.push(event),
+    tools: [{ type: 'function', function: { name: 'update_plan', parameters: { type: 'object' } } }],
+    executeTool: async (_name, args) => {
+      plans.push(args.steps);
+      if (plans.length === 1) queue.enqueue({ id: 'plan-amendment', text: '补充要求：先纳入任务计划，再继续实施' });
+      return { ok: true, plan: args.steps, activity: { title: '更新计划', plan: args.steps } };
+    },
+    fetchImpl: async (_url, input) => {
+      requests.push(JSON.parse(input.body));
+      const call = steps => ({ tool_calls: [{ index: 0, id: `plan-${requests.length}`, type: 'function',
+        function: { name: 'update_plan', arguments: JSON.stringify({ steps }) } }] });
+      return stream(requests.length === 1 ? [call(originalPlan)] : requests.length === 2 ? [call(revisedPlan)] : [{ content: '计划已更新，继续执行。' }]);
+    },
+  });
+
+  assert.equal(result.text, '计划已更新，继续执行。');
+  assert.equal(requests.length, 3);
+  assert.deepEqual(plans, [originalPlan, revisedPlan]);
+  const followUpMessages = requests[1].messages.filter(message => message.role === 'user');
+  assert.match(JSON.stringify(followUpMessages), /补充要求：先纳入任务计划，再继续实施/);
+  assert.match(JSON.stringify(followUpMessages), /当前任务已有计划/);
+  assert.match(JSON.stringify(followUpMessages), /保留已完成步骤/);
+  assert.equal(requests[1].tools.some(tool => tool.function.name === 'update_plan'), true);
+  assert.deepEqual(events.filter(event => event.type === 'steering-accepted').map(event => event.steeringId), ['plan-amendment']);
+});
 test('a supplement queued during a final text response continues the same task', async () => {
   const queue = createSteeringQueue(), requests = [], events = [];
   const result = await runModelTask({ connection: { endpoint: 'http://fixture/v1/chat/completions', model: 'fixture' },

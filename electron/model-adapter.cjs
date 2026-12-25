@@ -30,14 +30,14 @@ function createModelAdapter(connection, { hasTools = false } = {}) {
       const current = connection.capabilities?.get(connection.endpoint, connection.model);
       if (current && !current.complete) connection.capabilities.record(connection.endpoint, connection.model, { supported: true, efforts: [...current.efforts, effort], complete: false });
     },
-    adapt(error, { allowToolFallback = false } = {}) {
+    adapt(error, { allowToolFallback = false, claim = () => true } = {}) {
       const next = !reasoningAdapted && reasoningAdaptation(error, effort);
-      if (next) {
+      if (next && claim('reasoning')) {
         connection.capabilities?.record(connection.endpoint, connection.model, reasoningSupport(error, effort));
         const from = effort; effort = next.omit ? '' : wireEffort(next.effort); reasoningAdapted = true;
         return { type: 'reasoning', from, to: effort };
       }
-      if (automatic && hasTools && protocol === 'native' && !toolsAdapted && allowToolFallback && rejectsNativeTools(error)) {
+      if (automatic && hasTools && protocol === 'native' && !toolsAdapted && allowToolFallback && rejectsNativeTools(error) && claim('tools')) {
         protocol = 'json'; toolsAdapted = true;
         return { type: 'tools', from: 'native', to: 'json' };
       }

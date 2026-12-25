@@ -1,6 +1,6 @@
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
-const { createHash, randomUUID } = require('node:crypto');
+const { randomUUID } = require('node:crypto');
 const { once } = require('node:events');
 const fs = require('node:fs/promises');
 const http = require('node:http');
@@ -8,6 +8,7 @@ const os = require('node:os');
 const path = require('node:path');
 const { MODEL_MODES, modeField } = require('../electron/model-modes.cjs');
 const { connect, freePort, wait } = require('./agent-workflow-ui.cjs');
+const { hashFile, identifyPackagedElectron } = require('./packaged-electron-evidence.cjs');
 
 const [exe, report, version, ...only] = process.argv.slice(2);
 assert.ok(exe && report && version, 'Usage: node tests/model-network-recovery-ui.cjs <EXE> <report.json> <version> [scenario...]');
@@ -37,7 +38,10 @@ function call(id, name, args) {
 async function run(name, summary) {
   const root = await rootPromise;
   const partialCoverage = name === 'partial-coverage';
-  const restart = name !== 'cancel';
+  const automatic = name === 'stream';
+  const restart = !automatic && name !== 'cancel';
+  const limit = name === 'disabled' ? 0 : automatic || name === 'exhausted' ? 5 : 1;
+  const expectedBeforeResume = 2 + (['headers', 'cancel'].includes(name) ? 0 : limit);
   const fixture = await fs.mkdtemp(path.join(root, 'scodex-network-ui-'));
   const workspace = path.join(fixture, 'workspace'), profile = path.join(fixture, 'profile');
   const file = 'network-' + name + '.txt';
@@ -72,7 +76,7 @@ async function run(name, summary) {
       assert.ok(original >= 0);
       assert.equal(messages[original + 1].tool_call_id, append.id);
       assert.equal(await fs.readFile(path.join(workspace, file), 'utf8'), expectedFile);
-      if (!recovered && order === 2) {
+      if (!recovered && (order === 2 || order <= expectedBeforeResume && (!automatic || order < expectedBeforeResume))) {
         if (name === 'headers') return res.destroy();
         res.writeHead(200, { 'content-type': 'text/event-stream' });
         const incomplete = { ...call('call_incomplete', 'run_command', {}), index: 0 };
@@ -80,6 +84,7 @@ async function run(name, summary) {
         const frame = value => res.write('data: ' + json({ choices: [{ delta: value, finish_reason: null }] }) + '\n\n');
         frame({ content: draft });
         frame({ tool_calls: [incomplete] });
+        if (order > 2) return setTimeout(() => res.destroy(), 120);
         pending = res;
         return;
       }
@@ -100,8 +105,18 @@ async function run(name, summary) {
   const saved = async () => (JSON.parse(await fs.readFile(path.join(profile, 'conversations.json'), 'utf8'))).conversations[0];
   const click = selector => wait(() => page.evaluate('(() => { const el = document.querySelector(' + json(selector)
     + '); if (!el || el.disabled) return false; el.click(); return true; })()'), 'Click ' + selector);
-  const terminal = () => wait(() => page.evaluate('document.querySelector(' + json(assistant + ' .message-progress')
-    + ')?.dataset.state').then(state => ['complete', 'failed', 'cancelled'].includes(state) && state), 'Network recovery terminal state', 30000);
+  const terminal = () => wait(() => page.evaluate(`(() => {
+    const terminal = window.__networkTerminal;
+    if (!terminal) return false;
+    const article = Array.from(document.querySelectorAll(${json(assistant)})).find(node => node.dataset.messageId === terminal.requestId);
+    if (!article) return false;
+    // A successful reply may have no standalone progress row in the current layout.
+    if (terminal.type === 'complete') {
+      return !document.querySelector('[aria-label="停止生成"]') && article.innerText.includes(${json(final)}) && 'complete';
+    }
+    const expected = terminal.type === 'cancelled' ? 'cancelled' : 'failed';
+    return article.querySelector('.message-progress')?.dataset.state === expected && expected;
+  })()`), 'Network recovery terminal state', 65000);
   async function start() {
     const port = await freePort();
     child = spawn(executable, ['--remote-debugging-port=' + port, '--scodex-profile=' + profile, '--user-data-dir=' + profile, '--disable-gpu'], {
@@ -118,9 +133,16 @@ async function run(name, summary) {
     page = connect(socket);
     await wait(() => page.evaluate('Boolean(window.scodex && document.querySelector(".app-shell"))'), 'Renderer ready');
     assert.equal(await page.evaluate('window.scodex.getAppState().then(s => s.version)'), version);
+    const runtime = await identifyPackagedElectron(port, child, executable, profile);
+    if (summary.runtimes.length) assert.equal(runtime.asarSha256, summary.runtimes[0].asarSha256, 'Restart must run the same ASAR');
+    summary.runtimes.push(runtime);
   }
   async function observeRoutes() {
-    await page.evaluate('window.__networkMetrics=[];window.scodex.onChatEvent(e=>{if(e.type==="request-metrics")window.__networkMetrics.push({configuredRoute:e.configuredRoute,executionRoute:e.executionRoute})})');
+    await page.evaluate(`window.__networkMetrics = []; window.__networkTerminal = null;
+      window.scodex.onChatEvent(event => {
+        if (event.type === 'request-metrics') window.__networkMetrics.push({ configuredRoute: event.configuredRoute, executionRoute: event.executionRoute });
+        if (['complete', 'error', 'cancelled'].includes(event.type)) window.__networkTerminal = { type: event.type, requestId: event.requestId };
+      });`);
   }
   async function verifyRoutes() {
     const metrics = await page.evaluate('window.__networkMetrics');
@@ -155,7 +177,7 @@ async function run(name, summary) {
     await start();
     const origin = await page.evaluate('performance.timeOrigin');
     const config = { name: '网络恢复验收', baseUrl: 'http://127.0.0.1:' + server.address().port + '/v1', apiKey: key,
-      model: 'network-fixture', models: ['network-fixture'], toolProtocol: 'native', retryLimit: name === 'disabled' ? 0 : 1,
+      model: 'network-fixture', models: ['network-fixture'], toolProtocol: 'native', retryLimit: limit, reconnectInitialDelaySec: 1, reconnectMaxDelaySec: 1, reconnectStrategy: 'fixed',
       ...Object.fromEntries(MODEL_MODES.map(mode => [modeField(mode.id, 'routeEnabled'), mode.id === 'main'])) };
     if (architecture !== 'current') config.modelArchitectures = { main: { type: architecture, model: config.model, baseUrl: config.baseUrl } };
     await page.evaluate('window.scodex.saveModelConnection(' + json(config) + ')');
@@ -188,13 +210,16 @@ async function run(name, summary) {
     if (partialCoverage) {
       const details = await changeDetails(interrupted);
       assert.match(details.warning, /记录不完整/);
+      assert.match(details.warning, /large\.txt/);
       assert.deepEqual(details.files.map(item => item.path), [file]);
       summary.observed.fileChanges = details;
     }
+    let resumedState = null;
     if (restart) {
       assert.equal(state, 'failed');
-      assert.equal(attempts.length, 2, 'An unknown delivery must not automatically replay');
-      assert.match(interrupted.error, /ERR_.*(?:CLOSED|CHUNKED|RESET|EMPTY_RESPONSE)|响应流提前中断|UND_ERR_SOCKET|未自动重发/);
+      assert.equal(attempts.length, expectedBeforeResume, 'Recovery must honor the safe budget');
+      if (name === 'exhausted') assert.match(interrupted.error, /5\/5/);
+      assert.match(interrupted.error, /响应流中断|ERR_.*(?:CLOSED|CHUNKED|RESET|EMPTY_RESPONSE)|响应流提前中断|UND_ERR_SOCKET|未自动重发/);
       assert.equal(interrupted.resumable, true);
       assert.equal(interrupted.content.includes(draft), name !== 'headers');
       const count = attempts.length;
@@ -205,8 +230,15 @@ async function run(name, summary) {
       assert.equal(attempts.length, count);
       recovered = true;
       await click('[aria-label="接续已停止的任务"]');
-      assert.equal(await terminal(), 'complete', await page.evaluate('document.querySelector(".message-error")?.innerText'));
-      assert.equal(attempts.length, count + 3);
+      resumedState = await terminal();
+      if (partialCoverage) assert.equal(resumedState, 'failed');
+      else assert.equal(resumedState, 'complete', await page.evaluate('document.querySelector(".message-error")?.innerText'));
+      if (!partialCoverage) assert.equal(attempts.length, count + 3);
+      else assert.ok(attempts.length > count, 'Partial coverage must perform a bounded continuation check');
+    } else if (automatic) {
+      assert.equal(state, 'complete', interrupted.error);
+      assert.equal(attempts.length, expectedBeforeResume + 1);
+      assert.equal(interrupted.content.includes(draft), false);
     } else {
       assert.equal(state, 'cancelled');
       assert.equal(attempts.length, 2);
@@ -218,9 +250,20 @@ async function run(name, summary) {
     assert.deepEqual(chat.messages.map(message => message.role), ['user', 'assistant']);
     const reply = chat.messages.at(-1);
     assert.equal(reply.id, interrupted.id);
-    assert.equal(reply.content.includes(draft), name !== 'headers');
+    if (partialCoverage) {
+      assert.equal(resumedState, 'failed');
+      assert.equal(reply.turnExecution?.status, 'failed');
+      assert.equal(reply.delivery?.status, 'partial');
+    }
+    assert.equal(reply.content.includes(draft), !automatic && name !== 'headers');
     const usage = await page.evaluate('window.scodex.getModelUsage(' + json(reply.id) + ')');
     assert.equal(usage.requests, attempts.length);
+    const streams = usage.records.filter(row => row.failureStage === 'stream-interrupted');
+    if (automatic || name === 'exhausted') {
+      assert.equal(streams.length, automatic ? 5 : 6);
+      assert.ok(streams.every(row => row.responseHeadersReceived && row.requestResult === 'incomplete' && Number.isFinite(row.lastChunkMs)));
+      assert.equal(usage.records.filter(row => row.retry).length, 5);
+    }
     assert.equal(reply.turnExecution.usage.requests, usage.requests);
     assert.equal(new Set(usage.records.map(row => row.callId)).size, usage.requests);
     summary.usageCalls = usage.requests;
@@ -266,18 +309,35 @@ async function run(name, summary) {
 
 async function main() {
   const results = [];
+  let executableSha256, asarSha256, failure;
   try {
+    executableSha256 = await hashFile(executable);
     for (const name of only.length ? only : scenarios) {
-      const summary = { name, status: '未测试（已执行，尚未通过验收）' };
+      const summary = { name, status: '未测试（已执行，尚未通过验收）', runtimes: [] };
       results.push(summary);
-      try { await run(name, summary); console.log('PASS ' + name); }
-      catch (error) { summary.failure = error.message; throw error; }
+      try {
+        await run(name, summary);
+        asarSha256 ??= summary.runtimes[0].asarSha256;
+        assert.equal(summary.runtimes[0].asarSha256, asarSha256, 'Scenarios must run the same ASAR');
+        console.log('PASS ' + name);
+      } catch (error) {
+        summary.status = '失败';
+        summary.failure = error.message;
+        throw error;
+      }
     }
-  } finally {
-    const asar = await fs.readFile(path.join(path.dirname(executable), 'resources', 'app.asar'));
-    await fs.writeFile(path.resolve(report), json({ version, executable, asarSha256: createHash('sha256').update(asar).digest('hex'), results }, null, 2),
-      { flag: 'wx' });
+  } catch (error) {
+    failure = error;
   }
+  try {
+    await fs.writeFile(path.resolve(report), json({ version, executable, executableSha256,
+      asarSha256: asarSha256 ?? results.flatMap(result => result.runtimes)[0]?.asarSha256,
+      error: failure?.message, results }, null, 2), { flag: 'wx' });
+  } catch (error) {
+    if (failure) throw new AggregateError([failure, error], 'Scenario failed and its report could not be written');
+    throw error;
+  }
+  if (failure) throw failure;
 }
 
 main().catch(error => { console.error(error); process.exitCode = 1; });

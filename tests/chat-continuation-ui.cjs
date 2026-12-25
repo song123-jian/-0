@@ -1,7 +1,6 @@
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
-const { createHash, randomUUID } = require('node:crypto');
-const { createReadStream } = require('node:fs');
+const { randomUUID } = require('node:crypto');
 const { spawn } = require('node:child_process');
 const { once } = require('node:events');
 const http = require('node:http');
@@ -10,6 +9,7 @@ const path = require('node:path');
 const { MODEL_MODES, modeField } = require('../electron/model-modes.cjs');
 const { connect, wait, freePort } = require('./agent-workflow-ui.cjs');
 const { hasAppServer } = require('./app-server-ui-process.cjs');
+const { hashFile, identifyPackagedElectron } = require('./packaged-electron-evidence.cjs');
 // The formal desktop program currently exposes Scodex's in-process App Server
 // through the chat IPC path. Keep an opt-in process assertion for the separate
 // bundled CLI preview without requiring that preview from the formal route.
@@ -47,7 +47,8 @@ const permissionHandoffChat = {
       content: '当前工作台处于只读问答模式。切到允许修改项目的模式后，发送「继续」，即可接着处理。', mode: 'answer', executionEnabled: false, contextName: '', modelMode: 'main', skillName: '' },
   ],
 };
-const checks = [], errors = [], sockets = [];
+const checks = [], errors = [], sockets = [], runtimes = [];
+let executableSha256;
 const launch = { child: null, page: null, port: null };
 let fixture, profile, server, pendingHandoffResponse, failureSnapshot, runtimeEngine = '', succeeded = false;
 const writeJson = (file, value) => fs.writeFile(file, json(value, null, 2) + '\n', { flag: 'wx' });
@@ -161,6 +162,9 @@ async function start() {
   assert.equal(state.version, version);
   assert.equal(state.taskEngine, 'app-server');
   runtimeEngine = state.taskEngine;
+  const runtime = await identifyPackagedElectron(launch.port, launch.child, executable, profile);
+  if (runtimes.length) assert.equal(runtime.asarSha256, runtimes[0].asarSha256, 'Restart must run the same ASAR');
+  runtimes.push(runtime);
 }
 async function close() {
   const { child, page } = launch;
@@ -236,7 +240,7 @@ async function showOperation(page, name, status) {
 async function verifyChat(page, test) {
   await showOperation(page, 'run_command', 'deferred');
   const context = await page.evaluate(`(() => ({
-    user: [...document.querySelectorAll('.user-message .user-message-content')].map(node=>node.innerText),
+    user: [...document.querySelectorAll('.user-message')].filter(node=>!node.hasAttribute('data-resume-command')).map(node=>node.querySelector('.user-message-content')?.innerText || ''),
     assistant: [...document.querySelectorAll('.assistant-message')].map(node=>node.innerText),
     draft: document.querySelector(${json(composer(test.windowKind))})?.value,
   }))()`);
@@ -295,7 +299,7 @@ async function exercise(page, test, workspace) {
   assert.match(stoppedTiming.text, /停止于/);
   assert.ok(stopped.content.includes(partial));
   assert.equal(stopped.operations.filter(item => item.name === 'run_command' && item.status === 'succeeded').length, 1);
-  assert.equal(await page.evaluate("Boolean(document.querySelector('.assistant-message .retry-message') || [...document.querySelectorAll('.assistant-message button')].some(b=>b.textContent.trim()==='重试'))"), true);
+  assert.equal(await page.evaluate("Boolean(document.querySelector('.assistant-message .retry-message') || document.querySelector('[aria-label=\"接续已停止的任务\"]') || [...document.querySelectorAll('.assistant-message button')].some(b=>['重试', '继续'].includes(b.textContent.trim())))"), true);
   const pausedAt = Date.now();
   if (test.kind === 'main') {
     const count = test.requests.length;
@@ -310,6 +314,9 @@ async function exercise(page, test, workspace) {
     await type(page, composer(windowKind), '继续');
     await click(page, controls(windowKind, '发送消息'));
   } else await click(page, continuation, true);
+  if (test.kind === 'typed') {
+    await wait(() => page.evaluate(`[...document.querySelectorAll('.user-message-content')].filter(item => item.innerText.trim() === '继续').length === 1`), 'Typed continue is visible in the conversation');
+  }
   const complete = await wait(() => page.evaluate(`(() => {
     const all = [...document.querySelectorAll('.assistant-message .message-progress')];
     if (all.at(-1)?.dataset.state === 'failed') return { state: 'failed', error: document.querySelector('.message-error')?.innerText };
@@ -325,18 +332,26 @@ async function exercise(page, test, workspace) {
     const chat = await saved(id);
     return chat.messages.at(-1)?.content.includes(final) && !chat.messages.at(-1)?.pending ? chat : null;
   }, 'Continued turn persisted');
-  assert.deepEqual(after.messages.map(message => message.role), ['user', 'assistant']);
+  assert.deepEqual(after.messages.map(message => message.role), test.kind === 'typed' ? ['user', 'user', 'assistant'] : ['user', 'assistant']);
   assert.deepEqual(after.messages[0], before.messages[0]);
-  assert.equal(after.messages[1].id, stopped.id);
-  assert.ok(after.messages[1].content.startsWith(stopped.content));
-  assert.ok(after.messages[1].elapsedMs >= stopped.elapsedMs);
-  assert.equal(after.messages[1].operations.filter(item => item.status === 'deferred' && item.deferredReason === 'duplicate').length, 1);
-  assert.ok(after.messages[1].elapsedMs <= stopped.elapsedMs + Date.now() - resumedAt + 1000, 'Paused time is excluded');
-  for (const operation of stopped.operations) assert.deepEqual(after.messages[1].operations.find(item => item.id === operation.id), operation);
+  if (test.kind === 'typed') {
+    const command = after.messages[1];
+    assert.equal(command.content, '继续');
+    assert.equal(command.resumeCommand, true);
+    assert.match(command.id, /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i);
+    assert.equal(new Set(after.messages.map(message => message.id)).size, after.messages.length);
+  }
+  const continuedAnswer = after.messages.at(-1);
+  assert.equal(continuedAnswer.id, stopped.id);
+  assert.ok(continuedAnswer.content.startsWith(stopped.content));
+  assert.ok(continuedAnswer.elapsedMs >= stopped.elapsedMs);
+  assert.equal(continuedAnswer.operations.filter(item => item.status === 'deferred' && item.deferredReason === 'duplicate').length, 1);
+  assert.ok(continuedAnswer.elapsedMs <= stopped.elapsedMs + Date.now() - resumedAt + 1000, 'Paused time is excluded');
+  for (const operation of stopped.operations) assert.deepEqual(continuedAnswer.operations.find(item => item.id === operation.id), operation);
   const settled = await timingSnapshot(page);
   assert.equal(settled?.count, 1);
   assert.equal(settled.state, 'complete');
-  assert.equal(settled.time, after.messages[1].finishedAt);
+  assert.equal(settled.time, continuedAnswer.finishedAt);
   await foldWithPointerAndKeyboard(page);
   await click(page, '.task-file-changes .task-changes-view');
   const visibleDiff = await wait(() => page.evaluate(`(() => {
@@ -346,7 +361,7 @@ async function exercise(page, test, workspace) {
   assert.match(visibleDiff, /remaining verified/);
   assert.doesNotMatch(visibleDiff, /[+]original/);
   assert.match(visibleDiff, /执行一次/);
-  checks.push({ name: test.kind, status: '成功', userMessages: 1, assistantMessages: 1, replyId: stopped.id, modelRequests: test.requests,
+  checks.push({ name: test.kind, status: '成功', userMessages: test.kind === 'typed' ? 2 : 1, assistantMessages: 1, replyId: stopped.id, modelRequests: test.requests,
     appendCount: 1, remainingWriteCount: 1, draftPreserved: test.kind !== 'typed', typedContinueConsumed: test.kind === 'typed',
     restartWhileStopped: test.kind === 'main', pausedMs: resumedAt - pausedAt, cumulativeActiveMs: after.messages[1].elapsedMs,
     completionTiming: settled, pointerAndKeyboardDisclosure: true, originalToFinalDiff: true, replayCaption: '已拦截重复操作' });
@@ -356,8 +371,9 @@ async function exercisePermissionHandoff(page, workspace) {
   const before = await saved(permissionHandoff.id);
   assert.deepEqual(before.messages.map(message => message.role), ['user', 'assistant']);
   const permissionToggle = '[aria-label="更改权限"]';
+  await wait(() => page.evaluate('!document.querySelector(".storage-operation-overlay")'), 'Chat storage settled before permission handoff');
   await click(page, permissionToggle);
-  const readOnly = '.permission-option:has(strong):first-of-type';
+  const readOnly = '.permission-options .permission-option:has(strong):first-of-type';
   await click(page, readOnly);
   await wait(() => page.evaluate(`document.querySelector(${json(permissionToggle)})?.title === '只读'`), 'Read-only permission selected');
   const beforeSwitch = permissionHandoff.requests.length;
@@ -413,12 +429,8 @@ async function exercisePermissionHandoff(page, workspace) {
   checks.push({ name: 'permission-handoff', status: '成功', modelRequests: permissionHandoff.requests, permissionChangeRequests: beforeSwitch, visibleProgress: true, appendCount: 1 });
   console.log('PASS permission-handoff');
 }
-async function hash(file) {
-  const digest = createHash('sha256');
-  for await (const chunk of createReadStream(file)) digest.update(chunk);
-  return digest.digest('hex');
-}
 async function main() {
+  executableSha256 = await hashFile(executable);
   const tempRoot = await fs.realpath(os.tmpdir());
   fixture = await fs.mkdtemp(path.join(tempRoot, 'scodex-resume-ui-'));
   profile = path.join(fixture, 'profile');
@@ -514,10 +526,16 @@ async function main() {
       }
     }
   }
-  await writeJson(path.resolve(reportArg), { status: '成功', version, executable, asarSha256: await hash(path.join(path.dirname(executable), 'resources/app.asar')), checks, fixtureRemoved: true, externalModel: 'loopback fixture' });
+  await writeJson(path.resolve(reportArg), { status: '成功', version, executable, executableSha256,
+    asarSha256: runtimes[0].asarSha256, runtimes, checks, fixtureRemoved: true, externalModel: 'loopback fixture' });
 }
 main().catch(async error => {
   console.error(error.stack || error); if (errors.length) console.error(errors);
-  await writeJson(path.resolve(reportArg), { status: '未测试（已执行，尚未通过验收）', version, executable, checks, fixture, errors, failureSnapshot, error: error.stack || String(error) });
   process.exitCode = 1;
+  try {
+    await writeJson(path.resolve(reportArg), { status: '未测试（已执行，尚未通过验收）', version, executable, executableSha256,
+      asarSha256: runtimes[0]?.asarSha256, runtimes, checks, fixture, errors, failureSnapshot, error: error.stack || String(error) });
+  } catch (reportError) {
+    console.error('Could not write test report:', reportError);
+  }
 });

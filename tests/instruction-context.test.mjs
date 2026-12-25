@@ -71,6 +71,13 @@ test('nested override disclosure blocks effects and repeats only when effective 
 });
 
 
+test('instruction context reports whether rules actually entered the context', async t => {
+  const { root: workspaceRoot, global: scodexRoot } = await fixture(t);
+  assert.equal((await createInstructionContext({ workspaceRoot, scodexRoot })).ruleStatus, 'empty');
+  await fs.writeFile(path.join(workspaceRoot, 'AGENTS.md'), 'WORKSPACE RULE');
+  assert.equal((await createInstructionContext({ workspaceRoot, scodexRoot })).ruleStatus, 'loaded');
+});
+
 test('uses Scodex home alone without workspace and does not promote handoffs or reference rules', async t => {
   const f = await fixture(t), reference = path.join(f.base, 'codex-reference');
   await fs.mkdir(reference);

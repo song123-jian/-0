@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { answerForCopy, deliveryPresentation, formatDeliveryDuration, parseDeliveryReport } from '../src/lib/delivery-report.js';
+import { answerForCopy, deliveryPresentation, deliveryProgress, formatDeliveryDuration, parseDeliveryReport } from '../src/lib/delivery-report.js';
 
 const metadata = { version: 1, kind: 'implementation', status: 'ready', artifacts: [], issues: [], checks: {} };
 const headings = ['方案交付', '实施总结', '程序验收', '未完成', '验证结果', '实施下一步计划'];
@@ -49,6 +49,14 @@ test('copy respects an actual final boundary and preserves the source in an olde
   assert.equal(formatDeliveryDuration(230_000), '3分 50秒');
   assert.equal(formatDeliveryDuration(3_665_000), '1小时 1分 5秒');
   assert.equal(formatDeliveryDuration(undefined), '');
+});
+
+test('failed delivery exposes recorded writes, reads, commands and missing files', () => {
+  const evidence = { status: 'incomplete', issues: ['尚缺核对'], checks: { writes: 3, verifiedWrites: 1, reads: 2, commands: 1, missing: ['src/a.txt'] } };
+  assert.deepEqual(deliveryProgress(evidence, ''), [
+    '已记录写入 3 份，已核对 1 份', '回读 2 次，验证命令 1 条', '缺少验证的文件：src/a.txt', '待处理问题 1 项，详见下方核对提示',
+  ]);
+  assert.deepEqual(deliveryProgress({ ...evidence, status: 'ready', issues: [], checks: {} }, '最终答复'), []);
 });
 
 test('live role updates and undo can qualify the receipt without adopting the model text', () => {

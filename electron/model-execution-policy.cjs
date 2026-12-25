@@ -1,12 +1,43 @@
 const EXECUTION_FIELDS = Object.freeze({
   responseHeaderTimeoutSec: { min: 1, max: 86400, default: 300 },
   responseChunkTimeoutSec: { min: 1, max: 86400, default: 900 },
+  // Keep the legacy idle-window default. A stream heartbeat is not model progress, so the watchdog still distinguishes SSE-idle from chunk gaps.
   sseIdleTimeoutSec: { min: 1, max: 86400, default: 300 },
+  initialResponseTimeoutSec: { min: 1, max: 86400, default: 300 },
+  reconnectInitialDelaySec: { min: 1, max: 300, default: 1 },
+  reconnectMaxDelaySec: { min: 1, max: 3600, default: 30 },
   requestTotalTimeoutSec: { min: 0, max: 86400, default: 0 },
   subagentStallTimeoutSec: { min: 1, max: 86400, default: 600 },
   sameTaskAttempts: { min: 1, max: 10, default: 10 },
   subagentMaxConcurrent: { min: 1, max: 6, default: 2 },
 });
+
+const RELIABILITY_DEFAULTS = Object.freeze({ retryLimit: 5, autoReconnect: true, failoverEnabled: false, reconnectStrategy: 'exponential' });
+
+// Loading old settings is additive and never rewrites credentials or explicit timeouts.
+function normalizeReliability(value = {}) {
+  return { ...RELIABILITY_DEFAULTS,
+    retryLimit: Number.isSafeInteger(value.retryLimit) ? Math.max(0, Math.min(5, value.retryLimit)) : 5,
+    failoverEnabled: value.failoverEnabled === true,
+    autoReconnect: typeof value.autoReconnect === 'boolean' ? value.autoReconnect : true,
+    reconnectStrategy: ['exponential', 'fixed'].includes(value.reconnectStrategy) ? value.reconnectStrategy : 'exponential' };
+}
+
+// Explicit saves/imports must not silently normalize an invalid draft.
+function validateModelExecution(value = {}) {
+  for (const [key, field] of Object.entries({ ...EXECUTION_FIELDS, retryLimit: { min: 0, max: 5 } })) {
+    if (value[key] !== undefined && (!Number.isSafeInteger(value[key]) || value[key] < field.min || value[key] > field.max)) {
+      throw Error('参数 ' + key + ' 必须是 ' + field.min + '—' + field.max + ' 范围内的整数。');
+    }
+  }
+  if (value.failoverEnabled !== undefined && typeof value.failoverEnabled !== 'boolean') throw Error('备用线路参数必须是布尔值。');
+  if (value.autoReconnect !== undefined && typeof value.autoReconnect !== 'boolean') throw Error('自动重连参数必须是布尔值。');
+  if (value.reconnectStrategy !== undefined && !['exponential', 'fixed'].includes(value.reconnectStrategy)) throw Error('重连间隔策略参数无效。');
+  const initial = value.reconnectInitialDelaySec ?? EXECUTION_FIELDS.reconnectInitialDelaySec.default;
+  const maximum = value.reconnectMaxDelaySec ?? EXECUTION_FIELDS.reconnectMaxDelaySec.default;
+  if (maximum < initial) throw Error('最大重连等待不能小于首次重连等待。');
+  return value;
+}
 
 const MODEL_TIMEOUT_LABELS = Object.freeze({
   MODEL_HEADERS_TIMEOUT: '等待响应头超时',
@@ -26,7 +57,7 @@ function normalizeModelExecution(value = {}) {
 }
 
 function modelRequestTimeouts(value = {}) {
-  return { headersMs: executionValue('responseHeaderTimeoutSec', value.responseHeaderTimeoutSec) * 1000,
+  return { initialSseIdleMs: executionValue('initialResponseTimeoutSec', value.initialResponseTimeoutSec) * 1000, headersMs: executionValue('responseHeaderTimeoutSec', value.responseHeaderTimeoutSec) * 1000,
     chunkMs: executionValue('responseChunkTimeoutSec', value.responseChunkTimeoutSec) * 1000,
     sseIdleMs: executionValue('sseIdleTimeoutSec', value.sseIdleTimeoutSec) * 1000,
     totalMs: executionValue('requestTotalTimeoutSec', value.requestTotalTimeoutSec) * 1000 };
@@ -115,4 +146,4 @@ function createModelWorkPool(initialLimit, { maxWaiting = Infinity, now = () => 
   };
 }
 
-module.exports = { EXECUTION_FIELDS, MODEL_TIMEOUT_LABELS, executionValue, normalizeModelExecution, modelRequestTimeouts, stopReason, abortable, createModelWatchdog, modelTimeout, createModelWorkPool };
+module.exports = { RELIABILITY_DEFAULTS, normalizeReliability, validateModelExecution, EXECUTION_FIELDS, MODEL_TIMEOUT_LABELS, executionValue, normalizeModelExecution, modelRequestTimeouts, stopReason, abortable, createModelWatchdog, modelTimeout, createModelWorkPool };

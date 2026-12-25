@@ -66,14 +66,21 @@ function category(operation) {
   return 'other';
 }
 
+const readUnits = { 文件: '个文件', 目录: '个目录', 路径: '个路径', 图片: '张图片', '技能资料': '项技能资料', '服务日志': '份服务日志', 网页: '个网页', '浏览历史': '项浏览历史', 资料: '项资料' };
+const readVerbs = { 目录: '查看', 图片: '查看', 路径: '检查', '浏览历史': '查看' };
+const readPrefixes = { running: '正在', succeeded: '已', failed: '未能', cancelled: '已停止', interrupted: '已中断', deferred: '暂未' };
+
 export function groupHeading(entries) {
   const reads = new Map();
   const kinds = new Set();
   const issues = new Set();
   for (const { operation } of entries) {
-    const subject = readSubject(operation.name);
-    if (subject) {
-      if (reads.get(subject) !== 'succeeded') reads.set(subject, operation.status);
+    const read = readActivity(operation);
+    if (read) {
+      const key = read.subject + '\0' + operation.status;
+      const existing = reads.get(key);
+      reads.set(key, { subject: read.subject, status: operation.status,
+        count: (existing?.count || 0) + Math.max(read.targets.length, 1) });
     } else {
       kinds.add(category(operation));
     }
@@ -82,11 +89,11 @@ export function groupHeading(entries) {
     if (operation.incompleteRead) issues.add('部分读取未完成');
   }
   const types = Object.keys(groupLabels).filter(kind => kinds.has(kind));
-  const labels = types.map(kind => groupLabels[kind]);
-  if (reads.size) {
-    const subject = reads.has('文件') ? '文件' : reads.keys().next().value;
-    labels.unshift(readCaption(subject, reads.get(subject)));
-  }
-  const caption = labels.slice(0, 2).join(' ');
+  const readCaptions = [...reads.values()].map(({ subject, status, count }) => {
+    const verb = readVerbs[subject] || '读取';
+    return (readPrefixes[status] || '') + verb + ' ' + count + ' ' + (readUnits[subject] || '项资料');
+  });
+  const captions = [...readCaptions, ...types.slice(0, 2).map(kind => groupLabels[kind])];
+  const caption = captions.join('，');
   return { primary: reads.size ? 'read' : types[0], caption, issues: [...issues].join('、') };
 }

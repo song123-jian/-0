@@ -70,7 +70,7 @@ export function steeringLabel(message, entry) {
 }
 
 export function includesModelHistory(message) {
-  return !message.contextAction && (!message.steering || message.steering.status === 'accepted');
+  return !message.contextAction && !message.resumeCommand && (!message.steering || message.steering.status === 'accepted');
 }
 
 // Only the interrupted answer belonging to this saved goal may reuse its durable checkpoint.

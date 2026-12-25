@@ -21,6 +21,21 @@ for (const prompt of ['修复保存功能，先给方案，等我确认', '先�
   });
 }
 
+test('a successful skill receipt keeps the original read-only plan available for confirmation', () => {
+  const used = { ...proposal, operations: [{ name: 'skill_applied', status: 'succeeded' }] };
+  const messages = [original, used];
+  assert.equal(canImplementPlan({ messages }, proposal.id), true);
+  const turn = resolvePlanTurn('实施下一步计划', 'code', messages, null, { explicitPlanMode: false });
+  assert.equal(turn?.kind, 'confirmed');
+  assert.equal(turn?.proposal?.id, proposal.id);
+});
+
+test('全部确认按编号步骤开始实施会绑定当前方案', () => {
+  const turn = resolvePlanTurn('全部确认，按照以上12步开始实施', 'code', [original, proposal]);
+  assert.equal(turn?.kind, 'confirmed');
+  assert.equal(turn?.proposal?.id, proposal.id);
+});
+
 test('已有有效方案时，简短同意只承接明确的开工问题', () => {
   const approval = resolvePlanTurn('可以', 'answer', [original, asksToStart]);
   assert.equal(approval.kind, 'confirmed');

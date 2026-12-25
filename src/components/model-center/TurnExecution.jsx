@@ -1,5 +1,5 @@
 import React from 'react';
-import { callFailureLabels } from '../../lib/model-diagnostics.js';
+import { callFailureLabels, recoveryDetails } from '../../lib/model-diagnostics.js';
 import { protocols, ROUTE_REASON_NAMES, TASK_NAMES } from '../../lib/model-center.js';
 import setup from '../../../electron/role-collaboration.cjs';
 import { roleCountLabel } from './RoleSelection.jsx';
@@ -19,6 +19,7 @@ const taskLabels = { answer: '问答', plan: '只读方案', code: '实施', off
 const permissionLabels = { 'read-only': '只读', 'workspace-write': '项目内写入', 'danger-full-access': '完整访问' };
 const approvalLabels = { never: '无需逐项确认', 'on-request': '按需确认', 'on-failure': '失败后确认', untrusted: '仅信任操作直接执行' };
 const deliveryLabels = { ready: '交付使用', partial: '部分交付', pending: '尚未完成交付', incomplete: '尚未完成交付' };
+const ruleStatusLabels = { loaded: '已加载规则', empty: '未发现有效规则', 'chat-only': '本轮未加载（仅对话权限）', failed: '规则加载失败', skipped: '本轮跳过规则加载' };
 
 export function TurnExecution({ record, context, serviceName, openUsage, stopAuxiliary }) {
   const { route, scope, elapsedMs, status, changes, contextStatus, usage, collaboration, roleCollaboration, policy, deliveryBasis } = record;
@@ -29,13 +30,16 @@ export function TurnExecution({ record, context, serviceName, openUsage, stopAux
     <summary aria-label="本轮执行详情">本轮执行 · {statusLabels[status]}{roleCollaboration?.requiredReview && ' · 待验收'}
       {status === 'succeeded' && (roleCollaboration?.pending || collaboration?.status === 'running') && ' · 辅助角色仍在运行'}</summary>
     <dl>
+      {record.taskProgress?.totalSteps > 0 && <div><dt>原方案断点</dt><dd>已完成 {record.taskProgress.completedSteps}/{record.taskProgress.totalSteps} 步 · {record.taskProgress.currentStep ? '继续第 ' + record.taskProgress.currentStep + ' 步' : '步骤均已记录完成，仍需交付验收'}{record.taskProgress.planMismatch && ' · 新计划与原方案步骤数不一致，原进度已保留'}</dd></div>}
       {policy && <>
         <div><dt>本轮任务</dt><dd>{taskLabels[policy.task]}{policy.explicitPlanMode && ' · 用户开启规划模式'}</dd></div>
-        <div><dt>实际权限</dt><dd>{!policy.tools ? '仅对话' : policy.readOnly ? '本轮只读' : '允许按授权实施'}
-          {policy.sandboxMode && ` · ${permissionLabels[policy.sandboxMode]}`}{policy.approvalPolicy && ` · ${approvalLabels[policy.approvalPolicy]}`}</dd></div>
+        <div><dt>运行环境</dt><dd>{policy.sandboxMode ? permissionLabels[policy.sandboxMode] : '环境权限未记录'}</dd></div>
+        <div><dt>本轮策略</dt><dd>{!policy.tools ? '仅对话' : policy.readOnly ? '本轮只读' : '允许按授权实施'}</dd></div>
+        <div><dt>审批策略</dt><dd>{policy.approvalPolicy ? approvalLabels[policy.approvalPolicy] : '审批策略未记录'}</dd></div>
         {policy.proposalId && <div><dt>承接方案</dt><dd>消息 {policy.proposalId} · {policy.scope || '当前方案全部步骤'}
           {policy.sourceId && <small> · 原需求 {policy.sourceId}</small>}</dd></div>}
-        <div><dt>规则依据</dt><dd>{policy.fingerprint ? `${policy.rules.length} 份已加载 · ${policy.fingerprint.slice(0, 12)}` : '本轮未记录规则加载依据'}</dd></div>
+        <div><dt>规则依据</dt><dd>{ruleStatusLabels[policy.ruleStatus] || (policy.fingerprint ? (policy.rules.length ? `${policy.rules.length} 份已加载` : '未发现有效规则') : '本轮未记录规则加载依据')}
+          {policy.fingerprint && ` · ${policy.fingerprint.slice(0, 12)}`}</dd></div>
       </>}
       {deliveryBasis && <div><dt>交付依据</dt><dd>{deliveryBasis.kind === 'plan' && deliveryBasis.status === 'ready' ? '交付使用（只读方案）' : deliveryLabels[deliveryBasis.status]}
         {` · 文件 ${deliveryBasis.verifiedWrites}/${deliveryBasis.writes} 已核对 · 回读 ${deliveryBasis.reads} · 验证命令 ${deliveryBasis.commands}`}
@@ -54,11 +58,16 @@ export function TurnExecution({ record, context, serviceName, openUsage, stopAux
       {usage?.requests > 0 && <div><dt>调用</dt><dd>{Object.entries(usage.groups).filter(([, group]) => group.requests > 0)
         .map(([kind, group]) => `${groupLabels[kind]} ${group.requests} 次`).join(' · ')}
         {usage.retries > 0 && ` · 含重试 ${usage.retries} 次`}{usage.transportSwitches > 0 && ` · 传输切换 ${usage.transportSwitches} 次`}</dd></div>}
-      {usage?.requests > 0 && <div><dt>服务回报</dt><dd>{usage.reported ? `输入 ${usage.inputTokens.toLocaleString()} · 输出 ${usage.outputTokens.toLocaleString()} token` : '用量未知'}
-        {usage.requests > usage.reported && ` · ${usage.requests - usage.reported} 次缺少回报`}</dd></div>}
+      {context && <div><dt>当前上下文估算</dt><dd>{Number.isFinite(context.sentTokens) ? `${context.sentTokens.toLocaleString()} token` : '未知'}
+        {Number.isFinite(context.capacityTokens) && ` / 窗口 ${context.capacityTokens.toLocaleString()}`}
+        {Number.isFinite(context.messageTokens) && ` · 消息 ${context.messageTokens.toLocaleString()}`}
+        {Number.isFinite(context.toolTokens) && ` · 工具 ${context.toolTokens.toLocaleString()}`}</dd></div>}
+      {usage?.requests > 0 && <div><dt>本轮累计服务回报</dt><dd>{usage.reported ? `输入 ${usage.inputTokens.toLocaleString()} · 输出 ${usage.outputTokens.toLocaleString()} token` : '用量未知'}
+        {usage.requests > usage.reported && ` · ${usage.requests - usage.reported} 次缺少回报`}
+        {Number.isFinite(usage.cachedInputTokens) && usage.cachedInputTokens > 0 && ` · 缓存命中 ${usage.cachedInputTokens.toLocaleString()} token`}</dd></div>}
       {usage?.requests > 0 && <div><dt>费用估算</dt><dd>{usage.estimated ? `¥${usage.estimatedCost.toFixed(4)} · 按调用时单价估算 ${usage.estimated} 次` : '未知'}</dd></div>}
       {failure && <div><dt>失败位置</dt><dd>{callFailureLabels[failure.failureStage]}{failure.httpStatus && ` · HTTP ${failure.httpStatus}`}
-        {Number.isFinite(failure.retryAfter) && ` · 建议等待 ${failure.retryAfter} 秒`}</dd></div>}
+        {Number.isFinite(failure.retryAfter) && ` · 建议等待 ${failure.retryAfter} 秒`}{recoveryDetails(failure) && ` · ${recoveryDetails(failure)}`}</dd></div>}
       {Number.isFinite(usage?.firstTextMs) && <div><dt>请求首字</dt><dd>{(usage.firstTextMs / 1000).toFixed(2)} 秒</dd></div>}
       {Number.isFinite(elapsedMs) && <div><dt>总耗时</dt><dd>{(elapsedMs / 1000).toFixed(2)} 秒</dd></div>}
     </dl>

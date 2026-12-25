@@ -41,6 +41,7 @@ function inMemoryWindowsEncryption(localState) {
   if (envelope.subarray(0, 5).toString('ascii') !== 'DPAPI' || envelope.length > 4096) throw new Error('incompatible Windows storage');
   return {
     isEncryptionAvailable: () => true,
+    dispose() { profileKey?.fill(0); profileKey = undefined; },
     decryptString(value) {
       if (!Buffer.isBuffer(value) || value.length <= 31 || value.subarray(0, 3).toString('ascii') !== 'v10') throw new Error('incompatible Windows credential');
       if (!profileKey) {
@@ -212,4 +213,8 @@ async function main() {
 }
 
 function exit(code) { profileKey?.fill(0); app.exit(code); }
-main().then(exit, () => { console.error('Bound model test stopped at: ' + stage); exit(1); });
+if (require.main === module) {
+  main().then(exit, () => { console.error('Bound model test stopped at: ' + stage); exit(1); });
+}
+
+module.exports = { inMemoryWindowsEncryption };

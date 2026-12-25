@@ -47,6 +47,7 @@ function normalizeDelivery(value) {
   return { version: 1, kind: value.kind, status: value.status, artifacts, issues: strings(value.issues),
     ...(value.status === 'pending' && Object.hasOwn(DELIVERY_LABELS, value.beforeReview) && { beforeReview: value.beforeReview }),
     checks: { writes: count(checks.writes), verifiedWrites: count(checks.verifiedWrites),
+      ...(checks.fileSummary && { fileSummary: { ...Object.fromEntries(['total', 'source', 'test', 'generated', 'documentation', 'other'].map(key => [key, count(checks.fileSummary[key])])), complete: checks.fileSummary.complete === true } }),
       commands: count(checks.commands), reads: count(checks.reads),
       missing: strings(checks.missing).filter(relativePath), ui: checks.ui === true } };
 }

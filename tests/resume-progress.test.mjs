@@ -11,6 +11,7 @@ const require = createRequire(import.meta.url);
 const { runModelTask } = require('../electron/agent-runtime.cjs');
 const { createTaskFileChanges } = require('../electron/task-file-changes.cjs');
 const { withFileCommit } = require('../electron/file-commit.cjs');
+const { continuationSource } = require('../electron/chat-continuation.cjs');
 const encryption = { isEncryptionAvailable: () => true, encryptString: text => Buffer.from(text), decryptString: bytes => bytes.toString() };
 const reply = message => Response.json({ choices: [{ message, finish_reason: 'stop' }] });
 
@@ -140,10 +141,46 @@ test('continuation checkpoints are encrypted, task-bound, paired and survive reo
   assert.equal(checkpoint.messages[0].role, 'user');
   assert.equal(checkpoint.messages.at(-2).tool_call_id, 'done');
   assert.equal(checkpoint.messages.at(-1).tool_call_id, 'pending');
-  assert.match(checkpoint.messages.at(-1).content, /未执行/);
+  const pendingResult = JSON.parse(checkpoint.messages.at(-1).content);
+  assert.equal(pendingResult.outcome_unknown, true);
+  assert.equal(pendingResult.stopped_before_execution, undefined);
   assert.equal(await reopened.load(id, { ...binding, conversationId: 'other' }), null);
-  assert.equal(await reopened.load(id, { ...binding, fingerprint: 'changed' }), null);
+  const issues = [], options = { onUnavailable: reason => issues.push(reason) };
+  assert.equal(await reopened.load(id, { ...binding, fingerprint: 'changed' }, options), null);
+  assert.equal(await reopened.load(crypto.randomUUID(), binding, options), null);
+  const damaged = crypto.randomUUID();
+  await fs.writeFile(path.join(directory, damaged + '.bin'), Buffer.from('not-json-private'), { flag: 'wx' });
+  assert.equal(await reopened.load(damaged, binding, options), null);
+  assert.deepEqual(issues, ['binding', 'missing', 'unreadable']);
   await assert.rejects(reopened.save('../outside', binding, {}), /无效/);
+
+  let encryptCalls = 0, sideEffectExecutions = 0;
+  const failSecondEncryption = {
+    isEncryptionAvailable: () => true,
+    encryptString: value => {
+      encryptCalls += 1;
+      if (encryptCalls === 2) throw new Error('synthetic result checkpoint failure');
+      return Buffer.from(value);
+    },
+    decryptString: value => value.toString(),
+  };
+  const failedSaveId = crypto.randomUUID();
+  const failingStore = createTaskContinuationStore(directory, { encryption: failSecondEncryption });
+  const pendingMessages = [{ role: 'user', content: 'task' }, { role: 'assistant', content: null,
+    tool_calls: [{ id: 'effect-1', type: 'function', function: { name: 'write_file', arguments: '{}' } }] }];
+  await failingStore.save(failedSaveId, binding, { messages: pendingMessages });
+  sideEffectExecutions += 1;
+  await assert.rejects(failingStore.save(failedSaveId, binding, { messages: [...pendingMessages,
+    { role: 'tool', tool_call_id: 'effect-1', content: '{"ok":true}' }] }), /synthetic result checkpoint failure/);
+  const reopenedAfterFailedResultSave = await createTaskContinuationStore(directory, { encryption: failSecondEncryption }).load(failedSaveId, binding);
+  assert.equal(sideEffectExecutions, 1);
+  const unknownResult = JSON.parse(reopenedAfterFailedResultSave.messages.at(-1).content);
+  assert.equal(unknownResult.outcome_unknown, true);
+  assert.equal(unknownResult.stopped_before_execution, undefined);
+  const recoveryInstruction = require('../electron/task-continuation.cjs').restoreContinuationMessages('rules', reopenedAfterFailedResultSave).at(-1).content;
+  assert.match(recoveryInstruction, /结果未知/);
+  assert.match(recoveryInstruction, /只读核验/);
+  assert.match(recoveryInstruction, /不得自动重发/);
 });
 
 test('resuming file tracking preserves the original diff and refuses an externally changed baseline', async t => {
@@ -164,4 +201,131 @@ test('resuming file tracking preserves the original diff and refuses an external
   await fs.writeFile(target, 'external');
   await assert.rejects(service.resume(id, root, 'chat'), /变化/);
   assert.match((await service.details(id, 'chat')).files[0].diff, /-original/);
+});
+
+
+test('original twelve-step plan keeps its version and completed work across checkpoint restart', async t => {
+  const { createTaskProgress, updateTaskProgress, taskProgressSummary, createTaskContinuationStore, restoreContinuationMessages } = require('../electron/task-continuation.cjs');
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-plan-continuation-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const id = crypto.randomUUID(), binding = { conversationId: 'chat', workspaceRoot: directory, fingerprint: 'permissions-v1', task: '继续已确认方案' };
+  const proposal = { id: 'proposal', content: '## 实施下一步计划\n' + Array.from({ length: 12 }, (_, i) => (i + 1) + '. **原步骤 ' + (i + 1) + '**').join('\n') + '\n## 交付状态\n待确认' };
+  let progress = createTaskProgress({ taskId: id, task: binding.task, proposal, source: { id: 'requirement', content: '原始需求，不重复执行' } });
+  const version = progress.proposalVersion;
+  progress = updateTaskProgress(progress, progress.steps.map((step, index) => ({ ...step, status: index < 3 ? 'completed' : index === 3 ? 'in_progress' : 'pending' })));
+  const store = createTaskContinuationStore(directory, { encryption }), generation = store.begin(id);
+  const evidence = [{ id: 'test-1', command: 'node --test', status: 'passed', exitCode: 0, files: [{ path: 'src/main.js', hash: 'a'.repeat(64) }] }];
+  await store.save(id, binding, { taskProgress: progress, messages: [{ role: 'user', content: binding.task }], verificationEvidence: evidence, operationResults: [{ id: 'write-1', name: 'write_file', status: 'succeeded' }] }, { generation });
+  const reopened = createTaskContinuationStore(directory, { encryption });
+  const checkpoint = await reopened.load(id, binding);
+  assert.deepEqual(taskProgressSummary(checkpoint.taskProgress), { proposalVersion: version, totalSteps: 12, completedSteps: 3, currentStep: 4, planMismatch: false });
+  assert.deepEqual(checkpoint.verificationEvidence, evidence);
+  const instruction = restoreContinuationMessages('current permissions only', checkpoint).at(-1).content;
+  assert.match(instruction, /原始已确认方案/); assert.match(instruction, /write-1/); assert.match(instruction, /test-1/);
+  const changed = { ...binding, fingerprint: 'permissions-v2' };
+  assert.equal(await reopened.load(id, changed), null);
+  const safe = await reopened.load(id, changed, { progressOnly: true });
+  assert.deepEqual(Object.keys(safe), ['taskProgress']);
+  assert.equal(safe.taskProgress.proposalVersion, version);
+  const reset = updateTaskProgress(progress, progress.steps.map(step => ({ ...step, status: 'pending' })));
+  assert.equal(taskProgressSummary(reset).completedSteps, 3);
+  const replaced = updateTaskProgress(progress, [{ text: '重做全部', status: 'pending' }]);
+  assert.equal(replaced.planMismatch, true); assert.equal(replaced.steps.length, 12);
+  assert.equal(taskProgressSummary(replaced).completedSteps, 3);
+});
+
+test('checkpoint snapshots actual tracked file versions and requires read-only recheck after restart', async t => {
+  const { createTaskProgress, createTaskContinuationStore, captureFileVersionSnapshot, restoreContinuationMessages } = require('../electron/task-continuation.cjs');
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-file-version-continuation-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const id = crypto.randomUUID(), workspace = path.join(directory, 'workspace');
+  await fs.mkdir(path.join(workspace, 'src'), { recursive: true });
+  const target = path.join(workspace, 'src', 'app.js'), before = Buffer.from('before'), after = Buffer.from('after');
+  await fs.writeFile(target, after);
+  const tracker = createTaskFileChanges(path.join(directory, 'file-changes'), { encryption }).begin(id, workspace, 'chat');
+  tracker.record(target, before, after);
+  const fileVersions = await captureFileVersionSnapshot(tracker);
+  assert.deepEqual(fileVersions, [{ path: 'src/app.js', hash: crypto.createHash('sha256').update(after).digest('hex'), valid: true }]);
+
+  const binding = { conversationId: 'chat', workspaceRoot: workspace, fingerprint: 'permissions-v1', task: '续接已确认方案' };
+  const store = createTaskContinuationStore(path.join(directory, 'continuations'), { encryption }), generation = store.begin(id);
+  const taskProgress = createTaskProgress({ taskId: id, task: binding.task,
+    proposal: { id: 'proposal', content: '## 实施下一步计划\n1. **核对已修改文件**' } });
+  await store.save(id, binding, { taskProgress, messages: [{ role: 'user', content: binding.task }], fileVersions }, { generation });
+
+  const external = Buffer.from('changed outside the checkpoint');
+  await fs.writeFile(target, external);
+  const reopened = createTaskContinuationStore(path.join(directory, 'continuations'), { encryption });
+  const checkpoint = await reopened.load(id, binding);
+  assert.deepEqual(checkpoint.fileVersions, fileVersions);
+  const instruction = restoreContinuationMessages('current permissions only', checkpoint).at(-1).content;
+  assert.match(instruction, /文件版本快照是历史核对线索/);
+  assert.match(instruction, /先只读核对/);
+  assert.match(instruction, /不得按旧快照覆盖当前文件/);
+  assert.equal((await fs.readFile(target)).toString(), external.toString());
+});
+
+test('same-length reordering or replacement cannot mark other confirmed steps complete', () => {
+  const { createTaskProgress, updateTaskProgress } = require('../electron/task-continuation.cjs');
+  const original = createTaskProgress({ proposal: { id: 'approved', content: '## 实施下一步计划\n1. 建立基线\n2. 实施修改\n3. 验收修改' } });
+  const progress = updateTaskProgress(original, original.steps.map((step, index) => ({ ...step, status: index === 0 ? 'completed' : index === 1 ? 'in_progress' : 'pending' })));
+  const [baseline, change, verify] = progress.steps;
+  for (const incoming of [
+    [baseline, { ...verify, status: 'completed' }, { ...change, status: 'in_progress' }],
+    [baseline, { text: '改写原方案', status: 'completed' }, verify],
+  ]) {
+    const rejected = updateTaskProgress(progress, incoming);
+    assert.equal(rejected.planMismatch, true);
+    assert.deepEqual(rejected.steps, progress.steps);
+    assert.equal(rejected.proposalVersion, original.proposalVersion);
+  }
+  const resumed = updateTaskProgress(progress, [baseline, { ...change, status: 'completed' }, { ...verify, status: 'in_progress' }]);
+  assert.equal(resumed.planMismatch, false);
+  assert.deepEqual(resumed.steps.map(({ id, status }) => [id, status]), [['step-1', 'completed'], ['step-2', 'completed'], ['step-3', 'in_progress']]);
+});
+
+test('old execution generations cannot overwrite or delete a resumed checkpoint', async t => {
+  const { createTaskContinuationStore } = require('../electron/task-continuation.cjs');
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-generation-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const store = createTaskContinuationStore(directory, { encryption }), id = crypto.randomUUID();
+  const binding = { conversationId: 'chat', workspaceRoot: directory, fingerprint: 'p', task: 'task' };
+  const old = store.begin(id), generation = store.begin(id);
+  await store.save(id, binding, { messages: [{ role: 'user', content: 'current' }] }, { generation });
+  await assert.rejects(store.save(id, binding, { messages: [] }, { generation: old }), /接管/);
+  await assert.rejects(store.remove(id, { generation: old }), /接管/);
+  assert.equal((await store.load(id, binding)).messages[0].content, 'current');
+});
+
+
+test('explicit implementation continuation commands reuse the interrupted task', () => {
+  const messages = [
+    { role: 'user', id: 'user-1', content: '按已确认方案修复项目', mode: 'code' },
+    { role: 'assistant', id: 'answer-1', content: '已完成步骤 1。', cancelled: true, mode: 'code' },
+  ];
+  for (const prompt of ['继续实施', '接着做']) {
+    const continuation = continuationSource(prompt, messages);
+    assert.equal(continuation?.interrupted.id, 'answer-1');
+    assert.equal(continuation?.task, '按已确认方案修复项目');
+  }
+  assert.equal(continuationSource('继续检查一下这个结果', messages), null);
+});
+
+test('persisted claims reject a stale process after restart takeover', async t => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-persisted-claim-'));
+  t.after(() => fs.rm(directory, { recursive: true, force: true }));
+  const { createTaskContinuationStore } = require('../electron/task-continuation.cjs');
+  const id = crypto.randomUUID();
+  const binding = { conversationId: 'chat', workspaceRoot: directory, fingerprint: 'permissions-v1', task: '继续实施原方案' };
+  const first = createTaskContinuationStore(directory, { encryption });
+  const oldGeneration = first.begin(id);
+  await first.save(id, binding, { messages: [{ role: 'user', content: binding.task }] }, { generation: oldGeneration });
+  const restarted = createTaskContinuationStore(directory, { encryption });
+  const newGeneration = restarted.begin(id);
+  await assert.rejects(first.save(id, binding, { messages: [{ role: 'user', content: '旧进程迟到' }] }, { generation: oldGeneration }), /接管/);
+  await assert.rejects(first.remove(id, { generation: oldGeneration }), /接管/);
+  await restarted.save(id, binding, { messages: [{ role: 'user', content: '新进程继续' }] }, { generation: newGeneration });
+  const checkpoint = await restarted.load(id, binding);
+  assert.equal(checkpoint.messages[0].content, '新进程继续');
+  await restarted.remove(id, { generation: newGeneration });
 });

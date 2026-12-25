@@ -71,7 +71,7 @@ test('turn usage joins distinct model, collaboration, compression and retry call
   const turnId = randomUUID();
   const original = { turnId, callId: randomUUID(), serviceId: 'svc-main', kind: 'primary', status: 'failed', httpStatus: 400 };
   const retry = { ...original, callId: randomUUID(), retry: true, status: 'succeeded', httpStatus: 200,
-    usage: { input_tokens: 1e6, output_tokens: 20 }, pricing: { inputRate: 2, outputRate: 5 }, firstVisibleTextMs: 40 };
+    usage: { input_tokens: 1e6, output_tokens: 20, cachedInputTokens: 250_000 }, pricing: { inputRate: 2, outputRate: 5 }, firstVisibleTextMs: 40 };
   const review = { ...retry, callId: randomUUID(), kind: 'collaboration', serviceId: 'svc-reviewer', retry: false, usage: null };
   const compact = { ...retry, callId: randomUUID(), kind: 'compact', retry: false, pricing: null, usage: { inputTokens: 20, outputTokens: 3 } };
   for (const row of [original, retry, review, compact]) {
@@ -86,6 +86,8 @@ test('turn usage joins distinct model, collaboration, compression and retry call
   assert.equal(summary.requests, 4);
   assert.equal(summary.retries, 1);
   assert.equal(summary.reported, 2);
+  assert.equal(summary.cachedInputTokens, 250_000);
+  assert.equal(summary.groups.primary.cachedInputTokens, 250_000);
   assert.equal(summary.groups.compact.totalTokens, 23);
   assert.equal(summary.groups.collaboration.reported, 0);
   assert.equal(summary.firstTextMs, 40);
@@ -110,4 +112,24 @@ test('native compaction reports one stable call with provider usage and no encry
   assert.equal(events[0].usage.totalTokens, 21);
   assert.match(events[0].callId, /^[0-9a-f-]{36}$/u);
   assert.doesNotMatch(JSON.stringify(events), /fixture-private|test-only|127.0.0.1/);
+});
+
+test('interruption diagnostics survive disk and turn normalization without raw error data', async t => {
+  const { createUsageLedger, createTurnUsage } = require('../electron/model-usage.cjs');
+  const { recoveryDetails } = await import('../src/lib/model-diagnostics.js');
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-recovery-log-'));
+  t.after(() => fs.rm(dir, { recursive: true, force: true }));
+  const file = path.join(dir, 'usage.json');
+  const row = { kind: 'primary', callId: '34436172-5ca0-44cd-aeca-7321f5c9bfd6', status: 'failed', failureStage: 'stream-interrupted',
+    networkErrorCode: 'UND_ERR_SOCKET', httpStatus: 200, responseHeadersReceived: true, lastChunkMs: 350, lastProgressMs: 310,
+    retryIndex: 5, retryLimit: 5, recoveryStopReason: 'budget-exhausted', requestResult: 'incomplete', error: 'PRIVATE_RAW_DATA' };
+  const turn = createTurnUsage(); turn.add(row);
+  await createUsageLedger(file).record(row);
+  const saved = (await createUsageLedger(file).get()).records[0];
+  for (const item of [saved, turn.snapshot().failure]) {
+    assert.equal(item.responseHeadersReceived, true); assert.equal(item.lastChunkMs, 350);
+    assert.match(recoveryDetails(item), /响应未完成.*UND_ERR_SOCKET.*310 ms.*5\/5.*额度用尽/);
+  }
+  await createUsageLedger(file).record({ ...row, retryIndex: 7, requestResult: 'PRIVATE_RAW_DATA', recoveryStopReason: 'PRIVATE_RAW_DATA', networkErrorCode: 'PRIVATE_RAW_DATA' });
+  assert.doesNotMatch(await fs.readFile(file, 'utf8'), /PRIVATE_RAW_DATA/);
 });

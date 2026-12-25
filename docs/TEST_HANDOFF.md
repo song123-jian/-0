@@ -1,5 +1,337 @@
 # Scodex 测试交接
 
+<a id="git-sync-20261225"></a>
+## 源码与 Windows 运行环境同步验收（2026-12-25，1.3.236）
+
+| 范围 | 实测入口、结果和边界 |
+| --- | --- |
+| Git 清单与安全 | 核对 2,259 个计划文件与暂存树。逐个校验 1,419 个强制加入的运行资源，翻译依赖另核对六个 wheel 的 `RECORD`；92 个 Python 字节码缓存排除。扫描 Git 内容的凭据模式与路径；命中已复核为模拟值、变量引用或第三方库格式标记，未发现真实凭据。 |
+| 源码回归 | 从暂存树 `88d24a1e9045fadd0b10c43f37236024f347f316` 检出同一源码/资源，复用宿主的锁定 npm 依赖。隔离用户目录下 `node --test --test-concurrency=4` 执行 34 个定向文件：477 通过、0 失败、0 跳过；`npm run build -- --configLoader runner` 成功并生成 `dist/index.html`。后续交接和路径说明文字不改变受测源码或资源。未重新安装依赖或发布 EXE。 |
+| Windows 运行输入 | 在纯 ASCII 隔离目录从 1,428 项经哈希核对的打包输入中启动内嵌 Python 3.13.9、导入 pip 25.3，通过应用的离线翻译接口实际生成中文；`llama-server.exe --version` 成功，MXC 两项固定资源检查通过。未调用真实线上模型、下载 GGUF、或用此检查替代完整打包及正式版验证。 |
+| GIT-RT-PATH | 含中文用户名的隔离目录在读取同一份 `source.spm` 时由 SentencePiece 报错；失败 1 次，纯 ASCII 路径验证通过，不计为缺文件或已修复。 |
+
+本机原始日志目录 `release/verification/git-sync-20261225/` 不入库；模块日志 SHA-256 `D6BC7F2143EB5D8CC08E8929BED53A1C8DF78FE83555D8B86D1C05F308464387`，构建日志 SHA-256 `22671356660F762653184D44EC94EB612C231B12E61EF7AFF924EA7583BA45EC`。范围、排除和远端回读方式见[项目交接](HANDOFF.md#git-sync-20261225)。
+
+<a id="recovery-20261225"></a>
+## U1—U6 续接与已收响应头后的断流（2026-12-25，正式 1.3.236.0 验收）
+
+**验收对象。** 正式 `D:/cx/Scodex-latest-release/Scodex-Workbench-1.3.232/Scodex.exe`，PE ProductVersion `1.3.236.0`、界面 `1.3.236`，EXE SHA-256 `44238C7BA3AF99CAAD1635E9AF80E57F86D007B76B3F90B93E427E048E6D68B6`，ASAR SHA-256 `D740467267675876A083A1BB29275705515883551F35B29A8DC3F984AE513501`。Windows x64、Node v24.17.0、Electron 45.0.0，实际 Electron UI 接本机 `127.0.0.1` 模型夹具与临时资料；不接真实账号或公网模型。组件、回退和清理边界见[项目交接](HANDOFF.md#recovery-20261225)。
+
+| 验收范围 | 操作、预期及实际 | 结果与证据 |
+| --- | --- | --- |
+| 构建与模块 | 使用本机 Electron、electron-builder 26.15.3 和[离线构建配置](../release/verification/recovery-20261225/formal-1.3.236/offline-build.cjs)生成 Windows x64 候选；21 文件定向回归 370 通过、0 失败、0 跳过。未以模块结果替代 UI。 | 通过：[构建日志](../release/verification/recovery-20261225/formal-1.3.236/build.log)、[模块日志](../release/verification/recovery-20261225/formal-1.3.236/modules.log) |
+| U1｜继续与原回答 | 针对主窗、独立窗、手输「继续」、重开及权限续接运行 6 个场景；用户记录可见、沿用原回复，不把「继续」作为新提示词，重开不会自行发请求，已完成的写入不重复。 | 6/6 通过：[续接](../release/verification/recovery-20261225/formal-1.3.236/formal-continuation-ui.json) |
+| U2/U3｜断流与重连 | 注入收头后未完成流、耗尽、送达未知、禁用、取消及部分文件覆盖。第五次重连可完成；耗尽五次后停止自动重连，不发第六次重连；未确认送达不自动重发，已成功写入仅执行一次。 | 6/6 通过：[断流](../release/verification/recovery-20261225/formal-1.3.236/formal-network-ui.json) |
+| U3｜备用线路 T11 | 在隔离回环场景中跑 14 轮，核对审批、备用优先次序、冷却、半开探测及恢复。 | 通过：[T11](../release/verification/recovery-20261225/formal-1.3.236/formal-routing-t11.json)，不替代公网线路或全矩阵 |
+| U5｜模型中心 | 模型中心隔离运行 34 项；包括被测设置、请求与运行诊断。 | 34/34 通过：[模型中心](../release/verification/recovery-20261225/formal-1.3.236/formal-model-center-ui/report.json) |
+| U6｜断点 T16 | 模拟断点保存受阻，提示保留聊天和已完成操作；释放阻塞后重开回读，既有文件实际只追加一次，重复操作被阻止。 | 通过：[T16](../release/verification/recovery-20261225/formal-1.3.236/formal-checkpoint-ui.json) |
+| U3-SW｜手动切模的追加时序 | 10 秒退避开始后 130 ms 受理切换；新模型请求在退避开始后 10,009 ms 到达。后续完成同一回答、旧模型重发 0 次、保留既有工具结果、文件追加一次。旧流迟到未独立注入。 | 退避前接手断言失败 1 次，按原判留存，不视为通过或公网实测：[原报告](../release/verification/recovery-20261225/formal-1.3.236/formal-manual-switch-ui.json)、[回查](../release/verification/recovery-20261225/formal-1.3.236/manual-switch-readback.json) |
+| 正式入口 | 回读三个快捷方式，只有开始菜单「Scodex工作台」目标及工作目录、图标从候选更新为正式版，启动参数不变。取该快捷方式解析出的正式 EXE，以独立 profile 运行 `stream` / `headers`，两项均通过，隔离程序正常退出、测试资料已自动清除。 | 通过：[快捷方式](../release/verification/recovery-20261225/formal-1.3.236/shortcuts-final.json)、[目标复验](../release/verification/recovery-20261225/formal-1.3.236/shortcut-target-final-smoke.json) |
+| 组件和资料保护 | 最终逐项复核正式目录及唯一回退副本各 1,610 项、版本、快捷方式和受保护资料的基线哈希。 | 通过：[最终核验](../release/verification/recovery-20261225/formal-1.3.236/postflight.json) |
+| R-CL｜非关键清理 | 进程启动前被环境策略拒绝；只读确认 3 个旧组件暂存文件和 T16、手动切模的两个旧合成目录都未被删除或移动。正式入口复验正常，不重做清理。 | 策略阻塞，0 次实际删除执行：[清理回查](../release/verification/recovery-20261225/formal-1.3.236/cleanup-readback.json) |
+
+**历史结果（不纳入最终通过计数）。** 较早候选模块为 165/165；随后同轮中间构建仅 368/370，失败为断流禁用与部分输出的旧断言，保留[旧日志](../tmp/recovery-evidence-wanFl8/regression.log)和[摘要](../tmp/recovery-evidence-wanFl8/summary.json)。旧候选[第一次启动](../tmp/recovery-candidate-2JjQ2M/chat.json)及[第二次启动](../tmp/desktop-check-fZNUMa/chat.json)未取得调试端口，0 项 UI，均不作为正式版证据。历史两次真实 `UND_ERR_SOCKET` 的 HTTP 200 后断开只能说明失败阶段，不能确认具体断开方，也不能据隔离结果判断真实 Astra 线路可用性。
+
+
+<a id="reliability-p1-p14-release-20261223"></a>
+## P1—P14 步骤 11—12：1.3.232 正式程序验证（2026-12-23）
+
+| 验收对象 | 方法与实际结果 | 状态 |
+| --- | --- | --- |
+| 真实 CLI App Server | `node --test tests/app-server-engine.test.mjs tests/app-server-provider-recovery.test.mjs tests/resume-progress.test.mjs tests/model-recovery-policy.test.mjs`。实际发现本机 Codex CLI 并由套件预检；含真实 App Server 进程与 loopback 服务交互。104 通过、0 失败、0 跳过。 | 通过（本机 CLI + loopback provider，不含公网供应商） |
+| 续接正式 UI | `node tests/chat-continuation-ui.cjs <formal-1.3.232\Scodex.exe> <new-report> 1.3.232`。主窗口、detached、typed、restart、permission-handoff、permission-handoff-restart 共 6/6 成功，检查点恢复时无重复请求，实际写入计数均为 1。 | 通过 |
+| 推理强度正式 UI | `node tests/reliability-effort-ui.cjs <new-evidence> <formal-1.3.232\Scodex.exe>`；2/2 通过，涵盖未知能力模型选择及实际请求携带值。 | 通过（loopback） |
+| 模型中心及可靠性设置 UI | `node tests/model-center-ui.cjs <formal-1.3.232\Scodex.exe> 1.3.232 <evidence-dir>`；最终报告 34/34 通过、退出 0，包含设置回读/重启、429 等错误与 turn-execution。错误展示子场景显式将 `retryLimit=0`，避免和独立五次恢复策略重叠。 | 通过 |
+| 正式快捷方式 | 桌面和开始菜单快捷方式回读均指向正式 `.232`，参数仍指定原 `D:/cx/Scodex/scodex-workbench`；从桌面快捷方式启动后主窗口响应。 | 通过 |
+| 版本和组件 | PE FileVersion `1.3.232`、ProductVersion `1.3.232.0`；formal EXE/ASAR 与最终候选逐项关键哈希一致。`.231` 完整回滚副本文件数与字节数一致、EXE 哈希一致；Qwen 模型和 profile sidecar 在 `.232` 保留且哈希一致。 | 通过 |
+
+**证据目录：** `../release/verification/reliability-release-20261223/`。续接 UI 候选报告 `chat-continuation-candidate2-1.3.232/acceptance.json`、正式报告 `formal-1.3.232/acceptance.json`；推理强度 `formal-1.3.232/reasoning-effort-ui.json`；模型中心报告及截图在 `formal-1.3.232/model-center-ui/report.json/`；快捷方式回读在 `formal-1.3.232/shortcuts-before.json` 与 `shortcuts-after.json`。
+
+**界限：** 不含公网模型或真实账号请求；正式主程序当前由桌面快捷方式启动并响应。步骤 8—10 本轮另以 97 项模块回归通过，步骤 7 仍缺实际备用线路优先级与熔断冷却；T01—T16 不能以本组 104 项替代完整逐项矩阵。初次 UI 失败证据保留于旧报告，最终修复后整套 34/34 通过。
+
+对应项目状态见[项目交接](HANDOFF.md#reliability-p1-p14-release-20261223)。
+
+<a id="reliability-p1-p14-steps8-10-20261223"></a>
+## P1—P14 步骤 8—10 复验及 UI 故障修复（2026-12-23）
+
+| 范围 | 实际入口与结果 | 状态 |
+| --- | --- | --- |
+| 步骤 8：文件分类/恢复 | `node --test tests/task-file-summary.test.mjs tests/task-file-changes.test.mjs`，覆盖源码、测试、生成物、未知文件单一分类，以及文件恢复冲突、撤销和部分中断恢复。 | 包含在合并集合中通过 |
+| 步骤 9：交付证据 | `node --test tests/delivery.test.mjs tests/delivery-report.test.mjs`，覆盖真实写入及后续读取证据、失败不得报完成、UI 操作必须有功能验证等。 | 包含在合并集合中通过 |
+| 步骤 10：诊断/超时/推理参数 | `node --test tests/model-observability.test.mjs tests/model-request-timeouts.test.mjs tests/model-recovery-policy.test.mjs`；正式 UI 推理强度请求记录 2/2、模型中心完整界面 34/34。 | 通过（本机 fixture） |
+| 步骤 7 边界复查 | 执行链只有 `failoverEnabled` 配置及设置开关；未发现备用线路排序执行、兼容性筛选或熔断冷却状态机。 | 未完成，不伪报通过 |
+| 合并定向集合 | `node --test tests/model-recovery-policy.test.mjs tests/app-server-provider-recovery.test.mjs tests/task-file-summary.test.mjs tests/task-file-changes.test.mjs tests/delivery.test.mjs tests/delivery-report.test.mjs tests/model-observability.test.mjs tests/model-request-timeouts.test.mjs tests/resume-progress.test.mjs`；97 通过、0 失败、0 跳过。 | 通过 |
+| 正式整套 UI | `node tests/model-center-ui.cjs <formal-1.3.232\Scodex.exe> 1.3.232 <evidence-dir>`；34/34 通过，退出码 0。 | 通过 |
+
+**异常根因：** 初始完整 UI 运行在错误展示场景触发 429 后，正式产品按已启用的重连策略继续发送请求；测试却仍要求该场景只发送一次并等待 17 秒 Retry-After 后单次失败，因而等待超时并报“Turn finished before inspecting details”。隔离复现确认 429 重复请求且任务仍运行。修复只作用于错误展示/不重发 UI 子场景：调用 `updateSandboxConnection({ retryLimit: 0 })` 明确关闭重试，并保留 Retry-After 错误文字断言；五次恢复预算、Retry-After 和停止退避由独立策略及 Provider Bridge 测试覆盖。修复后隔离 turn-execution 15/15、正式完整 UI 34/34 通过。
+
+**证据：** 正式 UI 报告 `../release/verification/reliability-release-20261223/model-center-ui-final/report.json`（34/34）；隔离 turn-execution 报告 `turn-execution-fixed-final/report.json`（15/15）；步骤 8—10 合并日志 `../release/verification/reliability-release-20261223/steps8-10-targeted-20261223.log`（97/97，SHA-256 `D4735E3E6DA44D3B09426C0B3B07610F5892B4CEDDF1A4B70B977FB6F181C1B3`）。初始失败报告 `formal-1.3.232/model-center-ui/report.json/report.json` 与诊断报告 `turn-execution-diagnostic-2/report.json` 保留作为根因证据。
+
+对应项目状态见[项目交接](HANDOFF.md#reliability-p1-p14-20261222)。
+
+<a id="reliability-p1-p14-step1-20261222"></a>
+## P1—P14 步骤 1 隔离基线与断线环境（2026-12-22）
+
+**验收对象：** 原确认方案步骤 1；工作区基线 `7d2d44a0bff70ba7dff63cb18f257e1a2dfb56be`（分支 `main`），Node.js `v24.17.0`。仅验证隔离环境、续接模块与本地回环传输，不改产品源码。
+
+| 范围 | 实际入口与结果 | 状态 |
+| --- | --- | --- |
+| 隔离回环 | `node --test tests/local-model-transport.test.mjs tests/model-loop-recovery.test.mjs tests/resume-progress.test.mjs`；本地 transport 用 `127.0.0.1` 随机端口并在测试结束关闭连接，续接测试在 `os.tmpdir()` 的独立临时目录运行并清理。合计 31 项通过、0 失败、0 跳过。 | 通过 |
+| T16 请求结果未知／恢复重放 | 前序接续摘要记录一次模块级复现：pending 检查点保存后副作用执行一次，后续加密保存失败并重开，旧 pending 检查点使同一副作用再次执行；该次原始日志未持久化。本轮修复前 RED 是第二次模块级未达标观察：恢复 pending write 后 `read_file` 可执行，但重复 `write_file` 仍进入执行器；RED 独立日志未持久化。修复后新增恢复路径回归，先允许 `read_file`，再按规范化参数拦截同一 `write_file`，结果保持 `ok=false`、`outcome_unknown=true`，且执行器只收到只读调用。`node --test tests/agent-runtime.test.mjs` 43/43、`node --test tests/resume-progress.test.mjs` 14/14、`node --test tests/model-loop-recovery.test.mjs` 14/14；前两次未达标后进行 1 次修复尝试。原加密检查点保存失败/重开整链未重跑，真实入口未验证。 | 模块级定向回归通过；步骤 11 真实入口待验 |
+| 真实 App Server / CLI | 未运行 `tests/app-server-engine.test.mjs`。该测试模块加载时会解析并检查本机 App Server 可执行文件，套件也包含子进程启动路径；本步避免触发真实 CLI。 | 未运行；不计通过或失败 |
+
+**证据：** `../release/verification/reliability-p1-p14-20261222/t16-isolated-repro.json`（SHA-256：`FD09C8C54FB4847AAD52153E8667F97CFF64373BB1C2D06410E70D2742CC205B`）。该 JSON 保留前序复现 provenance，并新增本轮 RED、修复后模块回归、源码哈希和未覆盖边界；未把模块级结果冒充真实 App Server 验收。
+
+**边界：** 未访问真实凭据、供应商、CLI、Electron 用户资料；未读取或修改 `tmp/current-t16.diff`；既有用户工作树修改保留。真实 CLI/App Server 与 Electron 场景按原方案步骤 11 单独验收，不能由本地 loopback 单测替代。
+
+对应项目检查点见[项目交接](HANDOFF.md#reliability-p1-p14-20261222)。
+
+<a id="reliability-p1-p14-step2-20261223"></a>
+## P1—P14 步骤 2 统一网络参数与配置模型（2026-12-23）
+
+**验收对象：** 原确认方案步骤 2（P9/P12）；工作区续接基线 `7d2d44a0bff70ba7dff63cb18f257e1a2dfb56be`。本步只核对本地配置契约、持久化兼容及模型请求参数校验，不调用外部供应商、不使用真实凭据。
+
+| 范围 | 实际入口与结果 | 状态 |
+| --- | --- | --- |
+| 显式推理强度校验 | `electron/model-connection.cjs` 的 `request()` 统一校验所有非 `undefined` 的显式值；回归覆盖 `null`、`false`、`0` 均明确报“推理强度无效”，不静默退回保存值。界面路径先经 `resolveRequestedEffort()` 归一化；`undefined` 保留已保存设置，空串仍表示服务端默认。 | 通过（模块级） |
+| 配置保存、重开与旧配置兼容 | `tests/model-connection.test.mjs` 验证可靠性设置保存/重开/进入请求，以及旧配置 retryLimit=6 归一到 5、保留自定义超时并且读取迁移不改写原文件。 | 通过（fixture） |
+| 定向套件 | `node --test tests/model-recovery-policy.test.mjs tests/model-connection.test.mjs tests/model-api-channel.test.mjs tests/model-capabilities.test.mjs tests/model-observability.test.mjs`；89 项通过、0 失败、0 跳过。 | 通过 |
+| 真实入口边界 | 未启动真实 App Server/CLI，未发起真实模型请求；不作为步骤 11 证据。 | 未运行；不计通过或失败 |
+
+**证据：** `../release/verification/reliability-p1-p14-20261222/step2-parameter-contract-tests.log`（命令退出码 0；89/89）。
+
+**边界：** 只证明上述本地模块及 fixture 覆盖范围；没有验证真实 CLI/App Server、外部服务、正式程序 UI 或真实模型推理。T16 未在本步重试，仍按项目交接保留原模块级未修复状态与次数。
+
+对应项目检查点见[项目交接](HANDOFF.md#reliability-p1-p14-20261222).
+
+<a id="reliability-p1-p14-step3-20261223"></a>
+## P1—P14 步骤 3 可靠性设置中心 P9（2026-12-23）
+
+**验收对象：** 原确认计划步骤 3 / P9；隔离 source-dev 1.3.231 UI。目标验收仍为可靠性设置分组与说明、单项恢复、保存回读和重启；本次只记录 UI 启动阻塞，不构成 P9 功能通过或功能失败结论；P9-S3 本事项连续未达标 1 次（启动门禁失败）。
+
+| 范围 | 实际入口与结果 | 状态 |
+| --- | --- | --- |
+| UI 入口与共享前置门禁 | `node tests/model-center-ui.cjs --source-dev 1.3.231 "D:\cx\Scodex\release\verification\reliability-p1-p14-20261222\step3-p9-ui-20261223-ee52ce3a1b8342bb80a6b1f3b6bcd577"`；测试先等待 `.reference-new-chat:not(:disabled)` 的 Workbench-ready 条件，再进入后续设置断言；本次报告显示未到达 P9 断言。 | 阻塞 |
+| P9 断言 | 报告 `checks=[]`；`tests/model-center-ui.cjs` 中 P9 检查位于约 681–740 行，可靠性分组、无效反馈、推荐值恢复、保存回读等断言本次均未形成执行证据。 | 尚未验证 |
+| 本次测试报告 | `status=failed`、`checks=[]`、`applicationExited=false`、`exitFailed=true`；报告未提供可定位的 `error` 或 `message`。 | 失败（启动尝试）；P9 行为未判定 |
+| 进程与隔离清理 | 最近只读核对于 2026-12-23 03:16:23 +08:00，Node PID 21852 仍运行、Electron PID 7116 仍运行；本轮未结束进程、未清理隔离目录 `C:\Users\宋建建\AppData\Local\Temp\scodex-model-center-ui-bVmbwW`（只读核对时仍存在），fixture 收尾终态尚未确认。 | 未完成 |
+
+**证据：** `../release/verification/reliability-p1-p14-20261222/step3-p9-ui-20261223-ee52ce3a1b8342bb80a6b1f3b6bcd577/report.json`；SHA-256：`AEA29F8948E964ADFF4ADA9E0B8E86E5C9E2E1E823CE6135C10489C7199F70DD`。
+
+**恢复条件：** 先核实当前测试进程及 fixture 收尾状态并读取已有诊断输出，不重复启动同一隔离运行；根据实际首个失败点判断是测试门禁、环境还是应用启动问题。若需改动共享启动链，先界定影响与验收范围；P9 原验收条件不变，须在可靠性设置中心真实 UI 上完成分组/说明、单项恢复、保存回读和重启，并保留对应检查证据。
+
+对应项目检查点见[项目交接](HANDOFF.md#reliability-p1-p14-20261222).
+<a id="reliability-p1-p14-step4-20261223"></a>
+## P1—P14 步骤 4 共用五次恢复 P1/P13（2026-12-23）
+
+**验收对象：** 原确认方案步骤 4；对 `startProviderBridge` 直连恢复路径的隔离回环补充测试。环境 Node.js `v24.17.0`；上游请求由测试 `fetchImpl` 控制，不使用真实 CLI/App Server、外部供应商或真实账号。
+
+| 场景 | 实际入口与结果 | 状态 |
+| --- | --- | --- |
+| 初次成功不消耗预算 | `tests/app-server-provider-recovery.test.mjs`；首次上游响应成功，调用 1 次、退避 0 次、`retryIndex=0`。 | 通过 |
+| 429 与确认未发送错误共享五次预算 | 同一 Provider Bridge 请求交替产生 429 和 `ECONNREFUSED`；共 5 次恢复、6 次上游调用；重试序号为 1–5，`Retry-After: 3` 生效，退避为 3000/2000/4000/8000/8000 ms。 | 通过 |
+| 结果未知不重放 | `ECONNRESET` 后只调用上游 1 次、没有 retry phase、预算未消耗；本地桥返回 502。 | 通过 |
+| 退避中取消 | 首次 `ECONNREFUSED` 进入退避后取消；不发起后续上游请求，调用仍为 1 次，恢复状态标记 cancelled。 | 通过 |
+| 测试入口修正与最终复验 | 第一次命令因 `.mjs` 文件误用 CommonJS `require`，在测试体执行前失败（退出码 1）；改为 ESM 导入及 `createRequire` 后，第二次命令 4/4 通过、0 失败、0 跳过（退出码 0）。前次失败是测试入口问题，不是产品逻辑结论。 | 通过（修复后） |
+
+**证据：** 测试文件 `../tests/app-server-provider-recovery.test.mjs`，SHA-256 `2488B52846EE5D825754BDFCC98591489CD236BC0F89E449FC6754380DD25F8F`。首次失败日志 `../release/verification/reliability-p1-p14-20261222/step4-provider-bridge-tests-20261223.log`，SHA-256 `024683E82591149C5B497EB4547BE4F119ACBE9FD3064A16AB4231B808CF8BB5`；修复后通过日志 `../release/verification/reliability-p1-p14-20261222/step4-provider-bridge-tests-fix1-20261223.log`，SHA-256 `04333A1834708D5F178431F44DA023F53360502B431935FC1D2BD737502DB3CE`。
+
+**边界：** 仅证明本地 Provider Bridge/恢复模块在上述 fixture 时序下的行为；没有验证真实 App Server、CLI、外部模型、服务端真实发送状态、Electron UI 或正式程序。真实入口仍按原方案步骤 11 验收；生产实现未改。
+
+对应项目检查点见[项目交接](HANDOFF.md#reliability-p1-p14-20261222).
+
+<a id="reliability-p1-p14-step5-20261223"></a>
+## P1—P14 步骤 5 原始方案与检查点 P2/P10（2026-12-23）
+
+**验收对象：** 原确认方案步骤 5；检查点文件版本快照与重启恢复安全语义。环境 Node.js `v24.17.0`，测试使用 `os.tmpdir()` 独立目录和真实 `createTaskFileChanges` tracker；不调用真实 App Server/CLI、外部供应商或真实账号。
+
+| 场景 | 实际入口与结果 | 状态 |
+| --- | --- | --- |
+| 当前文件版本快照 | `captureFileVersionSnapshot()` 从 tracker 读取 `src/app.js` 的当前内容并保存 SHA-256 与 `valid=true`；用例断言路径、哈希和字段均与实际文件一致。 | 通过 |
+| checkpoint 保存与重开 | `createTaskContinuationStore()` 保存 `fileVersions` 后重新创建 store 并读取同一任务；快照内容保持不变，未把历史记录伪装成新的当前状态。 | 通过 |
+| 外部修改后的恢复 | checkpoint 之后外部改写同一路径；`restoreContinuationMessages()` 只生成“历史核对线索／先只读核对／不得按旧快照覆盖”的恢复提示，测试回读文件确认外部内容未被覆盖。 | 通过 |
+| 语法与合并回归 | `node --check electron/task-continuation.cjs electron/main.cjs tests/resume-progress.test.mjs` 分别通过；`node --test tests/resume-progress.test.mjs` 为 15/15；三模块合并为 72/72。 | 通过 |
+
+**证据：** `../release/verification/reliability-p1-p14-20261222/step5-checkpoint-file-snapshot-20261223.log`，SHA-256：`98207409BAD49B840A194A9A8540963934783D1BC7E6DDB7AA70CFB1F6EC09CC`。源码哈希与项目交接同节记录。
+
+**边界与补验条件：** 本步未验证 Electron `safeStorage` 真实进程重开、真实 App Server/CLI、正式程序 UI、外部模型或 T16 全链；这些仍必须在原步骤 11 的实际入口上补验。测试只证明旧快照不会在该 fixture 中覆盖外部修改，不能把模块级通过扩大为生产或正式版本结论。
+
+对应项目检查点见[项目交接](HANDOFF.md#reliability-p1-p14-step5-20261223)。
+<a id="scodex-steering-skill-20261221"></a>
+## 项目级运行中补充验收 Skill（2026-12-21）
+
+**验收对象：** D:\cx\Scodex\.agents\skills\scodex-steering-acceptance\SKILL.md；SHA256：0655ae7223b2c24da5a032db2bb723d5a41212025af58044c33b9930e3ca3585。Node.js v24.17.0；本轮只验证技能文档及本地加载，不变更或复验产品功能。
+
+| 验收对象 | 实际入口、方法与结果 | 状态 |
+| --- | --- | --- |
+| 文件完整性 | 严格 UTF-8 解码，无 BOM、无替换字符，LF；包内只有 SKILL.md，字节及 SHA256 与创建检查点一致。 | 通过 |
+| Scodex YAML 解析 | electron/skill-package.cjs 的 readSkillManifest() 实读目标文件；name 与 description 有效、issue 和 metadataIssue 为空，allowImplicitInvocation=true。 | 通过 |
+| Scodex 项目发现 | electron/local-capabilities.cjs 的 discoverLocalCapabilities() 找到项目 .agents/skills；electron/scoped-skill-sources.cjs 在该来源检出唯一同路径目标，originScope=workspace。个人来源使用不存在的隔离路径，没有扫描个人配置。 | 通过 |
+| 目录搜索与正文读取 | createSkillCatalog() 执行 skill_search 后正文尚未加载；skill_open 与 assertLoaded 实读全文，全文和 SHA256 均与磁盘一致。 | 通过 |
+| 显式调用 | resolveExplicitSkill() 对“使用 $scodex-steering-acceptance 排查 Scodex 运行中补充已提交但计划没更新”返回 found；真实目录初始化加载对应全文，assertLoaded 返回当前哈希。未启动模型或业务验收。 | 通过 |
+| Codex 实际加载器 | 已安装 codex-cli 0.149.1，app-server --stdio；仅 initialize → initialized → skills/list，cwds=[D:\cx\Scodex]、forceReload=true；返回唯一目标、scope=repo、enabled=true，无目标相关解析错误。未调用 thread/start、turn/start 或模型接口。 | 通过 |
+| 词法正反例 | 故障正例和“再补充一个需求：把按钮改成蓝色”均能成为词法候选，但都没有因搜索自动加载正文；两者均不是显式技能请求。此结果不等于语义自动选择通过，也不把反例候选命中记成误执行。 | 仅目录边界通过 |
+| quick_validate.py | 随附 Python 启动时出现 ModuleNotFoundError: No module named 'yaml'，未进入内容校验。实际尝试 1 次；没有安装全局依赖或伪称该验证器通过。格式改由上述真实解析／加载证据覆盖。 | 验证器环境受阻 |
+| 隔离与清理 | 验证专用 CLI 终态已核实；独占生成的临时 CODEX_HOME 在进程关闭后核对绝对路径并移除。未读取正式账号、未启动模型任务、未替换正式程序。 | 通过 |
+
+### 证据与补验条件
+
+- 原始报告：D:\cx\Scodex\release\verification\scodex-steering-skill-20261221\skill-validation.json；含七项确定性检查、实际 CLI 路径／版本、源模块哈希、完整文件哈希、正反例候选结果、环境失败与清理终态。
+- 新进程加载结果只覆盖该进程；当前桌面旧聊天是否已注入本技能未验证。本文不宣称业务验收、真实模型受理或正式程序行为因此通过。
+- U1／模型自动选择边界：未执行，连续未成功次数 0；恢复条件为获准的隔离模型入口和明确费用范围。对同一技能版本分别投递故障正例与普通聊天补充反例，读取真实选用／加载轨迹，确认前者选用、后者不启动本验收。只检查元信息文字、词法候选或自评不能替代该补验。
+- [项目交接同名章节](HANDOFF.md#scodex-steering-skill-20261221) 记录本轮范围与后续动作。既有源码／交接差异保留；未重跑与本轮文档无关的构建、1,655 项产品测试或正式程序 UI 验收。
+
+<a id="reliability-implementation-20261221"></a>
+## 可靠性、推理强度与安全续接验收（2026-12-21）
+
+**前置验收对象：** 本段记录正式替换前的 D:/cx/Scodex 工作区源码和 1.3.230 包；在该阶段正式安装仍为 1.3.230。后续 1.3.231 正式目录、快捷方式和真实用户资料验收见下方 [1.3.231 正式替换与真实入口验收](#formal-replacement-1-3-231-20261221)。
+
+| 验收对象 | 实际命令、环境与结果 | 状态 |
+| --- | --- | --- |
+| 定向核心回归 | node --test tests/chat-task-intent.test.mjs tests/conversation-revisions.test.mjs tests/turn-execution.test.mjs tests/delivery-report.test.mjs tests/instruction-context.test.mjs tests/model-capabilities.test.mjs tests/model-api-channel.test.mjs tests/model-observability.test.mjs tests/plan-workflow.test.mjs；117 项通过，0 失败、0 跳过。 | 通过 |
+| 关键回归集 | node --test --test-concurrency=4 tests/app-server-engine.test.mjs tests/model-capabilities.test.mjs tests/model-api-channel.test.mjs tests/model-observability.test.mjs tests/conversation-revisions.test.mjs tests/turn-execution.test.mjs tests/delivery-report.test.mjs tests/chat-task-intent.test.mjs，设置 SCODEX_TEST_APP_SERVER 指向本机已核实的 Codex CLI 0.163.0-alpha.10.2；156 项通过。 | 通过 |
+| 全量 Node 回归 | SCODEX_TEST_APP_SERVER=...codex.exe node --test --test-concurrency=4 tests/*.test.mjs；1,655 项，1,647 通过，0 失败，8 跳过。日志：full-node-tests-with-cli.log。 | 通过；8 项环境跳过 |
+| 跳过项范围 | 6 项 Windows ProcessContainer／PSEC 用例因当前宿主不提供该能力；2 项旧 CLI launcher 用例因未配置 SCODEX_LEGACY_ROOT。未将其计为失败，也不外推对应隔离能力已验收。 | 跳过 |
+| 推理强度真实隔离 UI | node tests/reliability-effort-ui.cjs；隔离 Electron、独立 profile／workspace、本机回环 OpenAI 兼容服务。未知能力模型显示“回答深度”，原生键盘选择“高”，界面摘要为“高”，实际 /v1/chat/completions 请求含 reasoning_effort: high，回复完成。证据：effort-ui-verified.json。 | 通过 |
+| App Server／520／续接 | 关键集覆盖 HTTP 520 可续接、结果未确认不自动 replay、流中断保留部分输出、成功写入不重放、明确强度拒绝只适配一次；另有 app-server-tests.log 的 69／69 通过记录。 | 通过 |
+| 构建 | npm run build；Vite 7.3.7，1,969 个模块转换，退出码 0。日志：renderer-build-final.log。 | 通过 |
+| 语法、差异与编码 | node --check 检查 10 个本轮受影响 JS/CJS 文件；git -c core.whitespace=cr-at-eol diff --check；目标文本文件均 UTF-8 无 BOM。 | 通过 |
+| 其他桌面脚本 | 旧 UI 脚本仍有选择器或严格浮点断言与当前 DOM／渲染值不匹配，未将其写成产品失败，也未将其写成通过；需要更新脚本后再补验。 | 尚未完成验证 |
+| 真实公网模型与正式程序 | 本轮未使用真实账号、未发起可能计费的线上请求，未重建／替换正式安装目录；因此不宣称线上服务采用推理强度或正式版本已包含本轮最新源码。 | 尚未完成验证 |
+
+### 证据与恢复条件
+
+- 证据根目录：D:\cx\Scodex\release\verification\reliability-20261221。核心文件包括 focused-tests-final.log、critical-regression-with-cli.log、full-node-tests-with-cli.log、effort-ui-verified.json、renderer-build-final.log、final-source-hashes.json。
+- 首次全量命令因默认 ../bin/codex.exe 不存在而未作为结论；只停止了该命令的本轮进程树，随后使用实际已安装 CLI 重跑并得到 1,647／1,655 通过。
+- 旧 UI 日志保留为诊断证据；不能把过时选择器、严格浮点比较或正式程序未接入当前源码的结果外推为本轮源码功能失败。
+- 正式发布／替换恢复条件：明确指定正式目标和版本映射，先生成并验收候选包，确认 1.3.229 完整回退副本、入口、组件清单和哈希后，才执行正式替换并回读。
+- 当前只读回读快捷方式：桌面链接带 --user-data-dir="D:\cx\Scodex\scodex-workbench"，开始菜单链接参数为空；两者目标同一正式 EXE。未修改，正式发布前需确认开始菜单是否应显式绑定资料。
+
+<a id="formal-replacement-1-3-231-20261221"></a>
+## 1.3.231 正式替换与真实入口验收（2026-12-21）
+
+**验收对象：** `D:/cx/Scodex-latest-release/Scodex-Workbench-1.3.231/Scodex.exe`、其正式资料 `D:/cx/Scodex/scodex-workbench`、桌面和开始菜单快捷方式，以及保留的 `D:/cx/Scodex-latest-release/Scodex-Workbench-1.3.230` 回退目录。环境为 Windows x64、Node.js v24.17.0。用户接受当前聊天资料状态并授权复验；二次正式入口检查未发送模型请求，聊天文件二次复验前后内容稳定。首次复验因 UI 尚在加载而失败，第二次采用等待完整资料 UI 后通过，证据分别保留。
+
+| 验收对象 | 实际命令、环境与结果 | 状态 |
+| --- | --- | --- |
+| App Server 入口修复 | 原入口对不存在的 `D:/cx/Scodex/bin/codex.exe` 失败；新增 `tests/app-server-test-entry.cjs` 后，使用实际原生 Codex CLI 运行 `tests/app-server-engine.test.mjs`，`tests 72 / pass 72 / fail 0 / skipped 0`。独立缺失覆盖预检仍按预期失败并指出 `SCODEX_TEST_APP_SERVER` 无效。 | ✅ 通过 |
+| 真实模型最小验证 | `real-model-minimal.json`：模型目录 HTTP 200，发现并返回 `gpt-6.2-sol`；请求 `reasoning_effort=high`，HTTP 200，`finish_reason=stop`，凭据未写入回执。 | ✅ 通过 |
+| 候选与正式组件完整性 | `formal-1.3.231-manifest.json`：候选 1,604 个文件与正式 payload 逐文件匹配，0 个 payload 差异；正式总计 1,608 个文件。额外的 3 个 Qwen3 模型文件和 `scodex-local-profile.json` 与既有本机资料清单保留。 | ✅ 通过 |
+| 正式程序和快捷方式 | 正式目录 `D:/cx/Scodex-latest-release/Scodex-Workbench-1.3.231`；EXE SHA-256 `FAB0E72E8B549A1CDA039DA0A1411AE33364540DBCCEE8F4366AEBC1AB87DBBC`，ASAR SHA-256 `A5045559EA033B823EA947F2574F3F49B3576D4B87FCD1C6895B815A53DE09B4`。两个快捷方式均实际回读为 `.231` 目标并绑定同一资料目录。 | ✅ 通过 |
+| 正式 smoke | 先后两次断言失败均定位为测试夹具把本地模型的 `state.hasCredential=true` 当作真实云凭据；未发现程序崩溃。`tests/smoke.cjs` 已改为检查 `cloudConnection.hasCredential`。修正后以正式 `.231` EXE 运行，退出码 0；证据 `formal-smoke-1.3.231-fixed/`。 | ✅ 通过 |
+| 真实用户资料入口 UI | 二次复验 `formal-user-profile-1.3.231/formal-user-profile-recheck-20261221-v2.json`：运行态版本和 `userDataPath` 正确；2 个聊天、28 条消息、3 个项目；设置页 22 个分类可打开，返回聊天和输入框获焦均通过；退出菜单正常退出，退出码 0；无模型请求。首次复验因资料尚未加载完成未通过，修正就绪条件后重验通过。 | ✅ 通过（第二次） |
+| 聊天库持久化完整性 | 历史写前基线为 561,210 字节／SHA-256 `f9edc2382ed464a85625a0ead2c5b4b7d36a840a0f30e045efe606ab2eb0e326`，首次检查后为 562,300 字节／SHA-256 `6927e871d0f170dd67b1800c79774a35aa17a75d4254a5e59e90a2dd8d516f89`；其原因、写入方和语义变化仍未确认，精确写前副本未找到。用户明确接受当前 562,300 字节状态后，二次复验前后哈希和字节数一致、JSON 解析内容深比较一致；未恢复或覆盖聊天文件。只将“接受状态后的当前入口与稳定性”判为通过，不将历史变化判成无损或已解释。 | ✅ 当前接受状态下通过；历史原因未确认 |
+
+### 证据边界与恢复条件
+
+- 原始 App Server 集中失败的结论不能直接外推为产品故障；可复用的有效结果是入口修复后的 72／72 通过和缺失入口的快速失败预检。若换到没有原生 CLI 的机器，只能标记环境阻塞，不能删除断言或降低验收标准。
+- 正式入口 smoke 未发起真实模型生成；真实模型证据仅来自隔离最小请求，未作为正式资料长任务验收替代物。
+- 用户已接受当前 `conversations.json` 状态并授权一次正式 `.231` 复验；二次复验在退出后确认聊天文件前后哈希、字节数及解析内容一致，未覆盖、恢复或发送模型请求。首次复验触发了 `workbench-startup.json` 启动记录更新但未改变 `conversations.json`，且因过早读取加载中界面而失败；第二次通过调整就绪等待后成功。历史 561,210→562,300 字节变化依然未知，若未来要判定该历史差异，需提供精确写前副本；`.230` 只回退程序组件、不能恢复聊天文件。
+
+证据根：`D:/cx/Scodex/release/verification/reliability-release-20261221`。本节的正式 smoke 截图、用户资料报告、App Server 日志、真实模型回执、正式清单和快捷方式回执均留存于该目录。两份一次性复验脚本已按项目清理约定移至 `D:/cx/Scodex/手动删除/20261221-formal-profile-recheck-helpers`，SHA-256 与原文件一致；JSON 复验回执留在证据目录。
+
+<a id="steering-plan-refresh-20261221"></a>
+## 运行中补充与任务计划刷新（2026-12-21）
+
+**验收对象：** 工作区已有源码改动，包版本 1.3.230；正式安装仍保持既有 1.3.230，未重建或替换。本轮运行 Node.js v24.17.0；项目交接见[运行中补充要求与计划刷新](HANDOFF.md#steering-plan-refresh-20261221)。
+
+| 验收对象 | 实际命令、环境与结果 | 状态 |
+| --- | --- | --- |
+| 运行时计划刷新回归 | `node --test tests/conversation-steering.test.mjs tests/steering.test.mjs tests/plan-workflow.test.mjs tests/agent-runtime.test.mjs tests/chat-visual-presentation.test.mjs`：106 项通过，0 失败、0 跳过；覆盖补充进入后续模型轮次和更新现有计划保留已完成项。 | 通过 |
+| 运行时语法与限定差异 | `node --check electron/agent-runtime.cjs` 退出 0；`git -c core.whitespace=cr-at-eol diff --check -- electron/agent-runtime.cjs tests/steering.test.mjs` 退出 0。 | 通过 |
+| 隔离源码 UI | 实际启动当前源码 Electron 1.3.230；profile、Scodex home、工作区与 Vite 缓存使用独立临时路径，模型连接限定本机回环夹具。启动校验通过；没有访问正式资料。 | 通过 |
+| 单次补充消息与状态 | 通过真实输入框和“提交运行中补充”控件发送一次。回读到一条关联当前活动 request ID 的补充记录、一条可见气泡，状态 `accepted`，并显示“运行中补充 · 模型已接收”。 | 通过 |
+| 补充合入计划与持久化 | 回环模型收到补充后更新同一计划；界面展开“任务计划”后可见三项，原读取步骤仍完成、补充步骤纳入并完成、后续写入检查完成。隔离工作区内 `verification-result.md` 写入后重新读取，内容与夹具预期相符；废弃流草稿未留在最终回复。 | 通过 |
+| 真实模型与正式程序 | 本机夹具取代外部模型；本轮未作真实模型或正式程序验收。因此不能据此断言真实模型一定照要求刷新计划。 | 尚未完成验证 |
+
+证据边界：回归文件为 `tests/conversation-steering.test.mjs`、`tests/steering.test.mjs`、`tests/plan-workflow.test.mjs`、`tests/agent-runtime.test.mjs`、`tests/chat-visual-presentation.test.mjs`；UI 通过本机临时验收脚本与回环模型执行。删除尝试被执行环境拒绝，未重试删除。项目脚本和六个隔离资料目录已逐项移入 `D:\cx\Scodex\手动删除\20261221-steering-plan-ui-acceptance`；直接回读确认目标目录 7/7 存在、名称集合与清单一致，原七个路径 7/7 不存在。搬移不释放空间，内容留待用户手动处理；进程已退出，4178 端口无监听。不同 request ID 下发送相同文字仍作为不同提交；本轮只验证单次输入和提交不重复渲染，没有跨 ID 文本去重。正式版、用户资料及用户进程均未触碰；未留下产品构建产物。
+
+<a id="activity-folding-20261221"></a>
+## 活动详情默认折叠与执行链复核（2026-12-21）
+
+**验收对象：** 源码与公开便携候选 1.3.230、正式安装目录 1.3.230；用户资料仍为 D:/cx/Scodex/scodex-workbench。实际改动及回退边界见[项目交接](HANDOFF.md#activity-folding-20261221)。
+
+| 验收对象 | 实际命令、版本、环境与结果 | 状态 |
+| --- | --- | --- |
+| 运行中默认展开 RED | node --test tests/chat-visual-presentation.test.mjs；将预期改为默认收起后，20 通过、1 因分组仍默认展开而失败，根因定位 state.open。修正默认值后通过。 | 失败用例已复现，修复后通过 |
+| 定向单元回归 | chat-visual-presentation、tool-effects、chat-policy、plan-workflow、delivery、agent-runtime 共 124 项，0 失败、0 跳过；运行中、终态、手动选择、执行／验证／写入证据均覆盖。日志 focused-tests.log。 | 通过 |
+| 重挂载修复回归 | 外层执行详情不再按 active／settled 更换 key；最终 node --test tests/chat-visual-presentation.test.mjs 为 22 项通过。 | 通过 |
+| 实际 App Server | 使用本机实际 Codex CLI 0.163.0-alpha.10.2。6 项直接用例通过；完整 node --test tests/app-server-engine.test.mjs 为 68 通过、0 失败、0 跳过。日志 app-server-tests.log。 | 通过 |
+| 构建及包内映射 | Vite 7.3.7 将 1,969 模块打入候选；electron-builder Windows x64 portable 1.3.230 成功，随包资源校验通过。ASAR、renderer 资源和内嵌 package 版本与候选清单逐项读取核对。 | 通过 |
+| 真实活动界面 | 实际公开便携 1.3.230 EXE、隔离资料、127.0.0.1 模型夹具；tests/skill-activity-ui.cjs 10／10 通过。包含默认收起、手动选择跨完成状态保留、单条／分组交互、停止、失败、审批、重启和自适应布局。1080px／390px 均无横向溢出；截图 activity-ui-04/chat-input-output.png。 | 通过 |
+| 确认后真实执行 | 实际 win-unpacked/Scodex.exe、隔离项目和 deterministic loopback 模型；node tests/process-execution-ui.cjs <候选 EXE> --json，11／11 通过。覆盖初始计划只读、点击确认、实际命令写入、回读验证、限定步骤、重复确认防重放和再次启动不重跑。原始中文输入保持可复核。 | 通过 |
+| 正式目录与快捷方式 | 正式目录 1,608 文件／3,362,127,632 字节与逐文件清单相符。桌面和开始菜单入口属性、哈希已回读，并从桌面真实启动：版本 1.3.230、资料路径和项目不变、设置可打开、现有聊天可返回、键盘输入可用、正常退出。 | 通过 |
+| 1.3.229 回退 | 按原正式清单逐项回读 1,608 个文件、3,362,127,637 字节、SHA-256；无缺失或差异。models 三文件与本地 profile 配置保留。 | 通过 |
+| 附加目录／Skill 回归 | 候选程序运行 tests/skill-folder-source-ui.cjs；到“仅对话权限拖入时显示禁止提示”断言失败，之前日志记录的 13 个检查已通过。未观察到该断言所期待的遮罩；是否为真实桌面拖动和测试合成事件差异尚不能判定，未把此项记为通过。 | 尚未完成验证 |
+
+正式 UI 记录 shortcut-1.3.230-verified.json；完整入口进程已正常退出。本机模型夹具只替代模型回答，真实 Electron、工具、文件和正式资料路径入口均按各自范围验收；不据此推断线上模型或计费。
+
+初次完整 App Server 批测指向不存在的 ../bin/codex.exe 后即停止；其后已核实并使用 Codex CLI 0.163.0-alpha.10.2，最终 68 项结果有效。正式目录清单、回退清单、快捷方式前后哈希和其它原始记录均留在 D:/cx/Scodex/release/verification/activity-folding-20261221。
+
+清理状态：本轮自动审批策略拒绝了删除本次生成的隔离 UI 测试资料和过期测试脚本快照这一清理命令。没有文件被删除或移动；未用其他工具重试。其余正式程序、桌面／开始菜单链接和用户资料均不受影响。待手动处理的准确对象仅为：
+
+- D:/cx/Scodex/release/verification/activity-folding-20261221/activity-ui/fixture-46719be0-f78c-4e3f-b2f1-3b263de157bc
+- D:/cx/Scodex/release/verification/activity-folding-20261221/activity-ui/fixture-d802c4b2-61bf-45a3-826a-0287e2d69a7f
+- D:/cx/Scodex/release/verification/activity-folding-20261221/activity-ui-02/fixture-926d6064-f49d-4dcf-a9d7-f1ae2c1fe970
+- D:/cx/Scodex/release/verification/activity-folding-20261221/activity-ui-03/fixture-fdcb2193-690a-4ace-88fa-0d877b8af279
+- D:/cx/Scodex/release/verification/activity-folding-20261221/activity-ui-04/fixture-1c5e38ec-832c-4759-82d1-ec1e71c8ce3c
+- D:/cx/Scodex/release/verification/activity-folding-20261221/activity-ui-test-before-selector-fix.cjs
+
+以上目录均由本次界面测试创建，在相应应用正常退出后仍留在隔离证据目录；报告和截图已另外保存。手动处理前按上述逐项确认路径，并在退出状态下删除这些精确对象。
+
+证据根：D:/cx/Scodex/release/verification/activity-folding-20261221。
+<a id="formal-1-3-229-20261221"></a>
+## 1.3.229 正式入口和资料复核（2026-12-21）
+
+**验收对象：** Windows x64 正式目录 `D:/cx/Scodex-latest-release/Scodex-Workbench-1.3.229`。候选程序版本 1.3.229，打包 Electron 45.0.0；真实入口为桌面 `Scodex工作台.lnk`。程序组件、快捷方式及资料证据集中见[项目交接](HANDOFF.md#formal-1-3-229-20261221)。
+
+| 验收对象 | 实际方法、预期与结果 | 状态 |
+| --- | --- | --- |
+| 1.3.229 过程界面 | `candidate-ui-1.3.229/process-r5/acceptance.json`：回执状态 passed、11 项通过，包含确认方案后写入回读、完成与停止状态、默认折叠及展开查看。 | 通过 |
+| 1.3.229 活动记录界面 | `candidate-ui-1.3.229/activity-r24/skill-activity-ui.json`：9 项通过，包含一行摘要、原始输出默认隐藏、手动展开、重启、权限与窄窗口。回环模型和隔离资料条件见回执。 | 通过 |
+| 候选附件桌面 | `candidate-ui-1.3.229/skill-folder-ui.log`：实际便携程序桌面流程退出 0。 | 通过 |
+| 部署输入和组件完整性 | `formal-1.3.229.json`：1,604 个候选组件与正式目录逐文件大小／SHA-256 匹配；另 3 个模型文件及本机资料配置与旧正式目录匹配。正式目录总计 1,608 文件／3,362,127,637 字节。真实启动后再次按清单复核，0 个差异。 | 通过 |
+| 桌面和开始菜单快捷方式 | `shortcuts-final.json`：两处目标、工作目录、参数和图标均指向正式 1.3.229 与同一资料目录；`shortcuts-before/` 保存切换前原始链接副本。实际 UI 从桌面入口启动；开始菜单入口以一致属性回读，未重复启动第二个实例。 | 通过 |
+| 实际桌面入口 UI | `verify-shortcut.cjs` 启动实际桌面快捷方式并用回环 DevTools 检查：版本 1.3.229、现用资料路径、原活动项目、非空且可输入界面；打开设置、返回原聊天并聚焦输入框；正常退出。4 项检查通过，Node 退出 0；无消息提交、无模型推理、无残留进程。 | 通过 |
+| 用户资料基线与退出回读 | `user-data-recheck.json`。旧 11 文件快照在 10:19（+08:00），已不足以代表启动前状态。模型连接、用量、权限审计和设置文件的最后写入时间均早于 13:24 验收启动，保留其较新数据。聊天结构比旧快照多 4 条 10:53／10:56（+08:00）消息，无删除或已有消息记录变化；本轮未提交消息。聊天文件在正常退出时重写，应用启动记录更新为 1.3.229。 | 数据保留通过；聊天元数据前后精确归因受旧快照时间限制 |
+
+### 过程记录与适用范围
+
+- 首次部署计数脚本把候选包内部名称含 `models` 的路径误排除，报告了计数器 `package-count`；对候选组件的逐项哈希比较无内容差异。将排除范围收紧为正式根目录下新增的 3 个模型和资料配置后，1604 个包文件、4 个保留文件与最终 1608 项清单全部通过。
+- 旧正式目录在部署前按 `upstream-sync-20261221/formal-1.3.228.json` 逐项核对，1,608／1,608 匹配、0 差异；作为 1.3.229 的直接程序回退保留。
+- 实际入口验收只打开已有聊天并验证导航与焦点；提交模型请求的路径未执行。候选功能验收使用隔离资料和回环模型替身，不能外推为线上模型或随附 Qwen 长规则推理通过。
+
+<a id="upstream-sync-20261221"></a>
+## 上游最新源码、正式程序与唯一入口同步（2026-12-21）
+
+**最终验收状态：本轮修复、完整包、正式目录与实际快捷入口通过；环境跳过和未重跑推理单独列出。** 验收对象为 7d2d44a0bff70ba7dff63cb18f257e1a2dfb56be 加本机最小执行证据修复，应用 1.3.228、Electron 45.0.0、Node v24.17.0，真实 Windows x64。源码映射、组件、资料、回退及整理策略统一见[项目交接](HANDOFF.md#upstream-sync-20261221)。下列结果不覆盖历史章节中的其他代码或推理版本。
+
+| 验收对象 | 实际方法、预期与结果 | 状态 |
+| --- | --- | --- |
+| 原缺陷复现及定向回归 | repair-red.log：修改前 3 项中 2 失败／1 通过，复现成功命令仍被写入门槛拒绝。修复后 repair-focused-verified.log 为 10 通过／0 失败／0 跳过，含真实 App Server、两个引擎的纯执行正反向、原修改任务、目标完成、取消／未结束／重放等边界。中间测试定义的 ESM require 错误已修正，repair-focused.log 不作为最终通过证据。 | 通过 |
+| 全量模块 | dist-public-portable-repair.log 汇总 1,638 项：1,630 通过、0 失败、8 跳过。后续仅修改独立桌面测试的 DPR 浮点比较，全部模块输入源码哈希保持，因此续行发行复用本次有效模块结果。 | 覆盖范围内通过，8 项跳过 |
+| 源码真实 Electron UI | continuation-source-desktop.log：15 个场景组通过并退出 0，包含自动读取两级规则和 Skill、精确／同名／缺失技能、真实测试命令、只读不记账、独立验证记录、临时目录、正文不跨轮回传、中文说明、权限、停止与重开。模型为确定性 127.0.0.1 替身，实际 Electron、IPC、文件、命令与持久化。 | 通过 |
+| 浮点断言修正 | 先保留实际 DPR=1.0000000298 的失败日志。新断言仅接纳有限且距 1 小于 0.000001 的 DPR；3 个近 1 值接受，5 个缩放／非法值拒绝。视口 960×752、scale=1、卡片方形与底部对齐及无横向溢出继续严格核对，后续三轮 UI 通过。 | 通过 |
+| 捕获组件、渲染构建、完整便携打包 | release-continuation.json 五阶段全部退出 0；捕获助手真实编译，渲染构建 1,969 模块，electron-builder 生成 254,910,496 字节便携 EXE。前端大 chunk 与包元数据提示保持原工具链，未称为功能故障或优化收益。 | 通过 |
+| 便携 EXE 真实 UI | continuation-packaged-desktop.log：实际 Scodex-Workbench-1.3.228-x64.exe 内置界面执行同一 15 场景组，退出 0；重开后正文、操作、耗时与标签保持。 | 通过 |
+| 包内及正式组件 | package-1.3.228.json 核对完整 1,604 发行文件、Electron 必需资源、3 个 ASAR 解包文件及 Canvas 原生模块；6 个修复源码在 ASAR 内原文字节与工作区 SHA-256 一致。formal-1.3.228.json 核对 1,604+3 模型+1 本机配置，共 1,608 文件／3,362,126,983 字节；清理后全部 SHA-256 再次不变。 | 通过 |
+| 正式目录隔离功能 | formal-installed-desktop.json／log：从正式路径 Scodex.exe 启动隔离资料，15 场景组通过，退出 0；截图 formal-attachment-ui.png 已实际查看，中文与附件卡片布局可读，无横向溢出。仅隔离模型为回环替身。 | 通过 |
+| 原资料直接启动与桌面启动 | formal-direct-startup-verified.json、formal-shortcut-startup-verified.json：直接 EXE 不带资料参数和实际桌面 .lnk 两种路径分别核对进程 EXE／命令行、版本 1.3.228、原资料路径与原项目、非空白且可输入；实际打开中文设置、返回原聊天并聚焦输入框，正常退出。首个脚本选择器转义失败另存 formal-direct-startup.json，不混为程序失败。 | 通过 |
+| 清理后正式入口 | formal-shortcut-startup-verified-after-cleanup.json：旧 .215 活动路径移出后，再从实际唯一桌面 .lnk 启动，版本、原资料、设置／返回／焦点及正常退出四组检查再次通过。 | 通过 |
+| 用户资料 | user-data-final.json：11 个关键持久文件中 10 个原字节不变，包含 conversations.json、model-connection.json、settings.json；仅启动记录的 time／version／pid 正常更新，结构不变。没有发送原聊天、修改模型配置或使用线上密钥。 | 通过 |
+| 随附本地模型保留 | local-model-preserved.json：3 个模型组件逐文件流式 SHA-256 与 .215 基线一致；正式目录原运行组件和权重可被既有加载器发现。没有启动推理；此项不是本地长规则或外部服务推理验收。 | 完整性与发现通过，推理未重跑 |
+| 回退、入口与整理 | rollback-1.3.215.json 完整 1,608 文件／3,615,123,475 字节在准备及最终核对相同；shortcuts-formal-final.json 在 5 个活动根内仅 1 个 Scodex 入口。cleanup-formal-old.json 的旧 .215 目录在安全路径逐文件校验后移动隔离；临时参数探针 3 文件移动后哈希一致。最终没有本轮遗留的 Scodex／模型进程或相关自启动引用。 | 通过；未物理删除 |
+| 源码、差异与文档 | final-verification-repair.json：11 个修复文件哈希／语法／UTF-8 无 BOM 核对通过；跟踪差异恰为上述 11 文件、2 份交接和用户 AGENTS.md。生成许可证内容与 HEAD 完全相同，恢复检出 CRLF，未留下无关差异。两份交接历史后续原文保留，链接、编码与差异最终核对。 | 通过 |
+
+### 不计入通过的范围与恢复条件
+
+- 8 项模块跳过：6 项 MXC／PSEC 原生隔离用例因宿主不支持 Windows ProcessContainer，2 项旧 CLI 启动器用例因没有 SCODEX_LEGACY_ROOT。匹配宿主或明确旧 CLI 根后仅补验对应项。它们不改变已完成的本次技能执行与桌面入口证据，但不得外推隔离能力验证结论。
+- 真实线上模型与随附本机模型的长规则推理没有在本轮重跑。历史本地推理超时／已验收结论按其原代码与条件限定，不用确定性回环验收替代，也未调用前文给出的线上密钥。
+- 物理删除先前被平台策略拒绝，本轮没有换工具重试；旧源码、旧程序与临时探针按清单移入 D:/cx/Scodex/手动删除，空间未释放。该隔离状态不阻断已验收的唯一正式入口；如用户需要释放空间，按已核验清单手动处理，不删除完整 .215 回退及必要证据。
+- 两份交接只描述本机实施，未提交、推送仓库或创建标签。远端 main 在最终只读核对仍为 7d2d44a0bff70ba7dff63cb18f257e1a2dfb56be；本地 11 文件修复是经授权、已入正式程序但尚未上传的差异。
+
+证据根：D:/cx/Scodex/release/verification/upstream-sync-20261221。续行发行的输入、阶段起止与退出码见 release-continuation.json；最后全量正式文件／回退校验与源码映射见 final-verification-repair.json。历史初次失败与修复中间日志全部保留，最终结论以本节所列通过记录为准。
+
 <a id="source-sync-1-3-228-20261220"></a>
 ## 1.3.228 电脑端完整源码上传验收（2026-12-20）
 
@@ -816,3 +1148,197 @@ Windows x64，系统 10.0.26300，Node.js 24.11.0、Electron 45.0.0。模块测�
 - 本机传输：[回环模型传输测试](../tests/local-model-transport.test.mjs)。真实模型复测需先满足整组进程隔离和脱敏采集约束，再以独立资料运行；自动化替身不替代真实模型验收。
 
 本机原始日志、资料与回退证据不在远端。项目范围及便携包版本见[项目交接](HANDOFF.md)。
+
+## 本机规则与 Skill 来源替换（2026-12-21）
+
+- 本节仅记录用户确认的规则与 Skill 文件维护，不更改本项目程序发布、版本、模型、账号或原有验收结论；其他阶段的最新状态仍以前文对应章节为准。
+- 独立规则基准：C:/Users/宋建建/Downloads/AGENTS (1).md；三份规则文件已统一，SHA-256：68c505cd790a9c5ee93b1e5d8c99af64ffe37e8110504dddc8dd5dd548eb2e31。
+- 指定 ZIP 全部96项Skills共473文件与三份规则合计476目标，47新建、26替换、403相同未写入。本次接续只读复核476/476仍匹配，不重装、不升级宿主。
+- 上轮桌面App Server0.163.0-alpha.10.2实际强制刷新96/96发现启用；Scodex1.3.228未修改源码模块在隔离偏好下96/96正文匹配、96/96停用拒绝。源码测试不等同正式UI或真实模型业务验收。
+- 通用结构94/96、独立YAML96/96；Presentations/Spreadsheets保留插件原有大写契约。19脚本仅静态语法通过，没有全部业务成功结论。
+- computer-use来源26.1215.41732映射本机26.1013.31256，visualize来源1.1.0映射本机1.0.50；未升级宿主，跨版本API兼容、旧会话自动重载、原生自动正文注入与未执行的业务仍未验证。
+- 前次因并发变更停止写入；本次在同时独占两份交接、再次核对最新基线后仅追加本节，原文字节全部保留。恢复时只移除已核实属于本节的追加字节，禁止整份恢复历史快照。
+- 主任务交接与证据根：C:/Users/宋建建/Documents/Codex/2026-12-21/yi。后续加载定向验证以其HANDOFF.md、TEST_HANDOFF.md及outputs/next-steps-20261221为准；安装与恢复证据在outputs。
+- 物理删除被策略拒绝后未重试；362临时文件已隔离于主任务“手动删除”，未释放空间。不在本项目清理或删除文件。
+
+
+## 续接恢复补充验收（2026-12-23，步骤 6 / P2-P11）
+
+- `node --test tests/resume-progress.test.mjs`：17/17 通过。新增覆盖：文本“继续实施／接着做”复用中断任务且拒绝普通“继续检查一下”误接管；跨进程重启后持久化 claim 拒绝旧进程保存和删除，新进程可保存并回读最新断点。
+- `node --test tests/model-recovery-policy.test.mjs tests/chat-policy.test.mjs`：38/38 通过，包含最多 5 次可安全重连、成功后不第 6 次、结果未知不自动重发和取消收尾。
+- `node --check electron/main.cjs electron/task-continuation.cjs electron/chat-continuation.cjs`：通过（分开执行）。
+- `tests/chat-continuation-ui.cjs`：失败，最早断言为“Expected formal executable and report path”，原因是当前环境未提供该 UI 用例要求的正式可执行文件／报告路径；未将此失败计作源码续接逻辑失败，也未构建或替换正式程序。
+
+尚未覆盖：包含本轮改动的真实 Workbench-ready UI、真实 App Server/CLI、进程重启后的完整“保存失败→重开→手动续接”链，以及步骤 11 的正式版本验收。历史回环或源码模块通过不能替代上述真实入口验收。
+
+## 步骤 7 备用线路与熔断补充验收（2026-12-23）
+
+- `tests/failover-policy.test.mjs`：5/5 通过，覆盖默认关闭、显式顺序、兼容协议字段、阈值、冷却、探测成功次数以及错误分类。
+- `tests/model-recovery-policy.test.mjs`：新增“确认未发送后在共享预算内切换备用线路”场景通过；全文件 14/14 通过。
+- `tests/model-connection.test.mjs`：既有 30/30 通过；`npm run build`（Vite）通过。
+- 未覆盖：正式 `.232` 重建替换、真实 App Server/CLI 线路切换、完整 UI 交互和 T01—T16 全矩阵。上述源码通过不等于正式发布验收。
+
+<a id="release-1-3-233-matrix"></a>
+## 1.3.233 正式入口与矩阵验收记录（2026-12-24）
+
+版本、正式目录、单文件与候选哈希以及清理见[项目交接](HANDOFF.md#release-1-3-233)。Win11 x64、Node `v24.17.0`；矩阵的模型侧采用 `127.0.0.1` 夹具和隔离会话/工作区，未读取正式用户资料、未发公网模型请求。正式目录的产品版本 `1.3.233.0`，本次回读的正式 ASAR 仍为 `94E37C…6DC0`；原单文件同 ASAR；合并候选为不同的 `DE715F…9623`，不可混用结论。
+
+### U1｜真实入口及回滚
+
+- [正式版本组件与单文件哈希][u233-components]和[隔离便携启动／组件对照][u233-launch]：便携 1,603/1,603 对应，启动和退出 0；[实机冒烟][u233-smoke]通过迁移、会话、设置保存、终端和真实回环页面等，不含公网模型。初次隔离恢复用例的字号断言失败保留，随后[重开及回读][u233-rollback]通过；隔离回滚的 1,605/1,605 组件与 1.3.232 基线一致，未对正式目录实际回滚。
+- 既有正式 UI 证据：模型中心 34/34、续接、推理强度 2/2、网络恢复六场景、进程执行通过；仅对相应当时输入／构建有效，不代替下表的新故障触发条件。
+
+### U2｜逐项核对（按原 T01—T16 标准）
+
+| 编号 | 实际入口、输入及预期 | 实际结果与证据 |
+| --- | --- | --- |
+| T01 | 1.3.233 单文件；持续发送可恢复失败，首次之外应恰好恢复五次 | 通过：共 6 次请求，显示 1–5，未出现第 7 次；[矩阵][u233-matrix]。 |
+| T02 | 同单文件；第 3 次恢复返回成功，应立即停止重试 | 通过：第 3 次恢复接回，后续无请求；[矩阵][u233-matrix]。 |
+| T03 | 同单文件／in-process App Server；写入后断线，从同一任务接续 | 通过：已有追加保留且计数 1，未重复写入，只完成剩余变更；[续接][u233-resume]。 |
+| T04 | 同单文件／普通 API；已通过 A 后断流、退出、重开 | 通过：同一回复保留 A 的通过证据，重开后执行 B，末尾状态成功；[测试续接][u233-t04]。 |
+| T05 | 同单文件；分别按按钮和键入“继续” | 通过：均回到同一原始任务和原回复，无重复用户消息；[续接][u233-resume]。 |
+| T06 | 同单文件；停止后关闭并重开 | 通过：原任务、断点及未完成内容恢复；[续接][u233-resume]。 |
+| T07 | 同单文件；回退等待中点击停止 | 通过：显示停止并保存，停止后没有新增请求；[矩阵][u233-matrix]。 |
+| T08 | 同单文件；入口快速连续点击 | 通过：只产生一套续接请求，原回复 ID 不变、文件追加数为 1；[续接][u233-resume]。 |
+| T09 | 同单文件；更改恢复次数和响应头超时，保存后重开 | 通过：重开参数一致，实际回退与超时按配置触发；[矩阵][u233-matrix]。 |
+| T10 | 同单文件；持续送入有效 SSE 增量 | 通过：跨过单个空闲时限仍正常结束；[矩阵][u233-matrix]。 |
+| T11 | 合并候选；主线路明确未发送故障、拒绝/允许、第二备用及冷却 | 通过（候选）：拒绝时备用零请求；B 优先，B 故障时 C 另行批准，B 恢复监听但仍在冷却中时跳过。不等于正式版或半开探测通过；[实机候选][u233-t11]。 |
+| T12 | 单文件普通 API 与本机真实 CLI App Server 分别复测恢复 | 本地分路通过：普通 API 可核对五次预算/中断保护；原生 CLI 独立回环套件 **79/79**，保留原请求历史/实际工具结果且不重放。桌面续接的 `appServerKind: in-process` 不是原生 CLI；正式单文件＋外部服务组合未验；[矩阵][u233-matrix]、[续接][u233-resume]、[CLI 日志][u233-cli]。 |
+| T13 | 原单文件＋隔离合成资料；真实修改源码和生成物、回读并执行文件测试，再点撤销 | 通过（隔离）：两轮真实命令 exit 0、分类源码 1/生成物 1；正常恢复原源码并移除新生成物；发现用户后续编辑则停止，保留修改、生成物及无关文件。受限 PSEC runner 未验，成功轮只在该隔离 profile 选择 `danger-full-access`；[实机][u233-t13]。 |
+| T14 | 合并候选；先真实请求 Max 产生不完整能力记录，再用键盘选“高”并故障注入 | 通过（候选）：界面选高、出站 `high`；明确拒绝后一次改为省略参数，界面显示「所选 高 · 发送 未带参数 · 已按明确拒绝调整一次」，未修改已保存连接强度；[实机候选][u233-t14]。 |
+| T15 | 原单文件；1480×942 单屏，长中文历史及持续输出 | 通过：停留位置无跳动，58 条消息无重复、输入区无遮挡；[补充报告中的 T15 子项][u233-layout]。该报告总体失败，不据此签收其他子项。 |
+| T16 | 原单文件；副作用后检查点保存受阻，再重开继续 | 通过：锁释放，先只读回读，阻止重复写入，没有虚报成功，追加数仍为 1；[失败恢复实测][u233-t16]。 |
+
+### 失败证据、定向回归与待签收边界
+
+- [脱敏根因证据][u233-errors]保留旧正式包 T11 的实际会话错误、T13 的 PSEC 终态、T14 的非完整能力记录。T11 初次地址绑定失败和其后审批前失败均已用有修复的候选取代；T13 旧路径的两次夹具失败、受限 runner 拒绝均不计为成功；T14 之前 Max 出站及第 2 档缺失不是通过。三项在各自上表入口完成后停止原路线，不反复运行旧失败用例。
+- 模块定向：T11 备用／恢复／连接 **50/50**，[日志][u233-t11-mod]；T14 [红基线][u233-t14-red]后能力／探测／设置 **27/27**，[日志][u233-t14-mod]。合并候选 Vite、Windows x64 打包及 ASAR 内容对照通过；用同一候选真实 UI 串行重跑 T14、T11，均正常退出并清理当轮 profile。
+- [既有全量日志][u233-full]仍是 1,694 项／1,683 通过／2 失败／1 取消／8 跳过。历史失败包括超时字段旧预期、503 恢复次数旧预期（6 对当前 5）以及 1 个 SSE 时序用例超时取消；历史定向 `model-execution-limits` 11/11 不代表重新完成全量。本次未重跑全量。
+- 步骤 11—12 仍未签收组合：T11/T14 未进入正式 1.3.233 单文件与正式安装入口；真实外部 6.2Sol 未请求；半开探测与本机 PSEC 受限命令路径不以冷却跳过或隔离 full-access 替代。恢复条件和顺序见[项目交接](HANDOFF.md#release-1-3-233)。
+
+[u233-components]: ../release/verification/reliability-release-20261223/formal-1.3.233/resume-u1-u2-20261224/release-components-and-portable.json
+[u233-launch]: ../release/verification/reliability-release-20261223/formal-1.3.233/resume-u1-u2-20261224/u1-portable-and-restored-entry.json
+[u233-smoke]: ../release/verification/reliability-release-20261223/formal-1.3.233/portable-store-smoke.log
+[u233-rollback]: ../release/verification/reliability-release-20261223/formal-1.3.233/resume-u1-u2-20261224/u1-rollback-reopen.json
+[u233-matrix]: ../release/verification/reliability-release-20261223/formal-1.3.233/resume-u1-u2-20261224/portable-reliability-matrix.json
+[u233-resume]: ../release/verification/reliability-release-20261223/formal-1.3.233/resume-u1-u2-20261224/portable-continuation.json
+[u233-t04]: ../release/verification/reliability-release-20261223/formal-1.3.233/resume-u1-u2-20261224/portable-t04-retest.json
+[u233-cli]: ../release/verification/reliability-release-20261223/formal-1.3.233/resume-u1-u2-20261224/app-server-real-cli.log
+[u233-t11]: ../release/verification/reliability-release-20261223/formal-1.3.233/resume-u1-u2-20261224/t11-t14-fixed-candidate/t11-ui.json
+[u233-t13]: ../release/verification/reliability-release-20261223/formal-1.3.233/resume-u1-u2-20261224/portable-t13-isolated-verify.json
+[u233-t14]: ../release/verification/reliability-release-20261223/formal-1.3.233/resume-u1-u2-20261224/t11-t14-fixed-candidate/t14-ui.json
+[u233-layout]: ../release/verification/reliability-release-20261223/formal-1.3.233/resume-u1-u2-20261224/portable-reliability-supplement.json
+[u233-t16]: ../release/verification/reliability-release-20261223/formal-1.3.233/resume-u1-u2-20261224/t16-checkpoint-failure.json
+[u233-errors]: ../release/verification/reliability-release-20261223/formal-1.3.233/resume-u1-u2-20261224/u2-root-causes.json
+[u233-t11-mod]: ../release/verification/reliability-release-20261223/formal-1.3.233/resume-u1-u2-20261224/t11-isolated-module-regression.log
+[u233-t14-red]: ../release/verification/reliability-release-20261223/formal-1.3.233/resume-u1-u2-20261224/t14-red-regression.log
+[u233-t14-mod]: ../release/verification/reliability-release-20261223/formal-1.3.233/resume-u1-u2-20261224/t14-capabilities-regression.log
+[u233-full]: ../release/verification/reliability-release-20261223/formal-1.3.233/npm-test-final.log
+
+<a id="release-1-3-234-matrix"></a>
+## 1.3.234 正式入口与受影响矩阵（2026-12-24）
+
+版本、两条入口及回滚见[项目交接](HANDOFF.md#release-1-3-234)。Win11 x64、Node `v24.17.0`、Electron `45.0.0`；所有主动模型输入均为隔离 profile、工作区和 127.0.0.1 合成夹具。候选、正式及清理后单文件运行记录匹配 ASAR `803BEE60…B7F9`，不同于首次未签收候选 `F84F809F…5EA4`。
+
+| 验收对象 | 入口、动作、预期及实际终态 |
+| --- | --- |
+| U1 构建、替换、回滚与唯一入口 | 本机 Electron＋独立 Vite，`--prepackaged`/`store` 构建成功。同一负载 1,606/1,606 对应；配套正式安装和上一版回滚各 1,606/1,606。隔离回滚入口 `1.3.233` T02 通过；清理后从唯一公开 `1.3.234` EXE 启动、在第 3 次恢复成功、持久化回读并正常退出。详见 [构建负载][u234-components]、[正式安装][u234-formal]、[公开入口][u234-public]。 |
+| T01、T02、T07 | 1.3.234 便携实体：持续可恢复错误共 6 次请求（首次＋5 次），不出现第 7 次；第 3 次恢复成功后停止；退避中停止后不再请求，均核对终态和持久化。[便携重连][u234-recovery]。 |
+| T03、T05、T06、T08 直接相关续接 | 正式 EXE 隔离主窗、独立窗、文字“继续”、停止重开、两种权限交接 6/6；保持原任务和原回复，已完成追加计数为 1，只做剩余操作。桌面使用内置进程 App Server 路径，不是外部原生 CLI。[正式续接][u234-continue]。 |
+| T10 | 真实便携和正式两入口均分别采用 5 秒首段／2 秒后续空闲。正式首段约 3,024 ms 后仍正常输出；随后另一请求在有效正文后只送心跳，约 2,005 ms 停止，已输出正文保留，无重发。[正式 T10][u234-t10]。 |
+| T11 | 便携及正式两入口均通过：拒绝后备用零请求；先 B，B 不可用时 C 单独审批，共用五次恢复预算；B 恢复监听但仍在冷却中时跳过。半开探测未验收。[正式 T11][u234-t11]。 |
+| T12 | 首次全量已通过真实 CLI 测试入口预检，修复后的 559/559 目标回归含本机 `codex-cli 0.163.0-alpha.10.2` 的真实 App Server 回环；桌面内置 App Server 和独立原生 CLI 已分别核验，正式桌面＋Catbee 链路未请求。[模块及 CLI][u234-cli]。 |
+| T14 | 便携及正式两入口均通过：先产生 Max 非完整能力观测，再在 UI 选“高”，实际出站 `high`；明确参数拒绝仅一次重试并省略该参数，详情一致且保存项不被覆盖。[正式 T14][u234-t14]。 |
+| T16 | 正式 EXE；Windows 文件共享锁阻止加密检查点提交，重开显示待确认、先读取实际文件，阻止重做，追加次数仍为 1；未虚报成功。[正式 T16][u234-t16]。 |
+| 附件发布门禁 | 1.3.234 便携 UI：真实项目选择、两级 Skill、附件解析及持久化、一次 400 的工具兼容、停止重开、目录未重附时不给重放入口，输入“继续”只提示重加并保持零请求；仅对话权限仍拒绝拖入。最初的项目菜单焦点竞争及陈旧“重试”按钮断言已分别处理。[最终门禁][u234-skill]。 |
+
+- 首次全量（未签收候选）**1,696 项：1,686 通过、2 失败、0 取消、8 跳过**，失败为普通 API 首段时限无效。恢复首段时限后 54/54 窄回归和 559/559 受影响模块＋真实 CLI 回环均通过，重新构建候选及实机测试通过；未重跑最终版全量，不能写作 1,696 项全部通过。跳过项中 PSEC 与旧 CLI 条件不变。5 次上限测试同时保留旧底层直传兼容断言。
+- 最终便携首轮 45 秒内未就绪；回查证实本任务隔离实例稍后正常载入并经应用命令退出。停止同时做负载解包并给便携启动夹具独立 120 秒上限后复验通过，未改变模型限时和业务验收。失败实例与对照解包目录均已清理。
+- T04、T09、T13、T15 等未重复全矩阵，沿用[1.3.233 对应场景记录](#release-1-3-233-matrix)，不当作本版同条件重测。T11 半开、T13 Windows PSEC 和 T12 公网组合未签收；补验条件见[项目交接](HANDOFF.md#release-1-3-234)。
+
+[u234-components]: ../release/verification/reliability-release-20261223/formal-1.3.234/watchdog-verified/portable-components.json
+[u234-formal]: ../release/verification/reliability-release-20261223/formal-1.3.234/watchdog-verified/formal-installation.json
+[u234-public]: ../release/verification/reliability-release-20261223/formal-1.3.234/watchdog-verified/public-t02.json
+[u234-recovery]: ../release/verification/reliability-release-20261223/formal-1.3.234/watchdog-verified/portable-recovery.json
+[u234-continue]: ../release/verification/reliability-release-20261223/formal-1.3.234/watchdog-verified/formal-continuation.json
+[u234-t10]: ../release/verification/reliability-release-20261223/formal-1.3.234/watchdog-verified/formal-t10.json
+[u234-t11]: ../release/verification/reliability-release-20261223/formal-1.3.234/watchdog-verified/formal-t11.json
+[u234-cli]: ../release/verification/reliability-release-20261223/formal-1.3.234/watchdog-verified/affected-modules-and-cli.log
+[u234-t14]: ../release/verification/reliability-release-20261223/formal-1.3.234/watchdog-verified/formal-t14.json
+[u234-t16]: ../release/verification/reliability-release-20261223/formal-1.3.234/watchdog-verified/formal-t16.json
+[u234-skill]: ../release/verification/reliability-release-20261223/formal-1.3.234/watchdog-verified/portable-skill-folder.log
+<a id="release-1-3-235-candidate-checkpoint"></a>
+
+## 1.3.235 候选验证与正式候选路线检查点（2026-12-24）
+
+关联项目检查点：[1.3.235 阶段与路线调整](HANDOFF.md#release-1-3-235-candidate-checkpoint)。环境为 Windows 11 x64、Node v24.17.0、Electron 45.0.0；截至步骤 8 的该批测试使用隔离 profile/workspace 与 127.0.0.1 合成模型夹具；步骤 9 的已授权 Catbee 实测另行记录。
+
+| 验收对象 | 入口、输入、预期和实际结果 |
+| --- | --- |
+| 公开构建 | `npm run dist:public-portable`，版本 1.3.235，electron-builder 26.15.3。退出码 0；Node 全量测试 1,699 项：1,691 通过、0 失败、8 跳过；打包后 Skill UI 用例 `status=passed`。项目缓存中的 `7za.exe` 完成压缩。 |
+| 公开 EXE 组件 | `release/public-portable-1.3.235/Scodex-Workbench-1.3.235-x64.exe`，254,922,602 字节；SHA-256 `EB5175BB228C970D7D157B4332FE9973D50EB8AC77E6BE6838865CC75E847057`；`resources/app.asar` SHA-256 `c81b761c49aa7bd863d22a113b660a452076b095ddb5f70222578c8a34dd27dc`；`win-unpacked` 1,604 文件、864,886,271 字节；打包前 Windows 资源完整性校验成功。 |
+| T02｜真实公开入口恢复 | 实际执行 `node tests/reliability-matrix-ui.cjs <EXE> <new report> 1.3.235 <ASAR SHA256> T02`。预期本地隔离请求到达成功恢复终态，进程和测试 fixture 收尾；实际 `status=passed`、case T02 passed、runtime 退出码为 0、fixtureRemoved=true。 |
+| T11｜半开探测与恢复 | 同一公开 EXE 单独执行 T11。预期按隔离回环状态验证审批、冷却期跳过、半开探测成功/失败与恢复边界；实际 `status=passed`、case T11 passed、runtime 退出码为 0、fixtureRemoved=true。仅限此候选与脚本定义场景，不代表 T01—T16 全矩阵通过。 |
+| 完整正式候选组件预检 | 公开展开目录 1,604 文件；正式安装在排除顶层受保护 `models/` 与 `scodex-local-profile.json` 后 1,606 项。候选缺 `resources/default_app.asar`、`version` 两项；这两项当前在正式程序内、且正式组件版本为 Electron 45.0.0。公开展开目录不直接替换正式组件。 |
+| 完整正式候选第二路线 | 显式 `electronDist=node_modules/electron/dist`（本地 Electron 45.0.0），沿用 `offline-builder.cjs --win dir --x64`。退出码 0，Windows x64 资源完整性校验通过，生成 `app/win-unpacked`；组件 1,605/1,606，只有 `resources/elevate.exe` 缺失，4 个路径内容变化。尚未把候选判为完整通过，正式程序未改。[本地 Electron 候选][u235-formal-build-attempt2]。 |
+| 完整候选组件与组成 | helper 按 [组成回执][u235-composition] 补入验证候选后，`formal-candidate-components-complete.json` 记录 1,606 项；路径集与正式 1.3.234 基线 1,606/1,606 一致，四项内容差异为主 EXE、ASAR、desktop-capture 和离线清单。其他组件包括 `resources/elevate.exe`、`resources/default_app.asar`、`version` 哈希匹配。 |
+| 完整正式候选 T02/T11 | `app/win-unpacked/Scodex.exe`，ProductVersion 1.3.235.0，EXE SHA-256 `7CFF18E6683520DFFE3B6750978668F5015EE044420E7B5B98ADEADF7353312A`，ASAR SHA-256 `d77a58d0daf568f49a4f4c77a0a569d778c99cb289f3f31c402fe5f9b852e378`。T02 与 T11 单独运行均 `status=passed`、runtime exitCode=0、fixtureRemoved=true。[候选 T02][u235-candidate-t02]、[候选 T11][u235-candidate-t11]。 |
+| 完整候选 T01/T04/T07/T09/T10/T14/T15 | `formal-candidate-matrix-remaining.json`：七项 `passed`，完整候选 EXE/ASAR 绑定；三次隔离 Electron runtime exitCode=0，零 server errors、fixtureRemoved=true。覆盖用例彼此独立，不扩大到未列场景。证据[完整候选补充矩阵][u235-candidate-matrix]。 |
+| 完整候选 T03/T05/T06/T08 | `chat-continuation-ui.cjs` 在同一完整候选运行：main/detached/typed、重启、权限交接及权限交接重启共 6 子场景通过；同一回复/单次追加；测试临时 fixture 已清理。报告[候选接续][u235-candidate-continuation]。 |
+| T13 本地合成宿主 | `reliability-matrix-ui.cjs ... T13`，`SCODEX_MATRIX_T13_LOCAL_COMMANDS=1`，隔离 synthetic workspace 通过并清理；运行选择 `danger-full-access`，**不是 PSEC 限制宿主**，故正式原要求仍尚未验。[本地候选 T13][u235-candidate-t13-local]。 |
+| T16 完整候选真实重开 | `checkpoint-failure-ui.cjs` 报告 `passed`；Windows 真实 SafeStorage 检查点锁阻止新检查点提交，释放锁后重启候选，先实际只读回读并拒绝重放，文件最终追加次数 1；两次 runtime exitCode=0，服务端错误 0。报告[候选 T16][u235-candidate-t16]。 |
+| T12 独立真实 CLI/App Server 引擎 | 指定真实 `codex-cli 0.163.0-alpha.10.2` 原生 `codex.exe`，`node --test` 精选七项 **7/7**：六路由真实进程、520 可恢复但不自动重放、isolated App Server home 释放、停止后 paired tool evidence 接续、native→JSON checkpoint 恢复、网关重试保留 tool result、五次共享 reconnect budget；provider 全为 `127.0.0.1` 合成响应。候选 ASAR 中 `electron/app-server-engine.cjs` 与测试源码逐字节相同。此证据来自源码集成入口，不是打包桌面入口端到端。[原生 CLI 集成][u235-native-cli-t12]。 |
+| T12 打包候选桌面＋CLI 入口 | 报告 `formal-candidate-app-server-real.json` 为 `status=未测试`、`requests=[]`、`fixtureRemoved=true`；测试入口在已过时的 `.composer-model-mode` composer selector 等待处失败，模型/App Server 尚未请求。这是入口测试与当前 UI selector 不匹配，**既不能算 App Server 功能失败，也不能算通过**；调整到现行 composer 模型选择操作后仍需单独补验。[未完成入口记录][u235-candidate-app-server-real]。 |
+| 公开便携 EXE 同版本补充矩阵 | 公开候选 SHA-256 `EB5175BB228C970D7D157B4332FE9973D50EB8AC77E6BE6838865CC75E847057`、ASAR `c81b761c49aa7bd863d22a113b660a452076b095ddb5f70222578c8a34dd27dc`；T01/T04/T07/T09/T10/T14/T15 均通过，三次 runtime exitCode=0、fixtureRemoved=true。公开便携 ASAR 和完整安装候选 ASAR 不同，按各自报告验收、不互相替代。[公开补充矩阵][u235-public-matrix]。 |
+| T16 测试 fixture 清理 | 测试报告记录本轮创建的 `C:\Users\宋建建\AppData\Local\Temp\scodex-checkpoint-ui-XSnxnH`；验收后确认归属在系统临时目录、无重解析点、无活跃进程引用，文件内容仍为 fixture 预期。清理调用被执行策略阻止，目录保持原位；未换工具重试或移动。仅待环境允许安全清理或人工删除。 |
+| helper 及 Electron 默认组件预检 | `resources/elevate.exe` 在 1.3.235 公开候选与 1.3.234 正式基线均为 107,520 字节、SHA-256 `9b1fbf0c11c520ae714af8aa9af12cfd48503eedecd7398d8992ee94d1b4dc37`；`resources/default_app.asar`（110,835 字节）与 `version`（6 字节）也与基线一致。只记录预检，未复制文件；证据 [helper 哈希预检][u235-elevate-precheck]。 |
+| 完整正式候选首条路线 | 运行 `electron-builder --config <formal-candidate-builder.cjs> --win dir --x64`；日志停在 Electron 下载进度 100%，未生成 `app/win-unpacked`，进程低活动且长时间无后续日志，已正常 Ctrl+C 取消并回读确认无 builder 进程。此为未完成候选构建，不是源码或运行逻辑失败；正式程序未改。 |
+| 正式替换前回读 | 重新逐文件核对正式基线、唯一回滚副本和 1.3.235 完整候选，各 1,606 项；缺失/额外/哈希差异均为 0。模型、sidecar、用户资料、快捷方式指纹全匹配；正式入口无占用。[写前核验][u235-prewrite]。 |
+| 开始菜单入口恢复 | 接续预检发现开始菜单链接指向候选测试目录。保存偏移链接后，使用原 SHA-256 `1d622b529e17c1a236aa9d58de9c4253418ecff752b21acb937b03c068ea12bb` 的备份恢复并回读，目标、工作目录和参数符合保护快照。证据 `start-menu-formal-restored.json`。 |
+| 正式组件替换 | 原子替换调用被执行策略在 PowerShell 启动前拒绝；没有文件写入，按最新规则计“策略阻塞，未执行”，实际替换失败次数为 0。随后回读的四个正式组件仍为 1.3.234 基线哈希，ProductVersion 仍为 1.3.234.0，暂存文件 0、正式进程 0。[策略阻止回执][u235-replacement-blocked]。 |
+| 正式入口 T02/T11 | 正式目录 ProductVersion=1.3.235.0，1,606 项组件哈希匹配完整候选。分别执行 `reliability-matrix-ui.cjs` 的 T02、T11，均 passed、runtime exitCode=0、fixtureRemoved=true、serverErrors=[]，实际 ASAR SHA-256 `d77a58d0daf568f49a4f4c77a0a569d778c99cb289f3f31c402fe5f9b852e378`。证据 `formal-installed-t02.json`、`formal-installed-t11.json`、`formal-installation-1.3.235.json`。 |
+| 第 8 步归档与清理后复验 | 旧公开 1.3.234 EXE、1.3.235 展开目录已归档，公开目录 EXE 数为 1；归档前后所有文件哈希匹配。正式四个临时 swap backup 已核对唯一回滚后清理，1,606 项正式组件与完整候选零差异，模型、sidecar、用户资料、两个快捷方式哈希全匹配。公开归档后 T02、正式清理后 T02 均 passed、exitCode=0、fixtureRemoved=true。证据 `public-archive-1.3.235/archive-verification.json`、`formal-temporary-backup-cleanup.json`、`post-archive-component-protection-check.json`、`public-post-archive-t02.json`、`formal-post-cleanup-t02.json`。 |
+| 第 9 步验收入口修复 | 启动回查确认旧失败发生于请求发送前，上游 0 次。`reliability-bound-gateway.cjs` 同步提前设置 Electron、使用独占 journal 并支持本地预检。首次本地预检到达 ready 后出现 ASAR 原始流读取 `EISDIR`，`packaged-electron-evidence.cjs` 已按 Electron/Node 运行时选择 `original-fs`/`node:fs`。修复后的实际单文件本地预检通过，合成响应，上游 0 次，持久化、重载和退出均符合预期。证据[启动回查][u235-bound-recovery]、[首次预检失败][u235-bound-preflight-failed]、[修复后本地预检][u235-bound-preflight]。 |
+| T12｜公开单文件 UI Low | 实际公开 1.3.235 EXE 中选择“轻度”，出站 `reasoning_effort=low`，Catbee `gpt-6.2-sol` 返回 HTTP 200，回复完成、持久化，页面重载后可见。上游请求 1 次，场景 `ui-low` 为 passed。证据[真实 Catbee 三场景][u235-bound-t12]。 |
+| T12｜公开单文件 UI Max 恢复 | 同一单文件界面选择 Max，先在本地注入一次 429，再转发真实 Catbee。429 前后请求及消息 SHA-256 一致，出站 `reasoning_effort=max`，`retryIndex=1`、`retryLimit=5`，随后 HTTP 200，回复完成并持久化，重载后可见。上游 1 次，场景 `ui-max-recovery` 为 passed。 |
+| T12｜正式 ASAR 原生 CLI 工具恢复 | 从正式 ASAR 加载原生 App Server 引擎，使用 `codex-cli 0.163.0-alpha.10.2`。本地注入一次 429 后，同一消息哈希恢复成功，`connection_probe` 工具执行恰好 1 次并返回约定 token，共享恢复预算 1/5。上游 2 次，场景 `native-tool-recovery` 为 passed，原生临时 homes 清理完成。 |
+| T12｜真实调用终态与保护 | `catbee-bound-t12.json` 为 passed，三个场景共 4 次上游调用、限额 6 次、每次输出上限 1024，`upstreamUnknown=false`、`serverErrors=[]`，实际公开程序退出码 0。公开 EXE、正式 ASAR、CLI、配置和 Local State 保护哈希均匹配。两种入口的 EXE/ASAR 绑定及脱敏请求 journal 均保留于报告。 |
+| T13｜正式隔离组件宿主探测 | 当前 Windows 11 专业版 25H2 x64，build `26200.8655`。正式 `resources/windows-command-sandbox/wxc-exec.exe --probe`，组件 SHA-256 `6d466c6b0109bab4bcace6738e11f886d801ea977346db49707488fcbd3afc8a`。预期宿主具备 ProcessContainer。实际探测退出码 0，`baseContainerApiPresent=false`、`isolationSessionAvailable=false`，错误为 `Windows ProcessContainer is unavailable: PSEC is not enabled`。微软 MXC 支持表 blob SHA `86dadf4ac76eeba7ca197bba32339ec9e25cb14a` 已回读匹配，25H2 Process Isolation 起始版本 `26200.9278`、Session Isolation 起始版本 `26200.9550`。当前宿主低于 Process Isolation 门槛，分类为前置条件未满足。受限命令执行数 0，本轮新增实施失败 0，沿用历史两次夹具未达标及原宿主阻塞记录。尚未完成真实 `workspace-write` 验证。证据[原探测][u235-psec-probe]、[宿主补查][u235-psec-probe-followup]。 |
+| 第 9 步清理终态 | 两个启动失败夹具及修复后本地预检夹具已清理。真实 T12 夹具 `bound-gateway-fixture-wOnKmg` 历史 `EBUSY` 实际清理失败 1 次。本轮核实相关测试进程 0、无重解析点，数据库可独占读取。删除命令随后在进程创建前被执行环境策略拒绝，`processStarted=false`、`writeOccurred=false`、`existsAfter=true`，沿用实际失败 1 次。旧 T16 夹具 `C:/Users/宋建建/AppData/Local/Temp/scodex-checkpoint-ui-XSnxnH` 沿用此前策略阻塞，条件未变，本轮尝试 0。两处原位保留，正式入口继续可用。证据[原清理记录][u235-step9-cleanup]、[清理补查][u235-step9-cleanup-followup]。 |
+
+候选完整组件、T01—T11/T14—T16 指定场景及公开同版本补充矩阵已按各自报告验收。正式版本为 1.3.235.0，1,606 项组件与完整候选匹配，正式 T02/T11、公开归档后 T02 与正式清理后 T02 均通过。旧公开 EXE 与 1.3.235 展开目录已归档且逐文件哈希匹配，`public-portable-*` 范围实查 EXE 数为 1。第 9 步真实 T12 三个场景已通过，两个非关键测试夹具的清理状态见上表与清理回执。
+
+T12 已按原矩阵“单文件普通 API 与真实 CLI App Server 分别复测恢复”的标准取得 Catbee 实测证据。公开单文件 UI 覆盖 Low、Max、一次 429 恢复、回复持久化和页面重载，正式 ASAR 原生引擎通过真实 CLI 覆盖一次 429 恢复与单次工具执行。报告分别绑定公开 ASAR 与正式 ASAR 的实际哈希。旧 selector 失败、启动回查与 ASAR 读取预检失败作为历史证据保留，后续成功结果完成 T12 结项。T13 的本地合成宿主证据沿用，真实受限验收恢复条件为授权隔离 Windows 宿主达到相应 Process Isolation 版本要求且正式组件 `--probe` 返回 `baseContainerApiPresent=true`。满足后接续原 `workspace-write` 的源文件修改、生成文件、回读、分类、正常撤销及后续用户修改冲突保护验收。宿主探测新增实施失败计数为 0。历史两次夹具未达标继续保留。两处非关键残留的清理待执行环境明确放行或本机人工处理后补查，计数及原路径见清理补查。
+
+本轮接续核对公开 EXE、正式 ASAR、CLI 的当前哈希与 T12 报告绑定值匹配，公开 EXE 数为 1、正式 ProductVersion 为 `1.3.235.0`，复用 T12 三个已完成场景。宿主补查 SHA-256 `46eadb505ebbadda5fbd90216a169fe82fdc53f011b4532214752b83c538c0a4`。清理补查 SHA-256 `33cdf005f25a1a8d24b588f10543044963259658d0d51475132b40bd4786c05e`，两份 JSON 均已解析及核对。项目接续步骤见[项目交接](HANDOFF.md#u2-接续待办与检查点)。
+
+[u235-build]: ../release/verification/reliability-release-20261224/formal-1.3.235/public-portable-build.log
+[u235-public-t02]: ../release/verification/reliability-release-20261224/formal-1.3.235/public-t02.json
+[u235-public-t11]: ../release/verification/reliability-release-20261224/formal-1.3.235/public-t11.json
+[u235-formal-build-attempt1]: ../release/verification/reliability-release-20261224/formal-1.3.235/formal-candidate-build.log
+
+[u235-formal-build-attempt2]: ../release/verification/reliability-release-20261224/formal-1.3.235/formal-candidate-build-local-electron.log
+[u235-elevate-precheck]: ../release/verification/reliability-release-20261224/formal-1.3.235/formal-candidate-elevate-precheck.json
+
+[u235-composition]: ../release/verification/reliability-release-20261224/formal-1.3.235/formal-candidate-composition.json
+[u235-candidate-components]: ../release/verification/reliability-release-20261224/formal-1.3.235/formal-candidate-components-complete.json
+[u235-candidate-t02]: ../release/verification/reliability-release-20261224/formal-1.3.235/formal-candidate-t02.json
+[u235-candidate-t11]: ../release/verification/reliability-release-20261224/formal-1.3.235/formal-candidate-t11.json
+[u235-prewrite]: ../release/verification/reliability-release-20261224/formal-1.3.235/formal-prewrite-validation.json
+[u235-replacement-blocked]: ../release/verification/reliability-release-20261224/formal-1.3.235/formal-replacement-blocked.json
+[u235-public-matrix]: ../release/verification/reliability-release-20261224/formal-1.3.235/public-matrix-remaining.json
+[u235-candidate-matrix]: ../release/verification/reliability-release-20261224/formal-1.3.235/formal-candidate-matrix-remaining.json
+[u235-candidate-continuation]: ../release/verification/reliability-release-20261224/formal-1.3.235/formal-candidate-continuation-t03-t05-t06-t08.json
+[u235-candidate-t13-local]: ../release/verification/reliability-release-20261224/formal-1.3.235/formal-candidate-t13-local.json
+[u235-candidate-t16]: ../release/verification/reliability-release-20261224/formal-1.3.235/formal-candidate-t16.json
+[u235-native-cli-t12]: ../release/verification/reliability-release-20261224/formal-1.3.235/native-cli-t12-loopback.json
+[u235-candidate-app-server-real]: ../release/verification/reliability-release-20261224/formal-1.3.235/formal-candidate-app-server-real.json
+
+[u235-bound-recovery]: ../release/verification/reliability-release-20261224/formal-1.3.235/catbee-bound-attempt1-recovery.json
+[u235-bound-preflight-failed]: ../release/verification/reliability-release-20261224/formal-1.3.235/catbee-local-preflight.json
+[u235-bound-preflight]: ../release/verification/reliability-release-20261224/formal-1.3.235/catbee-local-preflight-asar-fix.json
+[u235-bound-t12]: ../release/verification/reliability-release-20261224/formal-1.3.235/catbee-bound-t12.json
+[u235-psec-probe]: ../release/verification/reliability-release-20261224/formal-1.3.235/psec-host-probe.json
+[u235-step9-cleanup]: ../release/verification/reliability-release-20261224/formal-1.3.235/step9-cleanup.json
+[u235-psec-probe-followup]: ../release/verification/reliability-release-20261224/formal-1.3.235/psec-host-probe-followup.json
+[u235-step9-cleanup-followup]: ../release/verification/reliability-release-20261224/formal-1.3.235/step9-cleanup-followup.json

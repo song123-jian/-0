@@ -12,7 +12,7 @@ export const { quickCollaborationTargets, QUICK_INPUT_CHARS, QUICK_OUTPUT_TOKENS
 
 export const { MODEL_MODES: modes, modeField, labelForMode, credentialField, DELEGATE_ROLES } = definitions;
 export const { connectionCapability, compatibleEffort, protocolAllowsEffort, EFFORT_ORDER } = capabilities;
-export const { EXECUTION_FIELDS } = execution;
+export const { EXECUTION_FIELDS, RELIABILITY_DEFAULTS, validateModelExecution } = execution;
 export const { serviceFor } = directoryModel;
 export const { ROUTE_REASON_NAMES, TASK_NAMES } = routing;
 export const routeNames = { ...routing.ARCHITECTURE_NAMES, current: '默认' };
@@ -123,7 +123,7 @@ export function estimatedCost(record) {
 
 const slotSettings = ['model', 'apiProtocol', 'toolProtocol', 'reasoningEffort', 'contextWindowTokens',
   'routeEnabled', 'independentEnabled', 'judgeEnabled'];
-const settings = [...Object.keys(EXECUTION_FIELDS), 'retryLimit', 'maxOutputTokens', 'reportUsage', 'imageModel',
+const settings = [...Object.keys(EXECUTION_FIELDS), ...Object.keys(RELIABILITY_DEFAULTS), 'maxOutputTokens', 'reportUsage', 'imageModel',
   'multiModelEnabled', 'collaborationMode', 'implementationMode', 'advisorEnabled', 'architectureRoutingEnabled',
   'autoHandoffEnabled', ...modes.flatMap(({ id }) => slotSettings.map(key => modeField(id, key)))];
 
@@ -154,13 +154,17 @@ export const exportSettings = config => JSON.stringify({ format: 'scodex-models-
 export function importSettings(text, original) {
   const parsed = JSON.parse(text);
   if (parsed?.format !== 'scodex-models-v1') throw Error('请选择 Scodex 的模型配置文件。');
-  const data = portable(parsed.settings);
+  const legacy = { ...execution.normalizeModelExecution(), ...execution.normalizeReliability(), ...parsed.settings };
+  // v1 exports predate the five-reconnect cap; explicit current drafts still reject six.
+  if (legacy.retryLimit === 6 && !Object.hasOwn(parsed.settings || {}, 'autoReconnect')) legacy.retryLimit = 5;
+  validateModelExecution(legacy);
+  const data = portable(legacy);
   for (const key of settings) if (typeof data[key] !== typeof original[key]) throw Error('配置参数类型不匹配。');
   return { ...original, ...data };
 }
 
 export function restoreParameters(config) {
-  const next = { ...config, ...execution.normalizeModelExecution(), maxOutputTokens: 0, retryLimit: 6, reportUsage: false,
+  const next = { ...config, ...execution.normalizeModelExecution(), ...execution.normalizeReliability(), maxOutputTokens: 0, reportUsage: false,
     autoHandoffEnabled: false, architectureRoutingEnabled: false, multiModelEnabled: false, implementationMode: '',
     directory: { ...config.directory, routes: {}, network: 'auto', preferences: {} } };
   for (const { id } of modes) {

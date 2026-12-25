@@ -1,0 +1,8 @@
+# Preserve byte-exact, checksum-verified Windows runtime inputs across checkouts.
+resources/encoder-decoder/python/** -text
+resources/encoder-decoder/weights/** -text
+resources/local-model-runtime/*.dll -text
+resources/local-model-runtime/*.exe -text
+resources/windows-command-sandbox/wxc-exec.exe -text
+resources/windows-command-sandbox/LICENSE-mxc.md -text
+resources/workspace-tools-bundle/*.zip -text

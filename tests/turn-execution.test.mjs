@@ -1,6 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { randomUUID } from 'node:crypto';
+import { createRequire } from 'node:module';
 import runtime from '../electron/agent-runtime.cjs';
 import fetchModule from '../electron/model-fetch.cjs';
 import recoveryModule from '../electron/model-recovery.cjs';
@@ -10,6 +11,8 @@ const { runModelTask } = runtime;
 const { createModelFetch } = fetchModule;
 const { createModelRecovery, parseRetryAfter } = recoveryModule;
 const { normalizeTurnExecution } = executionModule;
+const require = createRequire(import.meta.url);
+const { ModelResponseError } = require('../electron/app-server-provider.cjs');
 
 test('optional execution policy retains safe provenance and excludes secrets', () => {
   const digest = 'a'.repeat(64);
@@ -32,6 +35,24 @@ test('optional execution policy retains safe provenance and excludes secrets', (
   assert.equal(executionModule.normalizeTurnPolicy({ version: 2 }), null);
 });
 
+test('rule loading snapshots distinguish empty, skipped, failed and legacy states', () => {
+  const normalize = executionModule.normalizeTurnPolicy;
+  const emptyFingerprint = 'a'.repeat(64);
+  assert.equal(normalize({ version: 1, ruleStatus: 'empty', fingerprint: emptyFingerprint }).ruleStatus, 'empty');
+  assert.equal(normalize({ version: 1, ruleStatus: 'chat-only' }).ruleStatus, 'chat-only');
+  assert.equal(normalize({ version: 1, ruleStatus: 'failed' }).ruleStatus, 'failed');
+  assert.equal(normalize({ version: 1, fingerprint: emptyFingerprint }).ruleStatus, 'empty');
+  assert.equal(normalize({ version: 1, ruleStatus: 'loaded', rules: [{ path: 'E:\\AGENTS.md', hash: emptyFingerprint, scope: 'project' }] }).ruleStatus, 'loaded');
+});
+
+test('App Server HTTP 520 is explicitly resumable and does not imply an automatic replay', () => {
+  const error = new ModelResponseError('App Server: 模型服务请求失败（HTTP 520）。', { httpStatus: 520 });
+  assert.equal(error.httpStatus, 520);
+  assert.equal(error.resumable, true);
+  assert.equal(error.code, undefined);
+  assert.match(error.message, /继续/);
+});
+
 test('delivery basis only persists known fields and bounded counts', () => {
   const safe = executionModule.normalizeDeliveryBasis({ kind: 'plan', status: 'ready', writes: -1,
     verifiedWrites: 2, reads: 3, commands: NaN, issues: 0, ui: true, output: 'secret' });
@@ -42,7 +63,7 @@ test('delivery basis only persists known fields and bounded counts', () => {
 const endpoint = 'https://loopback.invalid/v1/chat/completions';
 const answer = () => Response.json({ choices: [{ message: { content: 'fixture answer' } }] });
 const errorWith = code => Object.assign(new Error(code), { code });
-const base = { endpoint, apiKey: 'fixture-key', model: 'fixture-model', serviceId: 'svc-primary', retryLimit: 6 };
+const base = { endpoint, apiKey: 'fixture-key', model: 'fixture-model', serviceId: 'svc-primary', retryLimit: 5 };
 const messages = [{ role: 'user', content: 'fixture request' }];
 
 test('execution snapshots persist safe metadata only', () => {
@@ -57,27 +78,27 @@ test('execution snapshots persist safe metadata only', () => {
 });
 
 for (const [httpStatus, expected] of [[401, 'credentials'], [429, 'rate-limit'], [404, 'endpoint'], [502, 'unknown-delivery'], [503, 'unknown-delivery']]) {
-  test(`bounded model recovery stops once on HTTP ${httpStatus}`, async () => {
+  test(`bounded model recovery classifies HTTP ${httpStatus}`, async () => {
     const calls = [], events = [];
     const fetchImpl = createModelFetch({ fetch: async () => {
       calls.push('system');
       return Response.json({ error: { message: 'fixture rejection' } }, { status: httpStatus, headers: { 'retry-after': '17' } });
     } }, { directFetch: async () => { calls.push('direct'); return answer(); } });
-    await assert.rejects(runModelTask({ connection: { ...base, apiProtocol: 'responses', recovery: createModelRecovery() }, messages, fetchImpl,
+    await assert.rejects(runModelTask({ connection: { ...base, apiProtocol: 'responses', recovery: createModelRecovery({ sleep: async () => {} }) }, messages, fetchImpl,
       emit: item => events.push(item) }), /HTTP|网关|鉴权|模型|限流/u);
-    assert.deepEqual(calls, ['system']);
+    assert.deepEqual(calls, Array(httpStatus === 429 ? 6 : 1).fill('system'));
     const record = events.find(item => item.type === 'request-metrics');
     assert.equal(record.failureStage, expected);
     if (httpStatus === 429) assert.equal(record.retryAfter, 17);
   });
 }
 
-test('transport fallback and runtime recovery use one shared confirmed pre-send attempt', async () => {
+test('transport fallback and runtime recovery use one shared five-reconnect budget', async () => {
   const calls = [];
   const fetchImpl = createModelFetch({ fetch: async () => { calls.push('system'); throw errorWith('ECONNREFUSED'); } },
     { directFetch: async () => { calls.push('direct'); throw errorWith('ECONNREFUSED'); } });
-  await assert.rejects(runModelTask({ connection: { ...base, recovery: createModelRecovery() }, messages, fetchImpl, retryDelayMs: 0 }), /未自动重发/u);
-  assert.deepEqual(calls, ['system', 'direct']);
+  await assert.rejects(runModelTask({ connection: { ...base, recovery: createModelRecovery({ sleep: async () => {} }) }, messages, fetchImpl, retryDelayMs: 0 }), /未自动重发/u);
+  assert.deepEqual(calls, ['system', 'direct', 'system', 'direct', 'system', 'direct']);
 });
 
 test('an independent proxy never falls back to a different network', async () => {
@@ -86,22 +107,25 @@ test('an independent proxy never falls back to a different network', async () =>
     directFetch: async () => { calls.push('direct'); return answer(); },
     proxyFetch: async () => { calls.push('proxy'); throw errorWith('ERR_PROXY_CONNECTION_FAILED'); },
   });
-  await assert.rejects(runModelTask({ connection: { ...base, proxyUrl: 'http://127.0.0.1:1', recovery: createModelRecovery() },
+  await assert.rejects(runModelTask({ connection: { ...base, proxyUrl: 'http://127.0.0.1:1', recovery: createModelRecovery({ sleep: async () => {} }) },
     messages, fetchImpl, retryDelayMs: 0 }), /未自动重发/u);
-  assert.deepEqual(calls, ['proxy', 'proxy']);
+  assert.deepEqual(calls, Array(6).fill('proxy'));
 });
 
-test('a response interrupted after partial output keeps it and never starts another request', async () => {
+test('a partial stream exhausts five reconnects and retains the last draft', async () => {
   const events = [];
   let calls = 0, preserved;
-  await assert.rejects(runModelTask({ connection: { ...base, recovery: createModelRecovery() }, messages,
+  await assert.rejects(runModelTask({ connection: { ...base, recovery: createModelRecovery({ sleep: async () => {} }) }, messages,
     fetchImpl: async () => {
       calls++;
-      return new Response('data: {"choices":[{"delta":{"content":"fixture partial"}}]}\n\n', { headers: { 'content-type': 'text/event-stream' } });
-    }, emit: event => events.push(event), onPartialText: text => { preserved = text; }, retryDelayMs: 0 }), /未自动重发/u);
-  assert.equal(calls, 1);
-  assert.match(preserved, /fixture partial/);
-  assert.equal(events.find(event => event.type === 'request-metrics').failureStage, 'unknown-delivery');
+      return new Response('data: {"choices":[{"delta":{"content":"fixture partial ' + calls + '"}}]}\n\n', { headers: { 'content-type': 'text/event-stream' } });
+    }, emit: event => events.push(event), onPartialText: text => { preserved = text; }, retryDelayMs: 0 }), /响应流中断|未自动重发/u);
+  assert.equal(calls, 6);
+  assert.equal(preserved, 'fixture partial 6');
+  const attempts = events.filter(event => event.type === 'request-metrics');
+  assert.deepEqual(attempts.map(event => [event.httpStatus, event.failureStage, event.requestResult]),
+    Array(6).fill([200, 'stream-interrupted', 'incomplete']));
+  assert.equal(attempts.at(-1).recoveryStopReason, 'budget-exhausted');
   assert.equal(parseRetryAfter('Thu, 17 Dec 2026 12:00:20 GMT', Date.parse('2026-12-17T12:00:00Z')), 20);
 });
 
@@ -109,7 +133,7 @@ test('a response interrupted after partial output keeps it and never starts anot
 test('an explicit effort rejection permits exactly one adaptation and records the wire efforts', async () => {
   for (const rejectTwice of [false, true]) {
     const requests = [], events = [];
-    const task = runModelTask({ connection: { ...base, reasoning_effort: 'ultra', recovery: createModelRecovery() }, messages,
+    const task = runModelTask({ connection: { ...base, reasoning_effort: 'ultra', recovery: createModelRecovery({ sleep: async () => {} }) }, messages,
       emit: event => events.push(event), fetchImpl: async (_url, init) => {
         requests.push(JSON.parse(init.body).reasoning_effort);
         return requests.length === 1 || rejectTwice

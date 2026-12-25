@@ -13,6 +13,15 @@ const body={model:connection.model,stream:true,messages:[{role:'system',content:
 const json=value=>new Response(JSON.stringify(value),{headers:{'content-type':'application/json'}});
 async function completion(response){let text=await response.text();const value=JSON.parse(text.includes('data:')?text.split('data: ').find(part=>part.trim().startsWith('{')).split('\n')[0]:text);for(const choice of value.choices||[])if(choice.delta&&!choice.message)choice.message=choice.delta;return value;}
 test('default chat channel preserves existing request and streaming response',async()=>{let got;const response=json({choices:[{message:{content:'ok'}}]});const result=await sendModelRequest(connection,body,{fetchImpl:async(url,init)=>{got={url,init};return response;}});assert.equal(result,response);assert.equal(got.url,connection.endpoint);assert.deepEqual(JSON.parse(got.init.body),body);assert.equal(got.init.redirect,'error');});
+test('Responses channel maps the selected reasoning effort to reasoning.effort', async () => {
+  let got;
+  await sendModelRequest({ ...connection, apiProtocol: 'responses' }, { ...body, reasoning_effort: 'xhigh' }, {
+    fetchImpl: async (_url, init) => { got = JSON.parse(init.body); return json({ status: 'completed', output: [{ type: 'message', content: [{ type: 'output_text', text: 'ok' }] }] }); },
+  });
+  assert.equal(got.reasoning.effort, 'xhigh');
+  assert.equal(got.reasoning_effort, undefined);
+});
+
 test('Responses channel translates tools, messages, call IDs and native reply',async()=>{let got;const request={...body,messages:[...body.messages,{role:'assistant',content:null,tool_calls:[{id:'call-old',type:'function',function:{name:'probe',arguments:'{}'}}]},{role:'tool',tool_call_id:'call-old',content:'verified'}]};const result=await sendModelRequest({...connection,apiProtocol:'responses'},request,{fetchImpl:async(url,init)=>{got={url,init};return json({status:'completed',output:[{type:'function_call',call_id:'call-new',name:'probe',arguments:'{}'}],usage:{input_tokens:9,output_tokens:4}});}});assert.equal(got.url,'https://gateway.example/v1/responses');const wire=JSON.parse(got.init.body);assert.equal(wire.store,false);assert.equal(wire.stream,false);assert.equal(wire.max_output_tokens,256);assert.equal(wire.tools[0].name,'probe');assert.equal(wire.parallel_tool_calls,false);assert.ok(wire.input.some(item=>item.type==='function_call_output'&&item.call_id==='call-old'&&item.output==='verified'));const parsed=await completion(result);assert.equal(parsed.choices[0].message.tool_calls[0].id,'call-new');assert.equal(parsed.choices[0].finish_reason,'tool_calls');});
 test('Responses native web search keeps cached, indexed, live and disabled modes distinct from local tools', async () => {
   for (const [mode, expected] of [['disabled', undefined], ['cached', false], ['indexed', false], ['live', true]]) {

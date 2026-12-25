@@ -1,3 +1,4 @@
+const { fileCategory, summarizeTaskFiles } = require('./task-file-summary.cjs');
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
@@ -115,7 +116,7 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
     await fs.rename(temporary, destination);
   }
   async function load(id) { const target = file(id); if ((await fs.stat(target)).size > 48 * 1024 * 1024) throw Error('文件修改记录超过读取限制'); return JSON.parse(encryption.decryptString(await fs.readFile(target))); }
-  function summary(record) { return { id: record.id, undone: !!record.undone, undoPending: undoPending(record), warning: record.warning || '', ...(record.coverage ? { coverage: record.coverage } : {}), files: record.files.map(item => ({ path: item.relative, ...(item.counts || difference(decode(item.before), decode(item.after))), kind: item.before === null ? 'added' : item.after === null ? 'deleted' : 'modified',
+  function summary(record) { return { id: record.id, undone: !!record.undone, undoPending: undoPending(record), warning: record.warning || '', fileSummary: summarizeTaskFiles(record.files.map(item => ({ path: item.relative })), !record.warning && record.coverage?.complete !== false), ...(record.coverage ? { coverage: record.coverage } : {}), files: record.files.map(item => ({ path: item.relative, category: fileCategory(item.relative), ...(item.counts || difference(decode(item.before), decode(item.after))), kind: item.before === null ? 'added' : item.after === null ? 'deleted' : 'modified',
     ...(Number.isFinite(item.lastWriteAt) && { lastWriteAt: item.lastWriteAt }) })).map(({ diff, ...item }) => item) }; }
   function begin(id, workspaceRoot, conversationId, seed = null) {
     const changes = new Map(), warnings = new Set();
@@ -140,6 +141,15 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
       reviewWarning = savedReviewWarning(seed);
     }
     const tracker = { record, warn: warnReview, async run(action) { return context.run(tracker, action); },
+      async versions() {
+        const files = [];
+        for (const { target, after, conflict } of changes.values()) {
+          const actual = hash(await read(target));
+          files.push({ path: path.relative(workspaceRoot, target).replaceAll('\\', '/'), hash: actual,
+            valid: !conflict && actual === hash(after) });
+        }
+        return files.sort((a, b) => a.path.localeCompare(b.path));
+      },
       async verifyCurrentFiles() {
         for (const { target, after, conflict } of changes.values()) {
           if (conflict || hash(await read(target)) !== hash(after)) {

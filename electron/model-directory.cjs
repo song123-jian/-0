@@ -1,6 +1,7 @@
 'use strict';
 
 const { MODEL_MODES, modeField, credentialField, modeRouteEnabled } = require('./model-modes.cjs');
+const { normalizeFailoverPolicy } = require('./failover-policy.cjs');
 const modeIds = MODEL_MODES.map(mode => mode.id);
 const purposes = ['current', 'app-server', 'decoder-only', 'encoder-decoder'];
 const text = (value, limit) => typeof value === 'string' ? value.trim().slice(0, limit) : '';
@@ -61,7 +62,7 @@ function normalizeDirectory(value, normalizeAddress, modelId) {
     const models = Array.isArray(item.models) ? [...new Set(item.models.map(modelId).filter(Boolean))] : [];
     if (models.length > 500) throw Error('单个服务最多保存 500 个模型。');
     const proxyUrl = normalizeProxyAddress(item.proxyUrl);
-    return { id, name, baseUrl: normalizeAddress(item.baseUrl), models, proxyUrl };
+    return { id, name, baseUrl: normalizeAddress(item.baseUrl), models, proxyUrl, apiProtocol: ['chat', 'responses', 'anthropic'].includes(item.apiProtocol) ? item.apiProtocol : 'chat' };
   });
   const bindings = {}, preferences = {}, routes = {};
   for (const id of modeIds) {
@@ -77,8 +78,9 @@ function normalizeDirectory(value, normalizeAddress, modelId) {
     if (modeIds.includes(value.routes?.[key])) routes[key] = value.routes[key];
   }
   const defaultMode = modeIds.includes(value.defaultMode) ? value.defaultMode : routes.current || 'main';
+  const failover = normalizeFailoverPolicy(value.failover, services.map(item => item.id));
   if (routes.current) routes.current = defaultMode;
-  return { version: 1, services, bindings, preferences, routes,
+  return { version: 1, services, bindings, preferences, routes, failover,
     imageService: ids.has(value.imageService) ? value.imageService : '',
     network: ['system', 'direct'].includes(value.network) ? value.network : 'auto',
     defaultMode };
@@ -101,3 +103,4 @@ function directoryFields(directory, config, savedServices) {
 }
 
 module.exports = { legacyDirectory, normalizeDirectory, normalizeProxyAddress, serviceFor, directoryFields, purposes };
+

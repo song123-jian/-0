@@ -166,6 +166,17 @@ const exists = selector => cdp.evaluate(`Boolean(document.querySelector(${json(s
 async function click(selector) {
   await wait(() => cdp.evaluate(`(()=>{const e=document.querySelector(${json(selector)});if(!e||e.disabled)return false;e.click();return true})()`), `无法操作 ${selector}`, 12000);
 }
+async function ensureValidationProject() {
+  // A new draft restores composer focus in the next animation frame. Open the
+  // picker after this handoff, otherwise its focus-out handler closes it again.
+  await wait(() => cdp.evaluate(`document.activeElement === document.querySelector(${json(inputSelector)}) && Boolean(document.querySelector('.draft-project-trigger:not([disabled])'))`), '新聊天输入框焦点与项目选择器已就绪');
+  const selected = () => cdp.evaluate('document.querySelector(".draft-project-trigger")?.innerText.includes("技能验收项目") || false');
+  if (!await selected()) {
+    await click('.draft-project-trigger');
+    await click('.draft-project-results button[title="技能验收项目"]');
+  }
+  await wait(selected, '验收项目已绑定到当前草稿');
+}
 async function submit(prompt, expected, timeout = 15000, watchModelFailure = false) {
   await cdp.evaluate(`(()=>{const e=document.querySelector(${json(inputSelector)});Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,${json(prompt)});e.dispatchEvent(new Event('input',{bubbles:true}));return true})()`);
   await click(button('发送消息'));
@@ -259,8 +270,10 @@ async function verifyAttachmentFlow(profile, project, restart) {
       square:Math.abs(file.width-file.height)<=3,bottomAligned:Math.abs(file.bottom-folder.bottom)<=1,
       folderHeight:folder.height,fileWidth:file.width,fileHeight:file.height,horizontalOverflow:list.scrollWidth>list.clientWidth};
   })()`);
-  const { folderHeight, fileWidth, fileHeight, ...viewport } = layout;
-  assert.deepEqual(viewport, { width: 960, height: 752, scale: 1, dpr: 1, square: true, bottomAligned: true, horizontalOverflow: false });
+  const { folderHeight, fileWidth, fileHeight, dpr, ...viewport } = layout;
+  // Chromium may report a near-1 floating-point DPR for an explicit scale factor of 1.
+  assert.ok(Number.isFinite(dpr) && Math.abs(dpr - 1) < 1e-6, json(layout));
+  assert.deepEqual(viewport, { width: 960, height: 752, scale: 1, square: true, bottomAligned: true, horizontalOverflow: false });
   assert.ok(folderHeight < fileHeight / 2, json(layout));
   console.log(`通过：960 × 752、100% 缩放下的文件夹卡高 ${folderHeight}px，文件卡 ${fileWidth} × ${fileHeight}px。`);
   const attachmentScreenshot = process.env.SCODEX_ATTACHMENT_ACCEPTANCE_SCREENSHOT;
@@ -299,8 +312,7 @@ async function verifyAttachmentFlow(profile, project, restart) {
   console.log('通过：正文已解析的附件澄清后由明确任务发起一条不含工具的文本请求。');
 
   await click(button('新聊天'));
-  await click('.draft-project-trigger');
-  await click('.draft-project-results button[title="技能验收项目"]');
+  await ensureValidationProject();
   const compatibilityStart = calls.length;
   await submit(compatibilityPrompt, compatibilityMarker);
   const compat = await latestSaved(chat => chat?.messages.at(-1)?.content?.includes(compatibilityMarker));
@@ -313,8 +325,7 @@ async function verifyAttachmentFlow(profile, project, restart) {
   console.log('通过：截图中的 HTTP 400 在同一路径切换一次，真实读取合成文件一次，文件未改动。');
 
   await click(button('新聊天'));
-  await click('.draft-project-trigger');
-  await click('.draft-project-results button[title="技能验收项目"]');
+  await ensureValidationProject();
   await dropped([directory]);
   await cdp.evaluate(`(()=>{const e=document.querySelector(${json(inputSelector)});Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(e,${json(stopPrompt)});e.dispatchEvent(new Event('input',{bubbles:true}));})()`);
   await click(send);
@@ -336,15 +347,22 @@ async function verifyAttachmentFlow(profile, project, restart) {
   assert.ok(stopped.messages.at(-1).elapsedMs > 0);
   assert.equal(stopped.messages.at(-1).operations.filter(operation => operation.name === 'read_file' && operation.status === 'succeeded').length, 1);
   const beforeRetry = calls.length;
-  await click(button('重试'));
-  await wait(() => cdp.evaluate('document.querySelector(".toast")?.innerText.includes("重新添加文件夹")'), '重试明确提示重加文件夹');
+  await wait(() => cdp.evaluate('document.querySelector(".assistant-message:last-child .cancelled-label")?.innerText.includes("重新添加文件夹")'), '停止后的原回答明确提示重加文件夹');
+  assert.equal(await exists(button('重试')), false, '停止的目录任务不可重新发起');
+  assert.equal(await exists(button('接续已停止的任务')), false, '目录上下文缺失时不显示继续按钮');
+  const enterText = text => cdp.evaluate(`(()=>{const input=document.querySelector(${json(inputSelector)});Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype,'value').set.call(input,${json(text)});input.dispatchEvent(new Event('input',{bubbles:true}));})()`);
+  await enterText('继续');
+  await click(send);
+  await wait(() => cdp.evaluate('document.querySelector(".toast")?.innerText.includes("重新添加文件夹")'), '直接输入继续仍须重新附加');
   assert.equal(calls.length, beforeRetry);
+  await latestSaved(chat => chat?.messages.length === stopped.messages.length && chat.messages.at(-1)?.id === stopped.messages.at(-1).id);
+  await enterText('');
   await restart();
   await wait(() => cdp.evaluate(`document.querySelector('.message-list')?.innerText.includes(${json(partialReply)})`), '应用重开恢复已停止正文');
   assert.ok((await latestSaved(chat => chat?.messages.at(-1)?.cancelled)).messages.at(-1).elapsedMs > 0);
   assert.deepEqual(await readStopStatus(), stopStatus);
   assert.ok((await cdp.evaluate('[...document.querySelectorAll(".message-attachment-tag")].map(tag=>tag.innerText)')).includes(folderName));
-  console.log('通过：停止与重开保留正文、操作、耗时和目录标签，直接重试零请求并提示重加。');
+  console.log('通过：停止与重开保留正文、操作、耗时和目录标签，直接输入继续零请求并提示重加。');
   await click(button('新聊天'));
   await cdp.evaluate(`window.scodex.savePreferences({contextAccess:'chat-only'})`);
   await cdp.command('Page.reload');

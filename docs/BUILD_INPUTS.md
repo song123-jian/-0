@@ -6,7 +6,7 @@
 
 1. 运行 `npm ci` 和 `npm exec --no -- install-electron` 安装锁定依赖和运行时。候选构建脚本会核对固定的 Microsoft MXC 1.1.0 沙盒资源。 全量模块测试还需要可启动的 Windows Codex App Server。没有默认的 `../bin/codex.exe` 时，将环境变量 `SCODEX_TEST_APP_SERVER` 指向已安装并确认可运行的 `codex.exe` 绝对路径；测试启动隔离进程并仅向本地模拟服务发请求。
 2. 安装 Visual Studio C++ x64 和 Windows SDK，供构建时编译桌面捕获助手。
-3. 恢复与发行版本对应的翻译 Python 依赖、模型权重和本地模型运行时。可从已校验的同版便携 EXE 用 7-Zip 读取 NSIS 应用负载。将负载中 resources/encoder-decoder 下的 python 和 weights 复制到源码同名位置，将 resources/local-model 复制到源码的 resources/local-model-runtime。按 [版本清单](../resources/encoder-decoder/manifest.json) 核对模型及 Python 软件包版本。机器本地配置和用户资料无需复制。
+3. 源码检出已包含离线翻译的 Windows x64 Python 依赖和模型权重（`resources/encoder-decoder/`）、llama.cpp 运行时（`resources/local-model-runtime/`）、固定版本的 Windows 沙盒（`resources/windows-command-sandbox/`），以及 Node.js、Python 与 pip 归档（`resources/workspace-tools-bundle/`）。保留随资源提供的许可证与第三方声明，不复制机器本地配置、真实凭据或用户资料。翻译输入按 [版本清单](../resources/encoder-decoder/manifest.json) 和各 wheel 的 `*.dist-info/RECORD` 核验；Python 字节码缓存不入库。
 4. 使用下面的脚本生成并验收公开便携候选包。它只随包分发三个工作区工具归档。另有个人安装包构建入口可使用脚本 scripts/download-workspace-tools.cjs 从官方来源恢复带校验的第三方工具输入，其中包括 MinGit。
 
     npm run dist:public-portable
@@ -15,7 +15,11 @@
 
 Windows x64 默认配置、离线安装包和公开便携包共用 `afterPack` 发行完整性门禁。应用目录组装完成、最终 EXE 封装前，门禁检查应用 EXE、`icudtl.dat`、`resources.pak`、`locales/en-US.pak`、`resources/app.asar` 的版本和 main 入口，并按 ASAR 清单核对 `app.asar.unpacked` 中所有解包文件的存在及大小，同时确认 Windows x64 Canvas 原生 `.node` 模块。任何一项缺失或不符都会中止打包，阻止不完整的应用目录进入发行件。更新时应从完整构建输出发布，不要只手工复制 `app.asar` 或主 EXE。
 
-公开便携包使用系统 Git。应用没有找到可用 Git 时，用户可以自行安装 Git for Windows 后重新打开。Git 客户端不在公开便携包或当前源码树中。
+公开便携包使用系统 Git。应用没有找到可用 Git 时，用户可以自行安装 Git for Windows 后重新打开。MinGit 不在公开便携包或源码树中；只在需要内置 Git 的离线打包时运行 `node scripts/download-workspace-tools.cjs`，按固定版本和 SHA-256 恢复归档。
+
+这里只跟踪运行所需的可分发资源。`node_modules/`、Electron 下载缓存、编译生成的桌面捕获助手和发行成品均不入库。Decoder-Only 所用 GGUF 由应用按预设来源和 SHA-256 下载到用户资料目录，不从其他机器复制缓存。模型服务凭据通过程序设置或相应的本机环境变量提供。
+
+Windows 上若离线翻译报权重文件不存在，先核对哈希并从不含非 ASCII 字符的检出目录验证。相同输入在含中文用户名的目录中曾触发 SentencePiece 打开 `source.spm` 失败；这不是权重缺失。
 
 ## 上游资料
 

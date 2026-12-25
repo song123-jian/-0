@@ -86,7 +86,7 @@ async function model(req, res) {
   const plan = bound && JSON.parse(bound[1]);
   const task = plan ? Object.keys(prompts).find(k => q(plan).includes(fileOf(k)))
     : Object.keys(prompts).find(k => messages.some(m => m.role === 'user' && plain(m.content).includes(prompts[k])));
-  assert.ok(task, 'Unknown test prompt');
+  assert.ok(task, 'Unknown test prompt: ' + JSON.stringify({ plan, users: messages.filter(m => m.role === 'user').map(m => plain(m.content)) }));
   const names = compatible ? (() => {
     const catalog = systems.slice(systems.lastIndexOf('工具目录（名称、参数和用途）：') + '工具目录（名称、参数和用途）：'.length);
     return JSON.parse(catalog).map(t => t.name);
@@ -226,7 +226,9 @@ async function processLayout(message) {
     return { open: activity.open, lines: lines.length, leftDelta: Math.abs(a.left - r.left),
       lineLeftDelta: lines.length ? Math.max(...lines.map(rect => Math.abs(rect.left - r.left))) : null,
       padding: style.paddingInlineStart, border: style.borderInlineStartWidth, groups: groups.length,
+      groupSummaries: groups.map(group => group.querySelector('summary')?.innerText || ''),
       groupsOpen: groups.every(group => group.open), rows: rows.length, rowsOpen: rows.every(row => row.open),
+      rawOutputs: body.querySelectorAll('.agent-operation-output').length,
       childPadding: children.map(node => getComputedStyle(node).paddingInlineStart),
       childRules: children.map(node => getComputedStyle(node, '::before').display),
       detailIndent: details.map(node => ({ margin: getComputedStyle(node).marginInlineStart, padding: getComputedStyle(node).paddingInlineStart })) };
@@ -235,9 +237,15 @@ async function processLayout(message) {
 function assertExpandedLayout(layout) {
   assert.ok(layout, 'Process layout missing');
   assert.equal(layout.open, true);
+  assert.ok(layout.rows > 0 && layout.rowsOpen && (layout.groups === 0 || layout.groupsOpen), q(layout));
+}
+function assertCompactLayout(layout) {
+  assert.ok(layout, 'Process layout missing');
+  assert.equal(layout.open, true);
   assert.ok(layout.lines >= 1 && layout.leftDelta <= 1 && layout.lineLeftDelta <= 1, q(layout));
   assert.equal(layout.padding, '0px'); assert.equal(layout.border, '0px');
-  assert.ok(layout.rows > 0 && layout.rowsOpen && layout.groupsOpen, q(layout));
+  assert.ok(layout.rows > 0 && !layout.rowsOpen && (layout.groups === 0 || !layout.groupsOpen), q(layout));
+  assert.equal(layout.rawOutputs, 0, 'Raw tool output must be hidden until its row is opened.');
   assert.ok(layout.childPadding.every(value => value === '0px'), q(layout));
   assert.ok(layout.childRules.every(value => value === 'none'), q(layout));
   assert.ok(layout.detailIndent.every(value => value.margin === '0px' && value.padding === '0px'), q(layout));
@@ -288,13 +296,14 @@ async function setup() {
   const conversations = Object.keys(prompts).filter(k => k !== 'original').map(id => ({ id, title: id + ' 隔离验收', projectId: 'test-project',
     mode: 'answer', messages: [], createdAt: now, updatedAt: now }));
   conversations.unshift({ id: 'original', title: '原始输入隔离验收', projectId: 'test-project', mode: 'answer', messages: [], createdAt: now, updatedAt: now });
-  const legacySource = path.join(os.homedir(), 'AppData/Roaming/scodex-workbench/conversations.json');
-  const real = JSON.parse(await fs.readFile(legacySource, 'utf8'));
-  const legacy = real.conversations.find(c => c.messages.some(m => m.role === 'user' && m.content === original));
-  assert.ok(legacy, 'Real historical conversation not found');
-  legacyId = legacy.id; const legacyCopy = structuredClone(legacy); legacyCopy.projectId = 'test-project';
-  conversations.push(legacyCopy);
-  report.legacy = { id: legacyId, messages: legacy.messages.length, contentHashes: legacy.messages.map(m => hash(m.content || '')) };
+  legacyId = 'legacy-acceptance-fixture';
+  const legacyMessages = [
+    { id: 'legacy-user-fixture', role: 'user', content: original, createdAt: now },
+    { id: 'legacy-assistant-fixture', role: 'assistant', content: reportText('original', true), createdAt: now, status: 'complete' },
+  ];
+  conversations.push({ id: legacyId, title: '历史方案隔离验收', projectId: 'test-project', mode: 'answer', messages: legacyMessages,
+    createdAt: now, updatedAt: now, legacyAcceptanceFixture: true });
+  report.legacy = { id: legacyId, synthetic: true, messages: legacyMessages.length, contentHashes: legacyMessages.map(m => hash(m.content || '')) };
   await fs.writeFile(path.join(profile, 'conversations.json'), q({ version: 2, activeId: 'original', conversations }));
   server = http.createServer((req, res) => model(req, res).catch(error => { modelError ||= error; if (!res.headersSent) res.writeHead(500); res.end(); }));
   server.listen(0, '127.0.0.1'); await once(server, 'listening');
@@ -330,11 +339,20 @@ async function main() {
       return { plan: plan.id, implementation: m.id, delivery: m.delivery, policy: m.turnExecution.policy };
     });
     const delivered = await last(), region = own(delivered), activity = region + ' details.assistant-activity';
-    await check('过程逐行展开且无竖线，正文对齐、可手动折叠且复制无过程', async () => {
-      const completedLayout = await processLayout(delivered); assertExpandedLayout(completedLayout);
-      const expandedScreenshot = path.join(out, 'expanded-complete-interface.png');
+    await check('完成过程默认收起、无竖线，正文对齐，详情可手动展开且复制无过程', async () => {
+      const completedLayout = await processLayout(delivered); assertCompactLayout(completedLayout);
+      const collapsedScreenshot = path.join(out, 'collapsed-complete-interface.png');
       await val('document.querySelector(' + q(activity) + ').scrollIntoView({block:"center",behavior:"instant"})');
-      await fs.writeFile(expandedScreenshot, Buffer.from((await page.command('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+      await fs.writeFile(collapsedScreenshot, Buffer.from((await page.command('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+      const commandGroup = activity + ' .activity-group:has([data-operation-name="run_command"])';
+      const groupOpen = await val('document.querySelector(' + q(commandGroup) + ')?.open ?? null');
+      if (groupOpen === false) await click(commandGroup + ' > summary');
+      assert.equal(await val('document.querySelectorAll(' + q(activity + ' .agent-operation-output') + ').length'), 0);
+      const commandRow = activity + ' details.activity-row[data-operation-name="run_command"]';
+      assert.ok(await val('Boolean(document.querySelector(' + q(commandRow) + '))'), 'Command row should remain available in the collapsed activity.');
+      await click(commandRow + ' > summary');
+      assert.equal(await val('document.querySelector(' + q(commandRow) + ').open'), true);
+      assert.ok(await val('document.querySelectorAll(' + q(commandRow + ' .agent-operation-output') + ').length') > 0, 'Opening a row should reveal its tool output.');
       assert.ok(await visible(region + ' .delivery-report'));
       assert.ok((await text(activity)).includes(compatible ? '已确认实施方案' : '我会按已确认步骤写入并回读验证。'));
       await click(activity + ' > summary');
@@ -349,7 +367,7 @@ async function main() {
       await val('Object.defineProperty(navigator.clipboard,"writeText",{configurable:true,value:async value=>{window.__copyPayload=value}})');
       await click(region + ' [aria-label="复制回答"]');
       assert.equal(await wait(() => val('window.__copyPayload'), 'Final copy payload'), reportText('original'));
-      return { defaultExpanded: true, collapsible: true, independentReport: true, safeRuleHash: true, finalCopy: true, expandedScreenshot, completedLayout };
+      return { defaultCollapsed: true, detailRowsExpandable: true, rawOutputHiddenUntilOpened: true, collapsible: true, independentReport: true, safeRuleHash: true, finalCopy: true, collapsedScreenshot, completedLayout };
     });
     await check('按钮执行与成功查询后的限定确认承接原方案', async () => {
       await switchChat('button'); const p = await submit(prompts.button, '方案交付');
@@ -435,23 +453,26 @@ async function main() {
         return current?.role === 'assistant' && await val('Boolean(document.querySelector(".assistant-message:last-of-type .message-progress[data-state=running]"))') && current;
       }, 'Held assistant message', 12000);
       assert.equal(await val('document.querySelector(' + q(own(pending) + ' details.assistant-activity') + ').open'), true);
-      const activeLayout = await processLayout(pending); assertExpandedLayout(activeLayout);
+      const activeLayout = await processLayout(pending); assertCompactLayout(activeLayout);
       await click('[aria-label="停止生成"]'); const halted = await settled('', '');
       assert.equal(halted.cancelled, true); assert.equal(await val('document.querySelectorAll(' + q(own(halted) + ' .message-progress') + ').length'), 1);
       assert.ok(await visible(own(halted) + ' [aria-label="接续已停止的任务"]'));
-      const cancelledLayout = await processLayout(halted); assertExpandedLayout(cancelledLayout);
-      const cancelledRows = await val('(() => { const root=document.querySelector(' + q(own(halted)) + '); const activity=root?.querySelector("details.assistant-activity"); return [...(activity?.querySelectorAll("details.activity-row") || [])].map(row => { const detail=row.querySelector(":scope > .activity-detail"); return { label:row.querySelector(":scope > summary")?.innerText.trim() || "", open:row.open, detailVisible:Boolean(detail?.checkVisibility()), detailChars:detail?.innerText.trim().length || 0 }; }); })()');
-      assert.ok(cancelledRows.length > 0 && cancelledRows.every(row => row.label && row.open && row.detailVisible && row.detailChars > 0), q(cancelledRows));
-      const cancelledScreenshot = path.join(out, 'cancelled-interface.png');
+      const cancelledLayout = await processLayout(halted); assertCompactLayout(cancelledLayout);
+      const cancelledScreenshot = path.join(out, 'cancelled-collapsed-interface.png');
       await val('document.querySelector(' + q(own(halted) + ' details.assistant-activity') + ').scrollIntoView({block:"center",behavior:"instant"})');
       await fs.writeFile(cancelledScreenshot, Buffer.from((await page.command('Page.captureScreenshot', { format: 'png' })).data, 'base64'));
+      await val('document.querySelectorAll(' + q(own(halted) + ' details.activity-row') + ').forEach(row=>row.querySelector(":scope > summary")?.click())');
+      const cancelledExpandedLayout = await processLayout(halted); assertExpandedLayout(cancelledExpandedLayout);
+      const cancelledRows = await val('(() => { const root=document.querySelector(' + q(own(halted)) + '); const activity=root?.querySelector("details.assistant-activity"); return [...(activity?.querySelectorAll("details.activity-row") || [])].map(row => { const detail=row.querySelector(":scope > .activity-detail"); return { label:row.querySelector(":scope > summary")?.innerText.trim() || "", open:row.open, detailVisible:Boolean(detail?.checkVisibility()), detailChars:detail?.innerText.trim().length || 0 }; }); })()');
+      assert.ok(cancelledRows.length > 0 && cancelledRows.every(row => row.label && row.open && row.detailVisible && row.detailChars > 0), q(cancelledRows));
       const stamp = (await fs.stat(path.join(work, 'stop.md'))).mtimeMs;
       await quit(); const count = report.requests.length; await launch(); await switchChat('stop'); assert.equal(report.requests.length, count);
       resumed = true; await click(own(halted) + ' [aria-label="接续已停止的任务"]'); const m = await settled('', marker);
       assert.equal(m.id, halted.id); assert.equal(m.delivery.status, 'ready', q(m.delivery));
       assert.equal((await fs.stat(path.join(work, 'stop.md'))).mtimeMs, stamp);
       assert.equal(m.operations.filter(o => o.detail === 'node create.cjs stop.md' && o.status === 'succeeded').length, 1);
-      return { cancelledProgressOnce: true, resumeReachable: true, writtenOnce: true, resumedDelivery: m.delivery.status, activeLayout, cancelledLayout, cancelledRows, screenshot: cancelledScreenshot };
+      return { runningExpanded: true, cancelledDefaultCollapsed: true, cancelledManuallyExpanded: true, resumeReachable: true, writtenOnce: true,
+        resumedDelivery: m.delivery.status, activeLayout, cancelledLayout, cancelledExpandedLayout, cancelledRows, screenshot: cancelledScreenshot };
     });
     if (cancellationLayoutOnly) { report.status = 'passed'; return; }
     await check('问题在过程折叠外，键盘回答后继续真实实施', async () => {
@@ -530,7 +551,7 @@ async function main() {
       await val('document.querySelector(' + q(activity + ' > summary') + ').focus()'); await key('Enter', 13);
       assert.equal(await val('document.querySelector(' + q(activity) + ').open'), false);
       await key('Enter', 13);
-      assertExpandedLayout(await processLayout(delivered));
+      assertCompactLayout(await processLayout(delivered));
       await page.command('Emulation.clearDeviceMetricsOverride');
       await val('window.scodex.runWindowCommand("zoom-reset")');
       const nativeDensity = await val('devicePixelRatio');
@@ -543,7 +564,7 @@ async function main() {
         await wait(() => val('Math.abs(devicePixelRatio / ' + nativeDensity + ' - ' + zoom + ') < 0.02'), 'Actual window zoom ' + zoom);
         const layout = await val('(()=>{const e=document.querySelector(' + q(region + ' .delivery-report') + '),s=document.querySelector("[aria-label=发送消息]"),r=s.getBoundingClientRect();return {page:document.documentElement.scrollWidth,client:document.documentElement.clientWidth,report:e.scrollWidth,reportClient:e.clientWidth,send:s.checkVisibility()&&r.right<=innerWidth+1&&r.bottom<=innerHeight+1};})()');
         assert.ok(layout.page <= layout.client + 1 && layout.report <= layout.reportClient + 1 && layout.send, q(layout));
-        assertExpandedLayout(await processLayout(delivered));
+        assertCompactLayout(await processLayout(delivered));
         samples.push({ themeMode: 'dark', nativeZoom: zoom, overflow: false, sendVisible: true });
       }
       await val('window.scodex.runWindowCommand("zoom-reset")');

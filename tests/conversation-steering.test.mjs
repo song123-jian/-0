@@ -157,3 +157,16 @@ test('goal resume preserves accepted supplements without treating them as a new 
   chat.messages.splice(1,0,{role:'user',content:'不覆盖已有数据',steering:{status:'accepted'}});
   const before=structuredClone(chat);assert.equal(goalResumeMessageId(chat,chat.goal),requestId);assert.deepEqual(chat,before);
 });
+
+test('two typed resumes remain visible after reopening but never replace the task', () => {
+  const { turnActions } = createRequire(import.meta.url)('../electron/conversation-turns.cjs');
+  const [source, answer] = initial();
+  const messages = [source, ...[id, second].map(key => ({ id: key, role: 'user', content: '继续', resumeCommand: true })),
+    { ...answer, pending: false, cancelled: true }];
+  const saved = normalizeLibrary({ conversations: [{ id: 'chat', messages }], activeId: 'chat' });
+  const chat = normalizeLibrary(JSON.parse(JSON.stringify(saved))).conversations[0];
+  assert.deepEqual(chat.messages.filter(m => m.resumeCommand).map(m => m.id), [id, second]);
+  assert.deepEqual(chat.messages.filter(includesModelHistory).map(m => m.id), [source.id, requestId]);
+  assert.equal(turnActions(chat).editMessageId, source.id);
+  assert.equal(continuationSource('继续', chat.messages).source.id, source.id);
+});

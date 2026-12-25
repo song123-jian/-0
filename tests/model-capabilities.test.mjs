@@ -6,6 +6,7 @@ import path from 'node:path';
 import { createRequire } from 'node:module';
 const require = createRequire(import.meta.url);
 const { createModelConnection, DEFAULT_CONNECTION } = require('../electron/model-connection.cjs');
+const { resolveRequestedEffort, selectableEfforts } = require('../electron/model-capabilities.cjs');
 const { createModelFetch } = require('../electron/model-fetch.cjs');
 const { runModelTask } = require('../electron/agent-runtime.cjs');
 let createModelCapabilityStore;
@@ -22,6 +23,28 @@ async function fixture(t) {
   await capabilities.load();
   return { dir, file, capabilities };
 }
+
+test('unknown capabilities retain selectable user strengths while known protocol restrictions remain enforced', () => {
+  const unknown = { supported: null, efforts: [], complete: false };
+  assert.deepEqual(selectableEfforts(unknown, ['low', 'high', 'ultra']), ['low', 'high', 'ultra']);
+  assert.deepEqual(selectableEfforts(unknown, ['low', 'high', 'ultra'], 'anthropic'), ['low', 'high']);
+  assert.deepEqual(selectableEfforts({ supported: false, efforts: [] }, ['high']), []);
+  assert.deepEqual(selectableEfforts({ supported: true, efforts: ['low', 'medium', 'high'], complete: true }, ['high', 'xhigh']), ['high']);
+});
+
+test('a successful Max request only confirms Max and does not hide other user-configured strengths', () => {
+  const observed = { supported: true, efforts: ['max'], complete: false, source: 'response' };
+  assert.deepEqual(selectableEfforts(observed, ['low', 'high', 'max', 'ultra']), ['low', 'high', 'max', 'ultra']);
+  assert.deepEqual(selectableEfforts(observed, ['high', 'ultra'], 'anthropic'), ['high']);
+  assert.deepEqual(selectableEfforts({ ...observed, complete: true }, ['high', 'max']), ['max']);
+  assert.equal(resolveRequestedEffort('high', observed), 'high');
+});
+
+test('an explicit effort survives unknown capability and is omitted only after a confirmed rejection', () => {
+  assert.equal(resolveRequestedEffort('high', { supported: null, efforts: [], complete: false }), 'high');
+  assert.equal(resolveRequestedEffort('xhigh', { supported: true, efforts: ['low', 'high'], complete: true }), 'high');
+  assert.equal(resolveRequestedEffort('high', { supported: false, efforts: [], complete: true }), '');
+});
 
 test('successful direct transport is reused and a later failure switches back to system', async () => {
   const attempts = []; let directFails = false;

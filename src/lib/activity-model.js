@@ -31,9 +31,13 @@ export function groupActivities(transcript) {
 }
 
 // An explicit choice outlives progress updates and a single row becoming a group.
+export function activityRowOpen(operation, choices) {
+  return choices.get('row:' + operation.id) ?? false;
+}
+
 export function activityGroupState(entries, active, choices) {
   const key = 'group:' + entries[0].operation.id;
   const running = active && entries.some(({ operation }) => operation.status === 'running');
   const selected = entries.some(({ operation }) => choices.get('row:' + operation.id));
-  return { key, running, open: choices.get(key) ?? (running || selected) };
+  return { key, running, open: choices.get(key) ?? selected };
 }

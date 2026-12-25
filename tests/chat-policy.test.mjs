@@ -290,3 +290,19 @@ test('explicit continuation anchors the last stopped turn without a user prompt'
   assert.equal(continuationSource('', [...messages, { ...stopped, pending: true }], stopped.id), null);
   assert.equal(continuationSource('', [{ ...source, content: '', attachments: [{ name: 'fixture.txt' }] }, stopped], stopped.id)?.task, '请查看这些附件。');
 });
+
+test('execution evidence separates test-only and command-only requests from modification work', () => {
+  const { toolActionRequirement } = createRequire(import.meta.url)('../electron/chat-task-intent.cjs');
+  for (const prompt of ['请执行项目测试，用语法检查核验项目脚本并报告结果。', '请运行项目测试并报告结果。']) {
+    assert.equal(toolActionRequirement(prompt, 'code'), 'verify', prompt);
+  }
+  for (const prompt of ['运行命令 node --version', '请帮我执行一下命令：node verify.cjs']) {
+    assert.equal(toolActionRequirement(prompt, 'answer'), 'command', prompt);
+  }
+  for (const prompt of ['按方案实施并运行测试', '修改代码并执行测试', '执行项目测试然后部署程序', '执行测试并提交代码',
+    '请运行命令给 resume-main.txt 追加一行，并完成剩余修改和核验。', '请执行项目测试，失败时修复代码']) {
+    assert.equal(toolActionRequirement(prompt, 'code'), 'write', prompt);
+  }
+  assert.equal(toolActionRequirement('请执行项目测试', 'code', { kind: 'confirmed' }), 'write');
+  assert.equal(toolActionRequirement('请只解释如何执行项目测试', 'answer'), 'write');
+});

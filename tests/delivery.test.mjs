@@ -166,6 +166,9 @@ test('a plan receipt ignores future steps but still reports unexpected writes', 
     terminal: { type: 'complete', text: '方案正文' } });
   const planned = await finishPlan([operation('update_plan', '', 1, { plan: [{ text: '用户确认后实施', status: 'pending' }] })]);
   assert.equal(planned.status, 'ready');
+  const skillReceipts = await finishPlan([operation('skill_applied', '', 1), operation('skill_verified', '', 2)]);
+  assert.equal(skillReceipts.status, 'ready');
+  assert.deepEqual(skillReceipts.issues, []);
   const written = await finishPlan([operation('write_file', 'report.md', 1), operation('read_file', 'report.md', 2)]);
   assert.ok(written.issues.some(issue => issue.includes('只读方案含有实际写入')));
 });
