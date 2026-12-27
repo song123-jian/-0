@@ -11,3 +11,8 @@
 .interaction-control-bar > span { min-width: 0; overflow-wrap: anywhere; }
 .interaction-control-bar > button { flex: none; }
 .interaction-composer-status { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; }
+.interaction-source-picker { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
+.interaction-source-list { display: flex; flex-wrap: wrap; gap: 6px; flex-basis: 100%; max-height: 9rem; overflow: auto; padding: 2px 0; }
+.interaction-source-list button { max-width: 100%; overflow-wrap: anywhere; text-align: start; }
+.interaction-pairing { flex-basis: 100%; overflow-wrap: anywhere; }
+.interaction-pairing output { user-select: all; font-family: var(--code-font, monospace); }

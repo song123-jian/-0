@@ -1,7 +1,7 @@
 'use strict';
 
 const { build, version } = require('../package.json');
-const { afterPack: verifyWindowsPackage } = require('./windows-package-integrity.cjs');
+const { afterPack: verifyWindowsPackage } = require('./windows-workbench-after-pack.cjs');
 const createOfflineInventory = require('./offline-install-inventory.cjs');
 
 module.exports = {

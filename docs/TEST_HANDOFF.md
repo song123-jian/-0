@@ -1,5 +1,22 @@
 # Scodex 测试交接
 
+<a id="browser-desktop-handoff-20261227"></a>
+## 浏览器与 Windows 人机接力验收（2026-12-27）
+
+对象是 Windows x64 [隔离候选](../release/verification/browser-desktop-handoff-20261227/joint-final-local-candidate/win-unpacked/Scodex.exe)，产品版本 1.3.245.0。内置浏览器、Chrome、Edge 和原生窗口均用这个 EXE，并使用独立资料。工作树源码版本 1.3.243 另行运行定向测试与 Vite 渲染器构建。
+
+| 范围 | 可复核结果 |
+| --- | --- |
+| U1 与源码 | [冻结候选 57 项](../release/verification/browser-desktop-handoff-20261227/joint-focused-retest.log)和[工作树 57 项](../release/verification/browser-desktop-handoff-20261227/source-focused-retest.log)均通过，0 失败、0 跳过。覆盖队列清理、旧审批失效、拒绝替代目标和独立入口互斥。候选 Windows 打包及桥接资源校验通过。[工作树渲染器构建](../release/verification/browser-desktop-handoff-20261227/source-renderer-build.log)成功，仍有现有模块外置和分块大小提示。 |
+| U2 内置浏览器 | [最终回执](../release/verification/browser-desktop-handoff-20261227/u5-joint-built-in/browser-handoff-ui.json)覆盖同一标签登录后续办、富文本、归还后只保存一次、撤销未通过的审批、人工阶段零模型请求、跨站拒绝及关闭标签。20 次测量，接管 P95 127.81 ms，归还到首个新观察 P95 30.67 ms。分别低于 300 ms 和 1,500 ms 的约定门槛。 |
+| U3 Chrome／Edge | [Chrome 159.0.8154.113](../release/verification/browser-desktop-handoff-20261227/joint-final-chrome-native/surface-handoff-ui.json)和 [Edge 159.0.4402.78](../release/verification/browser-desktop-handoff-20261227/joint-final-edge-native/surface-handoff-ui.json)运行真实 MV3 扩展、原生桥接和本机回环站点。核对同一标签和请求、人工登录、过期审批撤销、只保存一次，以及跨站、关闭、断线撤权。浏览器、候选均退出码 0，隔离验收用注册项已还原。 |
+| U4 Windows 窗口 | [实际浮条与窗口回执](../release/verification/browser-desktop-handoff-20261227/joint-final-desktop/surface-handoff-ui.json)验证原窗口、受保护输入、旧审批、旧快照和独立截图限制，拒绝原窗口关闭后的替代窗口。[夹具最终状态](../release/verification/browser-desktop-handoff-20261227/joint-final-desktop/window.json)和测试断言均确认只提交一次。早期通用回执的 commits 顶层计数对本项未赋值。 |
+| U5 真实 Supabase | 真实 Supabase 登录页已加载，登录后的原标签接手及只读查询尚未完成验证。本轮未提交 Supabase SQL，也未修改业务数据。 [本机脱敏回执](../release/verification/browser-desktop-handoff-20261227/u5-live-supabase-20261227141823998/result.json)。模型为本机内存夹具。登录阶段不读取表单或截屏，未把凭据发给模型。 |
+
+U5 继续条件为在隔离候选的原标签手动登录并回到同一项目，确认编辑器内容后仅执行一次 SELECT 1 AS handoff_check;，再回读结果。 回环验收只覆盖所列站点夹具和窗口，未对任意网站和桌面程序承诺可操作。未验收正式安装或扩展商店版本。
+
+[项目交接](HANDOFF.md#browser-desktop-handoff-20261227)
+
 <a id="git-source-sync-20261227"></a>
 ## GitHub 源码同步验收（2026-12-27，1.3.243）
 

@@ -119,12 +119,12 @@ function createInteractionControl({ notify = () => {}, now = Date.now, offerMs =
     row.phase = 'pausing'; row.reason = reason;
     replaceLease(row);
     const epoch = row.epoch;
+    row.task.onHold?.(true, key);
     changed(row);
     await row.tail;
     if (row.epoch !== epoch || targets.get(key) !== row || row.phase !== 'pausing') return publicState(row);
     row.invalidate?.();
     row.phase = 'human';
-    row.task.onHold?.(true, key);
     changed(row);
     return publicState(row);
   }

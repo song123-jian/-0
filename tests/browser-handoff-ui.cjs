@@ -128,10 +128,11 @@ async function waitPhase(id, phase) {
 async function untilText(text) {
   return wait(() => ev(word => document.body.innerText.includes(word) && !document.querySelector('[aria-label="停止生成"]'), text), 'Final ' + text, 30000);
 }
-async function login(label) {
-  const page = await connectPage(row => row.url === base + '/sign-in', label);
+async function login(label, original) {
+  const page = original || await connectPage(row => row.url === base + '/sign-in', label);
+  await wait(() => page.cdp.evaluate('location.href===' + json(base + '/sign-in') + '&&Boolean(document.querySelector("input[type=password]"))'), 'Original sign-in controls ready');
   await page.cdp.evaluate('document.querySelector("input").value=' + json(secret) + '; document.querySelector("form").requestSubmit()');
-  await wait(() => page.cdp.evaluate('location.pathname === "/editor" && Boolean(document.querySelector("[contenteditable]"))'), 'Original target returned to editor', 15000);
+  await wait(() => page.cdp.evaluate('location.href===' + json(base + '/editor') + '&&Boolean(document.querySelector("[contenteditable]"))'), 'Original target returned to editor', 15000);
   return page;
 }
 
@@ -208,17 +209,20 @@ async function main() {
 
   await submit('HANDOFF_WEB_AGENT 浏览器打开原编辑器，遇到登录请让我接管，完成后读取编辑器。');
   const aiTab = await wait(async () => (await state()).tabs.find(item => item.ai && item.handoff?.phase === 'human'), 'AI requests user login', 25000);
+  const aiPage = await connectPage(row => row.url === base + '/sign-in', 'Original AI-owned target');
   if (samples > 1) {
     const cross = base.replace('127.0.0.1', 'localhost') + '/sign-in';
     await ev(async ({ id, url }) => window.scodex.browserAction({ type: 'navigate', id, url }), { id: aiTab.id, url: cross });
+    await wait(() => aiPage.cdp.evaluate('location.href===' + json(cross) + '&&document.readyState==="complete"'), 'Original Chromium target commits the foreign origin');
     await wait(async () => (await state()).tabs.some(item => item.id === aiTab.id && item.url === cross && !item.loading), 'Cross-origin manual page');
     await click('继续原任务');
     await wait(() => ev(() => document.body.innerText.includes('请返回原站点')), 'Foreign site cannot be resumed');
     assert.equal((await state()).tabs.find(item => item.id === aiTab.id).handoff.phase, 'human');
     await ev(async ({ id, url }) => window.scodex.browserAction({ type: 'navigate', id, url }), { id: aiTab.id, url: base + '/sign-in' });
   }
-  const active = await login('AI page sign-in');
+  const active = await login('AI page sign-in', aiPage);
   await active.cdp.evaluate('document.querySelector("[contenteditable]").innerText="Agent target draft"');
+  report.returnTarget = await wait(async () => (await state()).tabs.find(item => item.id === aiTab.id && item.url === base + '/editor' && !item.loading), 'Original workbench tab commits authenticated editor');
   await click('继续原任务');
   await untilText('已读取同一窗口里的登录后草稿。');
   assert.equal((await state()).tabs.some(item => item.id === aiTab.id && item.url.endsWith('/editor')), true);

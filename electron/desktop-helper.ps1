@@ -9,10 +9,12 @@ try {
   if ($data.action -eq 'resolve') {
     $target.executable = Get-DesktopProcessExecutablePath $target.process_id
     if (-not $target.executable) { throw '无法确认目标应用的可执行文件。' }
+    $target.process_started = Get-DesktopProcessStarted $target.process_id
     [Console]::Write((@{window=$target} | ConvertTo-Json -Depth 4 -Compress))
     return
   }
   Assert-DesktopProcessAllowed $target.process_id
+  if ($data.handoff_identity) { Assert-DesktopPublicSurface $target }
   if ($data.action -eq 'screenshot') {
     if ($target.minimized) { throw '目标窗口已最小化，请先激活窗口。' }
     [Console]::Write((@{window=$target} | ConvertTo-Json -Depth 4 -Compress))
@@ -123,6 +125,7 @@ public static class ScodexDesktop {
   if ($data.action -eq 'key' -and (Test-RestrictedDesktopGlobalShortcut -keys ([string[]]$data.keys))) {
     throw '当前应用授权不允许发送 Windows 系统级、窗口切换或启动快捷键。'
   }
+  if ($data.handoff_identity) { Assert-DesktopHandoffWindow $target; Assert-DesktopPublicSurface $target }
   if ($window -ne [ScodexWindow]::GetForegroundWindow() -or $target.process_id -ne [ScodexWindow]::ProcessId($window)) {
     throw '目标窗口已离开前台，请激活并重新截图。'
   }
@@ -137,8 +140,10 @@ public static class ScodexDesktop {
   $inputSent = $true
   Start-Sleep -Milliseconds 120
   $after = Get-DesktopWindow ([ScodexWindow]::GetForegroundWindow())
+  Assert-DesktopHandoffWindow $after
+  if ($data.handoff_identity) { Assert-DesktopPublicSurface $after }
   Assert-DesktopProcessAllowed $after.process_id
   [Console]::Write((@{window=$after;input_sent=$true} | ConvertTo-Json -Depth 4 -Compress))
 } catch {
-  [Console]::Write((@{error=$_.Exception.Message;input_sent=$inputSent} | ConvertTo-Json -Compress))
+  [Console]::Write((@{error=$_.Exception.Message;input_sent=$inputSent;private_input=($_.Exception.Message -eq 'SCODEX_DESKTOP_PRIVATE_INPUT')} | ConvertTo-Json -Compress))
 }

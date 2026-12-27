@@ -23,6 +23,18 @@ Windows x64 默认配置、离线安装包和公开便携包共用 `afterPack` �
 
 Windows 上若离线翻译报权重文件不存在，先核对哈希并从不含非 ASCII 字符的检出目录验证。相同输入在含中文用户名的目录中曾触发 SentencePiece 打开 `source.spm` 失败；这不是权重缺失。
 
+## Windows 浏览器接力扩展
+
+Windows x64 打包在完整性校验后，使用 Windows .NET Framework x64 的 C# 编译器生成本机浏览器桥接，并随包复制扩展。以下步骤适用于包含 `resources/browser-handoff` 的候选。内置浏览器与 Windows 窗口接力无需安装这个扩展。
+
+1. 在 Scodex 发送栏旁选择「打开扩展安装目录」。在机器允许执行本地脚本的 PowerShell 中，从该目录运行 `./register.ps1 -Action Register -Browser Chrome`。Edge 使用 `-Browser Edge`。脚本只注册当前 Windows 用户，遇到其他副本的注册会停下并保留原值。
+2. 在 Chrome 或 Edge 的扩展管理页启用开发者模式，加载该目录下的 `extension` 文件夹。保持该候选的安装路径不变。扩展目前通过本地目录加载。
+3. 在 Scodex 打开要续办的聊天并选择「交接 Chrome／Edge 标签」。保持原网页为活动标签，在扩展弹窗输入这次生成的配对码，再从 Scodex 发送任务。
+4. 用扩展弹窗或 Scodex 发送栏旁的按钮接管和归还。在原标签完成登录、验证码或其他敏感输入。切换到其他站点、关闭标签或断开连接会撤回共享。需要时重新打开目标页并共享。
+5. 移除此候选的接入时，从同一目录运行 `./register.ps1 -Action Unregister -Browser Chrome` 或对应的 Edge 命令，然后在浏览器中移除该扩展。浏览器资料和网站登录状态保留。
+
+`browser-extension/manifest.json` 的 `key` 是为本地加载固定扩展 ID 的公钥。凭据、配对码、签名私钥及浏览器资料均不属于构建输入。
+
 ## 上游资料
 
 - [Electron 45.0.0](https://github.com/electron/electron/releases/tag/v45.0.0)

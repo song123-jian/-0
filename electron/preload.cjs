@@ -238,6 +238,8 @@ contextBridge.exposeInMainWorld('scodex', {
   },
   getBrowserState: () => ipcRenderer.invoke('browser:get-state'),
   getInteractionState: () => ipcRenderer.invoke('interaction:get-state'),
+  desktopHandoff: input => ipcRenderer.invoke('interaction:desktop', input),
+  extensionHandoff: input => ipcRenderer.invoke('interaction:extension', input),
   onInteractionState: listener => {
     const handler = (_event, state) => listener(state);
     ipcRenderer.on('interaction:state', handler);

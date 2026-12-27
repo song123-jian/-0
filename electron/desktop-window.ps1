@@ -14,6 +14,18 @@ function Get-DesktopProcessExecutablePath([int]$processId) {
   return $script:desktopApplicationPaths[$processId]
 }
 
+function Get-DesktopProcessStarted([int]$processId) {
+  $process = [System.Diagnostics.Process]::GetProcessById($processId)
+  try { return $process.StartTime.ToUniversalTime().Ticks.ToString([Globalization.CultureInfo]::InvariantCulture) }
+  finally { $process.Dispose() }
+}
+
+function Assert-DesktopHandoffWindow($window) {
+  if (-not $data.handoff_identity) { return }
+  if ($window.handle -ne [long]$data.window_handle -or $window.process_id -ne [int]$data.process_id -or
+      (Get-DesktopProcessStarted $window.process_id) -ne [string]$data.handoff_identity) { throw '原应用窗口已变化，请重新选择。' }
+}
+
 function Test-DesktopProcessAllowed([int]$processId) {
   if ($processId -le 0) { return $false }
   if ($data.allow_any_application -eq $true) { return $true }
@@ -73,6 +85,10 @@ public static class ScodexWindow {
     var hit = WindowFromPoint(new POINT { X = x, Y = y });
     return hit != IntPtr.Zero && GetAncestor(hit, 2) == window;
   }
+  public static bool HasSameRootOwner(IntPtr first, IntPtr second) {
+    var owner = GetAncestor(first, 3);
+    return owner != IntPtr.Zero && owner == GetAncestor(second, 3);
+  }
 }
 '@
 
@@ -97,6 +113,7 @@ function Get-DesktopWindowList([switch]$IncludeExecutable) {
       if ($IncludeExecutable) {
         $window.executable = Get-DesktopProcessExecutablePath $window.process_id
         if (-not $window.executable) { continue }
+        $window.process_started = Get-DesktopProcessStarted $window.process_id
       } elseif (-not (Test-DesktopProcessAllowed $window.process_id)) { continue }
       $window
     } catch {}
@@ -114,5 +131,6 @@ function Select-DesktopWindow {
     $window = Get-DesktopWindow ([ScodexWindow]::GetForegroundWindow())
   }
   if ($data.process_id -and $window.process_id -ne [int]$data.process_id) { throw 'Requested process does not own the selected window.' }
+  Assert-DesktopHandoffWindow $window
   return $window
 }

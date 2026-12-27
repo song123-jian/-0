@@ -1,0 +1,18 @@
+<!doctype html>
+<html lang="zh-CN">
+<head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1"><title>Scodex 网页接力</title><link rel="stylesheet" href="popup.css"></head>
+<body>
+  <h1>Scodex 网页接力</h1>
+  <p>仅在你选中的网页标签内操作。</p>
+  <form id="pair">
+    <label for="code">Scodex 配对码</label>
+    <input id="code" autocomplete="off" spellcheck="false" maxlength="32" required>
+    <button type="submit">连接并共享当前标签</button>
+  </form>
+  <button id="share" type="button" hidden>共享当前标签</button>
+  <button id="transfer" type="button" hidden>我来接管</button>
+  <button id="clear" type="button" hidden>取消共享</button>
+  <p id="status" role="status" aria-live="polite"></p>
+  <script src="popup.js"></script>
+</body>
+</html>

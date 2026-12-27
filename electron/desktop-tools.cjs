@@ -26,6 +26,8 @@ const DEFINITIONS = [
 const KEYS = new Set(['ENTER', 'TAB', 'ESC', 'ESCAPE', 'SPACE', 'BACKSPACE', 'DELETE', 'INSERT', 'HOME', 'END', 'PAGEUP', 'PAGEDOWN', 'UP', 'DOWN', 'LEFT', 'RIGHT', ...'ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789', ...Array.from({ length: 12 }, (_, i) => 'F' + (i + 1))]);
 const MODIFIERS = new Set(['CTRL', 'ALT', 'SHIFT', 'WIN']);
 const READ_ONLY_TOOLS = new Set(['desktop_list_windows', 'desktop_inspect', 'desktop_screenshot']);
+const REQUEST_TAKEOVER = tool('desktop_request_takeover', '把所选原窗口归还用户，暂停所有窗口观察和操作。归还后重新观察。',
+  { ...windowHandle, reason: { type: 'string', enum: ['private-input', 'manual'] } }, ['window_handle', 'reason']);
 let queue = Promise.resolve();
 let revision = 0;
 
@@ -34,7 +36,7 @@ function runPowerShell(input, signal) {
   if (signal?.aborted) return Promise.reject(new Error('任务已停止。'));
   return new Promise((resolve, reject) => {
     const script = ['inspect', 'element'].includes(input.action) ? 'desktop-structured.ps1' : 'desktop-helper.ps1';
-    const child = startDesktopPowerShell('desktop-window.ps1', script);
+    const child = startDesktopPowerShell('desktop-window.ps1', ...(input.handoff_identity ? ['desktop-privacy.ps1'] : []), script);
     let output = ''; let errorOutput = ''; let failure;
     const stop = () => { failure = new Error('任务已停止。'); child.kill(); };
     const timer = setTimeout(() => { failure = new Error('Windows 桌面操作超时。'); child.kill(); }, 15000);
@@ -49,6 +51,7 @@ function runPowerShell(input, signal) {
       if (code !== 0) return reject(new Error('Windows 桌面操作失败：' + errorOutput.slice(-500)));
       let result;
       try { result = JSON.parse(output.trim()); } catch (error) { return reject(new Error('Windows 桌面结果无效：' + error.message)); }
+      if (result?.private_input) return reject(Object.assign(new Error('目标包含受保护输入，请由用户处理。'), { code: 'DESKTOP_PRIVATE_INPUT' }));
       if (result?.error) return reject(new Error(result.input_sent ? '输入已发送，但未能回读目标窗口。请重新查看窗口：' + result.error : result.error));
       resolve(result);
     });
@@ -59,9 +62,10 @@ function runPowerShell(input, signal) {
 
 async function runNative(input, signal) {
   const result = await runPowerShell(input, signal);
-  if (['list', 'resolve', 'inspect', 'element'].includes(input.action)) return result;
+  if (['list', 'resolve', 'inspect', 'element', 'privacy'].includes(input.action)) return result;
   const { window } = result;
   if (!Number.isSafeInteger(window?.handle) || !Number.isInteger(window.process_id)) throw new Error('未取得有效目标窗口。');
+  if (input.handoff_identity && (window.handle !== input.window_handle || window.process_id !== input.process_id)) throw Error('原应用窗口已变化，请重新选择。');
   const executable = process.resourcesPath && __dirname.includes('app.asar')
     ? path.join(process.resourcesPath, 'desktop', 'scodex-desktop-capture.exe')
     : path.join(__dirname, '..', 'release', 'offline-installer-' + require('../package.json').version,
@@ -91,12 +95,13 @@ function executableKey(value) {
 
 function createDesktopTools({ enabled = () => false, allowAnyApplication = () => false, authorizedExecutablePaths = async () => [],
   approveApplication = async () => { throw new Error('当前任务无法请求应用授权。'); },
-  readOnly = false, guard = async () => {}, authorize = async () => {}, begin = async () => {}, native = runNative } = {}) {
+  readOnly = false, guard = async () => {}, authorize = async () => {}, approveCommit = async () => {}, begin = async () => {}, native = runNative,
+  interaction, isLeased = () => false, outsideHandoff = (_target, work) => work() } = {}) {
   let last, lastTree;
   const allowedForTask = new Set();
   const deniedForTask = new Set();
   async function check(signal) {
-    await guard();
+    await guard(signal);
     if (signal?.aborted) throw new Error('任务已停止。');
     if (!enabled()) throw new Error('请先在设置中启用电脑操控或授权至少一个应用。');
   }
@@ -130,7 +135,7 @@ function createDesktopTools({ enabled = () => false, allowAnyApplication = () =>
     const { canRequest, isAllowed } = await authorizedApplications();
     const windows = result.windows.flatMap(({ executable, name, ...window }) => {
       const key = executableKey(executable);
-      if (!key || (!canRequest && !isAllowed(key))) return [];
+      if (!key || isLeased({ ...window, executable }) || (!canRequest && !isAllowed(key))) return [];
       const authorized = isAllowed(key);
       return [{ ...window, app: path.win32.basename(executable), authorized, ...(authorized ? { name } : {}) }];
     });
@@ -138,16 +143,18 @@ function createDesktopTools({ enabled = () => false, allowAnyApplication = () =>
       activity: { title: '列出应用窗口', detail: 'Windows 目标窗口', output: JSON.stringify(windows) } };
   }
   async function windowFor(input, existing, context) {
-    if (existing) return existing;
-    const result = await native({ action: 'resolve', window_handle: input.window_handle, process_id: input.process_id,
-      allow_any_application: true }, context.signal);
-    if (!Number.isSafeInteger(result.window?.handle) || !Number.isInteger(result.window.process_id) || !executableKey(result.window.executable))
+    const window = interaction?.target || existing || (await native({ action: 'resolve', window_handle: input.window_handle, process_id: input.process_id,
+      allow_any_application: true }, context.signal)).window;
+    if (!Number.isSafeInteger(window?.handle) || !Number.isInteger(window.process_id) || !executableKey(window.executable))
       throw new Error('无法确认目标窗口所属应用。');
-    return result.window;
+    if (!interaction && isLeased(window)) throw Error('此窗口正在另一个人机接力任务中。');
+    return window;
   }
   async function scopeApplication(target, fresh, context) {
+    if (!interaction && isLeased(target)) throw Error('此窗口已交给另一个任务。');
     const key = executableKey(target.executable);
     let permission = await authorizedApplications();
+    if (interaction && (permission.canRequest || permission.persisted.has(key))) return [target.executable];
     if (!permission.isAllowed(key)) {
       if (!permission.canRequest) throw new Error('目标应用未获授权。请先在电脑操控设置中授权。');
       if (!fresh) throw new Error('应用授权已变化，请重新查看窗口。');
@@ -166,6 +173,11 @@ function createDesktopTools({ enabled = () => false, allowAnyApplication = () =>
       if (!permission.isAllowed(key)) throw new Error('目标应用授权已关闭。');
     }
     return [target.executable];
+  }
+  function operate(input, target, allowed, signal) {
+    const run = () => native({ ...input, window_handle: target.handle, process_id: target.process_id,
+      ...(interaction && { handoff_identity: target.process_started }), allow_any_application: false, authorized_executable_paths: allowed }, signal);
+    return interaction ? run() : outsideHandoff(target, run);
   }
   async function structured(name, args, context) {
     await check(context.signal);
@@ -190,11 +202,12 @@ function createDesktopTools({ enabled = () => false, allowAnyApplication = () =>
     const target = await windowFor(input, existingTarget, context);
     await scopeApplication(target, inspecting, context);
     await begin();
+    if (interaction && !inspecting) await approveCommit({ kind: 'desktop', title, allowLabel: '允许本次窗口操作',
+      path: target.name, command: JSON.stringify(args), note: '仅操作此窗口。操作可能保存或提交内容。' }, context.signal);
     const allowed = await scopeApplication(target, false, context);
     await check(context.signal);
     invalidateObservation();
-    const result = await native({ ...input, window_handle: target.handle, process_id: target.process_id,
-      allow_any_application: false, authorized_executable_paths: allowed }, context.signal);
+    const result = await operate(input, target, allowed, context.signal);
     await check(context.signal);
     if (!result.window || !Array.isArray(result.elements) || result.elements.length>300) throw new Error('桌面控件树无效。');
     const elements=result.elements.map((e,i)=>({...e,ref:'e'+(i+1)}));
@@ -256,11 +269,12 @@ function createDesktopTools({ enabled = () => false, allowAnyApplication = () =>
     const target = await windowFor(input, existingTarget, context);
     await scopeApplication(target, selecting, context);
     await begin();
+    if (interaction && !captureOnly) await approveCommit({ kind: 'desktop', title, allowLabel: '允许本次窗口操作',
+      path: target.name, command: JSON.stringify(args), note: '仅操作此窗口。操作可能保存或提交内容。' }, context.signal);
     const allowed = await scopeApplication(target, false, context);
     await check(context.signal);
     invalidateObservation();
-    const result = await native({ ...input, window_handle: target.handle, process_id: target.process_id,
-      allow_any_application: false, authorized_executable_paths: allowed }, context.signal);
+    const result = await operate(input, target, allowed, context.signal);
     await check(context.signal);
     const image = normalizeChatImages([{ name: 'desktop.jpg', dataUrl: result.image?.dataUrl }])[0];
     if (!image || !Number.isInteger(result.image.width) || !Number.isInteger(result.image.height) || result.image.width <= 0 || result.image.height <= 0
@@ -269,10 +283,16 @@ function createDesktopTools({ enabled = () => false, allowAnyApplication = () =>
     last = { id: crypto.randomUUID(), time: Date.now(), revision, desktop: result.desktop, window: result.window,
       target: { ...result.window, executable: target.executable }, image: { width: result.image.width, height: result.image.height } };
     return { ok: true, screenshot_id: last.id, screenshot: { ...last.image, desktop: last.desktop, window: last.window }, modelImages: [image],
-      activity: { title, detail: result.window.name || 'Windows 目标窗口', output: '已取得目标窗口操作后的真实截图；后续操作使用新 screenshot_id。', screenshot: { ...image, ...last.image } } };
+      activity: { title, detail: result.window.name || 'Windows 目标窗口', output: '已取得目标窗口操作后的真实截图；后续操作使用新 screenshot_id。', ...(!interaction && { screenshot: { ...image, ...last.image } }) } };
   }
-  return { definitions: DEFINITIONS.filter(t => !readOnly || READ_ONLY_TOOLS.has(t.function.name)), execute(name, args = {}, context = {}) {
-    const operation = queue.then(() => perform(name, args, context)); queue = operation.catch(() => {}); return operation;
+  interaction?.setReset(invalidateObservation);
+  const definitions = [...DEFINITIONS.filter(t => !readOnly || READ_ONLY_TOOLS.has(t.function.name)), ...(interaction ? [REQUEST_TAKEOVER] : [])];
+  return { definitions, execute(name, args = {}, context = {}) {
+    if (!definitions.some(t => t.function.name === name)) return Promise.reject(Error(readOnly ? '规划模式只读，不能操控桌面。' : '未知桌面工具。'));
+    const run = scoped => {
+      const operation = queue.then(() => perform(name, args, scoped)); queue = operation.catch(() => {}); return operation;
+    };
+    return interaction ? interaction.execute(name, args, context, run) : run(context);
   } };
 }
 

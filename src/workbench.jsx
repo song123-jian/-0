@@ -41,6 +41,7 @@ import attachmentErrors from '../electron/chat-attachment-errors.cjs';
 import { sameLocation, recordLocation, findLocation } from './lib/navigation.js';
 import { Dashboard, ModeIcon, RecentPanel } from './components/workbench-panels.jsx';
 import { DesktopWorkbenchPanel } from './components/desktop-workbench-panel.jsx';
+import { BrowserHandoffPairing, DesktopHandoffChooser } from './components/surface-handoff.jsx';
 import { canManageRecentTask } from './lib/recent-tasks.js';
 import { workspaceHomeTasks, workspaceTaskProgress } from './lib/workspace-home.js';
 import { PluginCenterPanel, ScheduledTasksPanel } from './components/task-panels.jsx';
@@ -421,6 +422,16 @@ function App() {
   }, []);
   const interactionsForChat = (chatId, root) => interactionStates.filter(item => item.owner === String(root || '').toLowerCase() + '\0' + chatId);
   const currentInteractions = interactionsForChat(currentChat?.id, workspaceRoot);
+  const desktopHandoffCommand = async (type, options = {}) => {
+    const result = await window.scodex.desktopHandoff({ type, conversationId: currentChat?.id, ...options });
+    if (type !== 'list') setInteractionStates(result);
+    return result;
+  };
+  const extensionHandoffCommand = async (type, options = {}) => {
+    const result = await window.scodex.extensionHandoff({ type, conversationId: currentChat?.id, ...options });
+    if (Array.isArray(result)) setInteractionStates(result);
+    return result;
+  };
   const composerProjectId = currentChat?.projectId || '';
   const composerInWorkspace = composerProjectId === (appState?.activeProjectId || '');
   const sidebarProjectId = chatDraft ? composerProjectId : appState?.activeProjectId;
@@ -4466,9 +4477,20 @@ function App() {
                 onClear={() => changeGoal(currentChat.id, '').catch(error => showNotice(readableError(error)))} />}
               {currentRequest?.handoffDetail && <p className="composer-handoff-status" role="status" data-state={currentRequest.handoffState}>{currentRequest.handoffDetail}</p>}
               {currentInteractions.map(item => <div key={item.key} className="composer-handoff-status interaction-composer-status" role="status">
-                <span>{item.phase === 'ready' ? '下条任务将使用选中的网页' : item.phase === 'human' ? '等待你在原网页归还控制权' : item.phase === 'ai' ? 'AI 正在使用已选网页' : '正在切换操作权'}{item.label ? ' · ' + item.label : ''}</span>
+                <span>{item.phase === 'ready' ? '下条任务将使用' : item.phase === 'human' ? '等待你归还控制权' : item.phase === 'ai' ? 'AI 正在使用' : '正在切换操作权'}{item.label ? ' · ' + item.label : ''}</span>
                 {item.surface === 'browser' && !browserOpen && <button type="button" className="text-tool" onClick={() => runToolAction('browser')}>查看网页</button>}
+                {item.surface === 'desktop' && ['ready','ai','human'].includes(item.phase) && <button type="button" className="text-tool"
+                  onClick={() => desktopHandoffCommand({ ready: 'clear', ai: 'take', human: 'resume' }[item.phase], { key: item.key }).catch(error => showNotice(readableError(error)))}>
+                  {{ ready: '取消共享窗口', ai: '我来接管窗口', human: '归还原窗口' }[item.phase]}</button>}
+                {item.surface === 'extension' && ['ready','ai','human'].includes(item.phase) && <button type="button" className="text-tool"
+                  onClick={() => extensionHandoffCommand({ ready: 'clear', ai: 'take', human: 'resume' }[item.phase], { key: item.key }).catch(error => showNotice(readableError(error)))}>
+                  {{ ready: '取消共享外部标签', ai: '我来接管外部标签', human: '归还外部标签' }[item.phase]}</button>}
               </div>)}
+              <DesktopHandoffChooser key={'desktop-' + currentChat?.id} conversationId={currentChat?.id} disabled={sending || storageBusy || workflowBusy}
+                enabled={appState?.windowsSecurity?.platform === 'win32' && preferences.contextAccess !== 'chat-only' && Boolean(preferences.computerControlEnabled || preferences.computerControlAllowedExecutables?.length || preferences.computerControlAppIds?.length)}
+                onCommand={desktopHandoffCommand} />
+              {appState?.windowsSecurity?.platform === 'win32' && preferences.browserAiEnabled && preferences.contextAccess !== 'chat-only' &&
+                <BrowserHandoffPairing key={'extension-' + currentChat?.id} conversationId={currentChat?.id} onCommand={extensionHandoffCommand} disabled={sending || storageBusy || workflowBusy} />}
               {composerMode === 'plan' && <div className="composer-plan-status" role="status"><span>计划模式 · 只读 · 审阅执行路径后退出，再决定是否实施</span><button type="button" className="secondary-button" aria-label="退出计划模式" onClick={() => updateChat(() => ({ planMode: false }))}>退出计划模式</button></div>}
               {chatDraft && <ChatDraftScope key={chatDraft.id} projects={sortedProjects} projectId={composerProjectId}
                 requireProject={Boolean(chatDraft.teamTask)} disabled={draftSubmitting || storageBusy || attachmentLoading} onProject={chooseDraftProject}

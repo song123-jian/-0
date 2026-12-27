@@ -99,13 +99,15 @@ test('rejects an ASAR entry whose native module was omitted from app.asar.unpack
   await assert.rejects(verifyWindowsAppOutput(directory, { asarApi }), /缺少 ASAR 解包文件/);
 });
 
-test('all Windows release configurations load the shared integrity hook', () => {
+test('all Windows release configurations validate the package before including handoff assets', () => {
   const standardHook = require(path.resolve(import.meta.dirname, '..', application.build.afterPack)).afterPack;
-  assert.equal(application.build.afterPack, './build/windows-package-integrity.cjs');
+  assert.equal(application.build.afterPack, './build/windows-workbench-after-pack.cjs');
   assert.equal(typeof standardHook, 'function');
   assert.equal(require(path.resolve(import.meta.dirname, '..', application.build.afterPack)).default, standardHook);
   assert.equal(typeof offlineBuilder.afterPack, 'function');
   assert.equal(publicPortableBuilder.afterPack, offlineBuilder.afterPack);
+  assert.ok(standardHook.toString().indexOf('await verify(context)') >= 0);
+  assert.ok(standardHook.toString().indexOf('await verify(context)') < standardHook.toString().indexOf('await prepareBrowserHandoff('));
 
   const offlineHookSource = offlineBuilder.afterPack.toString();
   assert.ok(offlineHookSource.indexOf('verifyWindowsPackage(context)') >= 0);

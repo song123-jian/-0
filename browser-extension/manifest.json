@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "Scodex 网页接力",
+  "description": "将用户主动选择的当前标签交给 Scodex，并在原标签接管或归还。",
+  "version": "1.0.0",
+  "minimum_chrome_version": "120",
+  "key": "MIIBIjANBgkqhkiG9w0BAQEFAAOCAQ8AMIIBCgKCAQEAp6Hlil2aVpxgXNZ1P/LlsM6VX7Dunc4B9HrFqlVO/LWX1vM4EisBacJ1hUBravuXoCi9I4M4oYbTq0cL7je6T+7ULn+3vj7r2cbNgjuvQPeo1HFTtANr8Xymnezvd0obJ65n5+Mapvja6KrFe75TDxf2dXSv8OWNzUdK2nVcHU8D1beqoMIWpxJnhhuxgmBo6U13HcmB6XC0x8oTyTJTNh4RUDW8XrTT1kkORzAJXprT8WT9xeKB7/vqr6U2juE/kZGvyAw0D1S+9/tqHAy35i6F/9Dfb6Q0LIXY7FK9xhRjTN/PjiBAlgniJ5UmTO/3MT3MEac1c81NmAEK2BL58QIDAQAB",
+  "permissions": ["activeTab", "scripting", "nativeMessaging"],
+  "commands": { "_execute_action": { "suggested_key": { "default": "Alt+Shift+H" } } },
+  "background": { "service_worker": "worker.js" },
+  "action": { "default_popup": "popup.html", "default_title": "Scodex 网页接力" }
+}

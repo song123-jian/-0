@@ -2,6 +2,7 @@ $inputSent = $false
 try {
   $target = Select-DesktopWindow
   Assert-DesktopProcessAllowed $target.process_id
+  if ($data.handoff_identity) { Assert-DesktopPublicSurface $target }
   Add-Type -AssemblyName UIAutomationClient
   Add-Type -AssemblyName UIAutomationTypes
   $window = [System.Windows.Automation.AutomationElement]::FromHandle([IntPtr][long]$target.handle)
@@ -18,6 +19,7 @@ try {
     $c=$element.Current
     Assert-DesktopProcessAllowed $c.ProcessId
     if ($c.IsPassword -or -not $c.IsEnabled -or $c.IsOffscreen -or $c.Name -ne [string]$data.element.name -or $c.ControlType.ProgrammaticName -ne [string]$data.element.control_type) { throw 'Element changed, is protected or unavailable; inspect again.' }
+    if ($data.handoff_identity) { Assert-DesktopHandoffWindow $target; Assert-DesktopPublicSurface $target }
     switch ($data.operation) {
       'focus' { $element.SetFocus() }
       'invoke' { $p=$element.GetCurrentPattern([System.Windows.Automation.InvokePattern]::Pattern); $p.Invoke() }
@@ -60,6 +62,8 @@ try {
     } catch {}
   }
   $after = Get-DesktopWindow ([IntPtr][long]$target.handle)
+  Assert-DesktopHandoffWindow $after
+  if ($data.handoff_identity) { Assert-DesktopPublicSurface $after }
   if ($after.process_id -ne $target.process_id) { throw 'Application window changed; inspect again.' }
-  [Console]::Write((@{ window=$after; windows=@(Get-DesktopWindowList | Select-Object -First 80); elements=$nodes; truncated=($queue.Count -gt 0) } | ConvertTo-Json -Depth 8 -Compress))
-} catch { [Console]::Write((@{error=$_.Exception.Message;input_sent=$inputSent}|ConvertTo-Json -Compress)) }
+  [Console]::Write((@{ window=$after; windows=@(if (-not $data.handoff_identity) { Get-DesktopWindowList | Select-Object -First 80 }); elements=$nodes; truncated=($queue.Count -gt 0) } | ConvertTo-Json -Depth 8 -Compress))
+} catch { [Console]::Write((@{error=$_.Exception.Message;input_sent=$inputSent;private_input=($_.Exception.Message -eq 'SCODEX_DESKTOP_PRIVATE_INPUT')}|ConvertTo-Json -Compress)) }

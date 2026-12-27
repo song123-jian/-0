@@ -78,7 +78,7 @@
       "package.json"
     ],
     "beforePack": "./build/windows-command-sandbox-assets.cjs",
-    "afterPack": "./build/windows-package-integrity.cjs",
+    "afterPack": "./build/windows-workbench-after-pack.cjs",
     "extraResources": [
       {
         "from": "release/offline-installer-${version}/desktop-capture-build/scodex-desktop-capture.exe",

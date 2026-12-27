@@ -1,7 +1,7 @@
 const path = require('node:path');
 const { startEscapeWatcher } = require('./desktop-escape.cjs');
 
-function createDesktopControl({ BrowserWindow, ipcMain, screen, watchEscape = startEscapeWatcher, getComputerConfig = () => ({}) }) {
+function createDesktopControl({ BrowserWindow, ipcMain, screen, watchEscape = startEscapeWatcher, getComputerConfig = () => ({}), getHandoff, onHandoff }) {
   const sessions = new Map();
   let window; let watcher; let stopping = false; let disposed = false;
   let lifecycle = Promise.resolve();
@@ -13,7 +13,8 @@ function createDesktopControl({ BrowserWindow, ipcMain, screen, watchEscape = st
   const channel = 'desktop-control:stop';
   function state() {
     if (window && !window.isDestroyed() && !window.webContents.isDestroyed()) {
-      window.webContents.send('desktop-control:state', { stopping, count: sessions.size, config: getComputerConfig() || {} });
+      const handoff = getHandoff?.([...sessions.keys()]);
+      window.webContents.send('desktop-control:state', { stopping, count: sessions.size, config: getComputerConfig() || {}, ...(handoff && { handoff }) });
     }
   }
   function stop() {
@@ -25,6 +26,16 @@ function createDesktopControl({ BrowserWindow, ipcMain, screen, watchEscape = st
     if (window && !window.isDestroyed() && event.sender === window.webContents && event.senderFrame === window.webContents.mainFrame) stop();
   }
   ipcMain.on(channel, onStop);
+  const handoffChannel = 'desktop-control:handoff';
+  function transfer(event, input) {
+    if (!window || window.isDestroyed() || event.sender !== window.webContents || event.senderFrame !== window.webContents.mainFrame || stopping) return;
+    const target = getHandoff?.([...sessions.keys()]);
+    if (!target || input?.key !== target.key || !['take', 'resume'].includes(input.type)) return;
+    Promise.resolve().then(() => onHandoff?.(input.type, target)).catch(error => {
+      if (window && !window.isDestroyed()) window.webContents.send('desktop-control:handoff-error', error.message);
+    });
+  }
+  if (onHandoff) ipcMain.on(handoffChannel, transfer);
   function position() {
     if (!window || window.isDestroyed()) return;
     const area = screen.getPrimaryDisplay().workArea;
@@ -85,6 +96,7 @@ function createDesktopControl({ BrowserWindow, ipcMain, screen, watchEscape = st
     dispose() {
       disposed = true; stop();
       ipcMain.removeListener(channel, onStop);
+      if (onHandoff) ipcMain.removeListener(handoffChannel, transfer);
       screen.removeListener('display-metrics-changed', position);
       screen.removeListener('display-removed', position);
       return serialize(async () => { sessions.clear(); await close(); });

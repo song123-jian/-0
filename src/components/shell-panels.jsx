@@ -254,10 +254,15 @@ export function BrowserPanel({ requestedTool, summaryPage, taskResults, workspac
   const resultsTabRef = useRef(null);
   const focusedResultsRequest = useRef(null);
   const tab = state.tabs.find((item) => item.id === state.activeId);
+  const [interactionError, setInteractionError] = useState(null);
   const control = tab?.handoff;
   const actionsForThisChat = control?.conversationId === conversationId;
   const assignable = tab?.url && !tab.ai && !tab.loading && !tab.error && !tab.supabaseSyncSetup && !tab.sqlEditorSignIn && !control;
-  const handoff = type => action(type, { id: tab.id, conversationId });
+  const handoff = async type => {
+    setInteractionError(null);
+    try { updateState(await window.scodex.browserAction({ type, id: tab.id, conversationId })); }
+    catch (error) { setInteractionError({ id: tab.id, url: tab.url, text: errorText(error).replace(/^Error: /, '') }); }
+  };
   const connectSupabase = async () => {
     setSupabaseConnecting(true);
     setSupabaseError(null);
@@ -505,6 +510,7 @@ export function BrowserPanel({ requestedTool, summaryPage, taskResults, workspac
       {actionsForThisChat && control?.phase === 'ready' && <button type="button" className="text-tool" onClick={() => handoff('handoff-clear')}>取消分享</button>}
       {actionsForThisChat && control?.phase === 'ai' && <button type="button" className="secondary-button" onClick={() => handoff('handoff-take')}>我来接管</button>}
       {actionsForThisChat && control?.phase === 'human' && <button type="button" className="secondary-button" disabled={tab.loading || suspended} onClick={() => handoff('handoff-resume')}>继续原任务</button>}
+      {interactionError?.id === tab?.id && interactionError?.url === tab?.url && <span role="alert">{interactionError.text}</span>}
     </div>}
     {!activeTool && tab?.ai && !control && <div className="browser-ai-status"><Globe size={15} /><span>AI 独立会话</span></div>}
     {!activeTool && tab?.supabaseSyncSetup && <div className="browser-ai-notice browser-login-return">
