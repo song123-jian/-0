@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codexx 桌面流程验收"
+  short_description: "在隔离 Electron 中验收聊天、工具、会话恢复与布局，生成可追溯证据"
+  default_prompt: "使用 $codexx-desktop-parity-acceptance，核对指定 Codexx 项目的身份和实际入口，按受影响场景在隔离环境中验收，并说明真实与替代链路。"

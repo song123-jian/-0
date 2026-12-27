@@ -1,0 +1,4 @@
+interface:
+  display_name: "项目计划与里程碑"
+  short_description: "从验收期限倒推里程碑、关键路径、资源冲突和风险应对"
+  default_prompt: "请使用 $project-plan，规划跨阶段交付、关键依赖、资源与验收，给出按依赖排序的计划、假设和待决事项。"

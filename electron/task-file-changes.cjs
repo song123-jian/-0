@@ -117,7 +117,7 @@ function createTaskFileChanges(directory, { encryption, sensitive = () => false,
   }
   async function load(id) { const target = file(id); if ((await fs.stat(target)).size > 48 * 1024 * 1024) throw Error('文件修改记录超过读取限制'); return JSON.parse(encryption.decryptString(await fs.readFile(target))); }
   function summary(record) { return { id: record.id, undone: !!record.undone, undoPending: undoPending(record), warning: record.warning || '', fileSummary: summarizeTaskFiles(record.files.map(item => ({ path: item.relative })), !record.warning && record.coverage?.complete !== false), ...(record.coverage ? { coverage: record.coverage } : {}), files: record.files.map(item => ({ path: item.relative, category: fileCategory(item.relative), ...(item.counts || difference(decode(item.before), decode(item.after))), kind: item.before === null ? 'added' : item.after === null ? 'deleted' : 'modified',
-    ...(Number.isFinite(item.lastWriteAt) && { lastWriteAt: item.lastWriteAt }) })).map(({ diff, ...item }) => item) }; }
+    ...(item.after !== null && { hash: hash(decode(item.after)) }), ...(Number.isFinite(item.lastWriteAt) && { lastWriteAt: item.lastWriteAt }) })).map(({ diff, ...item }) => item) }; }
   function begin(id, workspaceRoot, conversationId, seed = null) {
     const changes = new Map(), warnings = new Set();
     let total = 0, warning = '', reviewWarning = '';

@@ -2,7 +2,7 @@ import React, { useEffect, useMemo, useRef, useState } from 'react';
 import { Archive, ArrowRight, Badge, BookOpen, Braces, Calculator, Check, Clipboard, Clock3, FileCode2, FileSpreadsheet, FolderOpen, Image, LayoutGrid, ListTodo, MessageSquare, Pencil, Pin, Plus, Puzzle, RefreshCw, Search, Settings2, ShieldCheck, SquarePen, Terminal, Trash2, X } from 'lucide-react';
 import { WORK_MODES, workMode } from '../lib/modes.js';
 import { chatSearchPattern } from '../lib/chat-search.js';
-import { recentTaskRows, recentTaskStates } from '../lib/recent-tasks.js';
+import { recentTaskRows, recentTaskStates, taskOverviewStats } from '../lib/recent-tasks.js';
 import { SearchHighlight } from './search-highlight.jsx';
 
 const MODE_ICONS = { answer: MessageSquare, plan: ListTodo, code: Braces, office: FileSpreadsheet };
@@ -24,8 +24,34 @@ export function Dashboard({ projectName, draft = false, showSuggestions = false,
   </div>;
 }
 
-export function RecentPanel({ conversations, projects, activeProjectId, activeId, busy, requests, filters, onFilters,
-  onSelect, onResult, onNew, projectName, archived, onToggleArchived, onManage, historyError, onContextMenu, onContextKey, guide }) {
+function TaskOverview({ conversations, requests, scheduledState, onFilters, onOpenView }) {
+  const summary = taskOverviewStats({ conversations, requests, scheduledState });
+  return <section className="task-overview" aria-label="任务概览">
+    <div className="task-overview-heading"><div><h2>任务概览</h2><p>从同一处查看本地对话、定时任务和团队任务入口。</p></div></div>
+    <div className="task-overview-grid">
+      <button type="button" className="task-overview-card" data-task-overview="running" onClick={() => onFilters({ scope: 'all', state: 'running' })}>
+        <span>运行中</span><strong>{summary.local.running}</strong><small>本地对话任务</small>
+      </button>
+      <button type="button" className="task-overview-card" data-task-overview="attention" onClick={() => onFilters({ scope: 'all', state: 'attention' })}>
+        <span>待处理</span><strong>{summary.local.attention}</strong><small>需要批准、回复或检查</small>
+      </button>
+      <button type="button" className="task-overview-card" data-task-overview="recoverable" onClick={() => onFilters({ scope: 'all', state: 'recoverable' })}>
+        <span>可继续</span><strong>{summary.local.recoverable}</strong><small>从原对话恢复任务</small>
+      </button>
+      <button type="button" className="task-overview-card" data-task-overview="scheduled" onClick={() => onOpenView('tasks')}>
+        <span>定时任务</span><strong>{summary.scheduled.enabled}</strong>
+        <small>启用中 · {summary.scheduled.running} 项运行 · {summary.scheduled.failed} 条失败记录</small>
+      </button>
+      <button type="button" className="task-overview-card" data-task-overview="team" onClick={() => onOpenView('team')}>
+        <span>团队任务</span><strong>{summary.team.linked}</strong>
+        <small>本机已关联对话 · {summary.team.running} 项运行 · {summary.team.attention + summary.team.recoverable} 项待处理或可继续</small>
+      </button>
+    </div>
+  </section>;
+}
+
+export function RecentPanel({ conversations, projects, activeProjectId, activeId, busy, requests, scheduledState, filters, onFilters,
+  onSelect, onResult, onNew, onOpenView, projectName, archived, onToggleArchived, onManage, historyError, onContextMenu, onContextKey, guide }) {
   const [search, setSearch] = useState('');
   const [batchMode, setBatchMode] = useState(false);
   const [selection, setSelection] = useState([]);
@@ -67,6 +93,8 @@ export function RecentPanel({ conversations, projects, activeProjectId, activeId
     </div>
     <div className="history-content">
       {guide}
+      {!archived && <TaskOverview conversations={conversations} requests={requests} scheduledState={scheduledState}
+        onFilters={updateFilters} onOpenView={onOpenView} />}
       <div className="recent-toolbar" role="group" aria-label="筛选与搜索">
         <div className="recent-task-controls">
           <label className="recent-task-filter"><span>项目范围</span>

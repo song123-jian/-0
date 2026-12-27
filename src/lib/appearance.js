@@ -160,6 +160,7 @@ export function appearancePresentation(preferences, mode, backdropSupported = fa
   const secondaryContrast = (Math.max(paperLuminance, secondaryLuminance) + .05) / (Math.min(paperLuminance, secondaryLuminance) + .05);
   const muted = secondaryContrast >= 4.5 ? secondary : darkSurface ? '#FFFFFF' : '#000000';
   const chatStyle = theme.resolvedPreset === 'chatgpt';
+  const scodexStyle = theme.resolvedPreset === 'scodex';
   const luminance = colorLuminance(accentColor);
   const contrast = theme.contrast - appearanceDefaults.contrast;
   const tone = (base, darker, lighter) => {
@@ -168,7 +169,11 @@ export function appearancePresentation(preferences, mode, backdropSupported = fa
     const percentage = Math.abs(contrast) * (contrast > 0 ? darker : lighter);
     return `color-mix(in srgb, ${base}, ${target} ${percentage}%)`;
   };
-  const softSurface = readableSurface(paper, ink, dark ? .08 : .04);
+  const surface = scodexStyle
+    ? readableSurface(paper, ink, dark ? .045 : .035)
+    : backgroundColor || (dark ? '#181818' : '#F7F8FA');
+  const softSurface = readableSurface(paper, ink, dark ? (scodexStyle ? .10 : .08) : (scodexStyle ? .075 : .04));
+  const raisedSurface = readableSurface(paper, ink, dark ? (scodexStyle ? .145 : .12) : (scodexStyle ? .12 : .09));
   const textSurfaces = [paper, softSurface];
   const disabledSurface = readableSurface(paper, ink, .07);
   const accentHover = mixColor(accentColor, '#000000', .12);
@@ -192,8 +197,8 @@ export function appearancePresentation(preferences, mode, backdropSupported = fa
       ...Object.fromEntries(Object.entries(codePalette || {}).map(([role, color]) => [`--code-theme-${role}`, color])),
       '--ui-font-size': fontSize + 'px',
       '--font-step': (fontSize - 16) + 'px',
-      '--chat-input-font-size': (preferences.chatInputFontSize ?? 13) + 'px',
-      '--chat-output-font-size': (preferences.chatOutputFontSize ?? 14) + 'px',
+      '--chat-input-font-size': (preferences.chatInputFontSize ?? appearanceDefaults.chatInputFontSize) + 'px',
+      '--chat-output-font-size': (preferences.chatOutputFontSize ?? appearanceDefaults.chatOutputFontSize) + 'px',
       '--ui-font-family': typography.uiFamily,
       '--ui-font-weight': typography.uiWeight,
       '--ui-font-style': typography.uiStyle,
@@ -204,29 +209,42 @@ export function appearancePresentation(preferences, mode, backdropSupported = fa
       '--mono-font': typography.codeFamily,
       '--code-font-weight': typography.codeWeight,
       '--code-font-style': typography.codeStyle,
-      '--code-font-size': codeSizes.includes(preferences.codeFontSize) ? preferences.codeFontSize + 'px' : chatStyle ? '13px' : undefined,
+      '--code-font-size': codeSizes.includes(preferences.codeFontSize) ? preferences.codeFontSize + 'px' : chatStyle || scodexStyle ? '14px' : undefined,
       '--action-cursor': preferences.pointerCursor === false ? 'default' : 'pointer',
       '--accent': accentColor,
       '--accent-fill-ink': luminance > .179 ? '#000000' : '#FFFFFF',
       '--accent-hover': accentHover,
       '--accent-hover-ink': colorLuminance(accentHover) > .179 ? '#000000' : '#FFFFFF',
+      '--accent-subtle': `color-mix(in srgb, ${accentColor} ${dark ? 22 : 10}%, ${paper})`,
       '--focus-ring': readableColor(accentColor, textSurfaces, 3.2),
       '--disabled-surface': disabledSurface,
       '--disabled-ink': readableColor(muted, [...textSurfaces, disabledSurface], 4.5),
       '--error-ink': readableColor('#AA4038', textSurfaces, 4.8),
+      '--success': readableColor(dark ? '#63D39A' : '#237A53', textSurfaces, 3.2),
+      '--warning': readableColor(dark ? '#F1C878' : '#8C5700', textSurfaces, 3.2),
+      '--danger': readableColor(dark ? '#FF7D86' : '#B63B4A', textSurfaces, 3.2),
+      '--info': readableColor(dark ? '#83BFFF' : '#2B68A2', textSurfaces, 3.2),
       '--green': accentColor,
       '--green-hover': `color-mix(in srgb, ${accentColor} 82%, #000)`,
       '--green-wash': `color-mix(in srgb, ${accentColor} 12%, ${paper})`,
       '--ink': ink,
       '--paper': paper,
-      '--surface': backgroundColor || (dark ? '#181818' : '#F7F8FA'),
-      '--sidebar-paper': chatStyle ? (dark ? '#141414' : '#F7F8FA') : `color-mix(in srgb, ${paper}, ${ink} 3%)`,
+      '--surface': surface,
+      '--sidebar-paper': chatStyle ? (dark ? '#141414' : '#F7F8FA')
+        : scodexStyle ? readableSurface(paper, ink, dark ? .022 : .018) : `color-mix(in srgb, ${paper}, ${ink} 3%)`,
       '--surface-strong': softSurface,
+      '--surface-raised': raisedSurface,
       '--preset-diff-added': theme.diffAdded,
       '--preset-diff-removed': theme.diffRemoved,
       '--muted': readableColor(muted, textSurfaces, 4.8),
-      '--line': tone(highContrast ? (dark ? '#858585' : '#929292') : (dark ? '#343434' : '#E5E5E5'), 0.9, 0.7),
-      '--line-strong': readableColor(highContrast ? (dark ? '#AAAAAA' : '#707070') : (dark ? '#505050' : '#D2D2D2'), textSurfaces, 3.2),
+      '--line': scodexStyle
+        ? mixColor(paper, ink, dark ? (highContrast ? .30 : .17) : (highContrast ? .28 : .14))
+        : tone(highContrast ? (dark ? '#858585' : '#929292') : (dark ? '#343434' : '#E5E5E5'), 0.9, 0.7),
+      '--line-strong': scodexStyle
+        ? readableColor(mixColor(paper, ink, dark ? .28 : .23), textSurfaces, 3.2)
+        : readableColor(highContrast ? (dark ? '#AAAAAA' : '#707070') : (dark ? '#505050' : '#D2D2D2'), textSurfaces, 3.2),
+      '--shadow-sm': `0 1px 2px color-mix(in srgb, ${ink} ${dark ? 18 : 8}%, transparent)`,
+      '--shadow-md': `0 10px 28px color-mix(in srgb, ${ink} ${dark ? 28 : 14}%, transparent)`,
     },
   };
 }

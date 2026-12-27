@@ -1,0 +1,6 @@
+interface:
+  display_name: "扫描件识别与转换"
+  short_description: "将扫描 PDF、图片或混合页面转换为可编辑文档、表格和可搜索 PDF"
+  default_prompt: "请使用 $ocr-file-converter，将扫描 PDF、图片或混合页面转换为可编辑文档、表格和可搜索 PDF，核对页数、文字可搜索性、表格对齐和实际格式。"
+policy:
+  allow_implicit_invocation: true

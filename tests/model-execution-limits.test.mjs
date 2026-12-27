@@ -16,11 +16,11 @@ const sleep = ms => new Promise(resolve => setTimeout(resolve, ms));
 const streamed = source => new Response(new ReadableStream(source), { headers: { 'content-type': 'text/event-stream' } });
 const delta = text => `data: ${JSON.stringify({ choices: [{ delta: { content: text } }] })}\n\n`;
 
-test('legacy profiles get one shared execution policy and ten same-task attempts', () => {
+test('profiles use the shared execution policy and ten same-task attempts', () => {
   const config = normalizeConnection(DEFAULT_CONNECTION);
-  assert.deepEqual([config.responseHeaderTimeoutSec, config.responseChunkTimeoutSec, config.sseIdleTimeoutSec, config.requestTotalTimeoutSec, config.subagentStallTimeoutSec, config.sameTaskAttempts, config.subagentMaxConcurrent], [300, 900, 300, 0, 600, 10, 2]);
+  assert.deepEqual([config.responseHeaderTimeoutSec, config.responseChunkTimeoutSec, config.sseIdleTimeoutSec, config.initialResponseTimeoutSec, config.requestTotalTimeoutSec, config.subagentStallTimeoutSec, config.sameTaskAttempts, config.subagentMaxConcurrent], [60, 120, 120, 60, 600, 600, 10, 2]);
   const clamped = normalizeConnection({ ...config, responseHeaderTimeoutSec: -1, requestTotalTimeoutSec: 0, sameTaskAttempts: 11, subagentMaxConcurrent: 6 });
-  assert.deepEqual([clamped.responseHeaderTimeoutSec, clamped.requestTotalTimeoutSec, clamped.sameTaskAttempts, clamped.subagentMaxConcurrent], [1, 0, 10, 6]);
+  assert.deepEqual([clamped.responseHeaderTimeoutSec, clamped.requestTotalTimeoutSec, clamped.sameTaskAttempts, clamped.subagentMaxConcurrent], [1, 600, 10, 6]);
   assert.deepEqual(MODEL_MODES.map(item => item.label), Array.from({ length: 6 }, (_, i) => `模型${i + 1}`));
 });
 

@@ -1,0 +1,4 @@
+interface:
+  display_name: "变更缺陷评审"
+  short_description: "只读审阅指定差异，优先报告可复现、可定位且由本次引入的缺陷"
+  default_prompt: "请使用 $pr-reviewer，对选定 PR、提交或工作区差异做只读评审，先给具体发现，再列未覆盖路径和测试建议。"

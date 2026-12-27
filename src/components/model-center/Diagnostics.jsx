@@ -3,6 +3,7 @@ import { callFailureLabels, recoveryDetails } from '../../lib/model-diagnostics.
 import { enabled, modes, field, modeField, serviceFor, formatTokens, estimatedCost, protocols, modelName, requestKindLabel } from '../../lib/model-center.js';
 import { ModelOptions } from './Models.jsx';
 import { diagnosticProbes } from '../../lib/model-diagnostics.js';
+import contextBudget from '../../../electron/context-budget.cjs';
 
 export function Budget({ config, selected }) {
   const [budget, setBudget] = useState(null);
@@ -52,11 +53,13 @@ function Usage({ config, turnId }) {
   const fromTime = from ? Date.parse(from + 'T00:00:00') : Number.NEGATIVE_INFINITY;
   const throughTime = through ? Date.parse(through + 'T23:59:59.999') : Number.POSITIVE_INFINITY;
   const invalidRange = customRange && fromTime > throughTime;
-  const rows = records.filter(item => {
+  const matches = item => {
     const at = Date.parse(item.at);
     return (filteredTurn || (customRange ? !invalidRange && at >= fromTime && at <= throughTime : !days || at >= start.getTime()))
       && (!model || item.model === model) && (!service || item.serviceId === service);
-  });
+  };
+  const rows = records.filter(matches);
+  const blocked = (report?.blockedContexts || []).filter(matches);
   const costs = rows.map(estimatedCost).filter(Number.isFinite);
   const total = key => rows.reduce((sum, item) => sum + (item.usage?.[key] || 0), 0);
   const average = key => {
@@ -91,13 +94,13 @@ function Usage({ config, turnId }) {
       <select aria-label="用量服务" value={service} onChange={e => setService(e.target.value)}><option value="">所有服务</option>
         {config.directory.services.map(item => <option value={item.id} key={item.id}>{item.name}</option>)}</select>
       <select aria-label="用量模型" value={model} onChange={e => setModel(e.target.value)}><option value="">所有模型</option>
-        {[...new Set(records.map(item => item.model))].map(id => <option key={id}>{id}</option>)}</select>
+        {[...new Set([...records, ...(report?.blockedContexts || [])].map(item => item.model))].map(id => <option key={id}>{id}</option>)}</select>
     </div>
     {invalidRange && <p role="alert">开始日期不能晚于结束日期。</p>}
-    {!report ? <p>正在读取用量…</p> : report.error ? <p role="alert">无法读取用量，请重试。</p> : !rows.length ? <p>所选范围内暂无请求记录。</p> : <>
-      <dl className="mc-metrics">{[['成功率', successCount + ' / ' + rows.length + ' · ' + Math.round(successCount / rows.length * 100) + '%'],
+    {!report ? <p>正在读取用量…</p> : report.error ? <p role="alert">无法读取用量，请重试。</p> : !rows.length && !blocked.length ? <p>所选范围内暂无请求记录。</p> : <>
+      {rows.length > 0 && <><dl className="mc-metrics">{[['成功率', successCount + ' / ' + rows.length + ' · ' + Math.round(successCount / rows.length * 100) + '%'],
         ['输入 token', formatTokens(total('inputTokens'))], ['输出 token', formatTokens(total('outputTokens'))],
-        ['缓存输入 token', formatTokens(total('cachedInputTokens'))],
+        ['缓存读取 token', formatTokens(total('cachedInputTokens'))], ['缓存写入 token', formatTokens(total('cacheWriteInputTokens'))],
         ['平均首字耗时', average('firstVisibleTextMs') ?? average('firstTextMs') ?? average('firstTokenMs') ?? '未知'],
         ['平均总耗时', average('durationMs') ?? '未知'],
         ['费用估算', costs.length ? '¥' + costs.reduce((a, b) => a + b, 0).toFixed(4) : '未知']].map(([key, value]) => <div key={key}><dt>{key}</dt><dd>{typeof value === 'number' ? value.toLocaleString() + ' ms' : value}</dd></div>)}</dl>
@@ -110,12 +113,21 @@ function Usage({ config, turnId }) {
       <details open={filteredTurn ? true : undefined}><summary>最近请求</summary>{rows.slice(0, 30).map((row, index) => <div key={row.callId || index} className="mc-line">
         <span>{row.model}<small>{new Date(row.at).toLocaleString()} · {requestKindLabel(row)} · {row.durationMs} ms
           {row.retry && ' · 重试'}{row.transportFallback && ' · 切换传输'}</small>
-          {row.budget?.sentTokens != null && <small>发送估算 {formatTokens(row.budget.sentTokens)} · 窗口 {formatTokens(row.budget.capacityTokens)}</small>}
+          {row.budget?.sentTokens != null && <small>输入估算 {contextBudget.inputBudgetLabel(row.budget)}
+            {row.usage && ' · 回报输入 ' + formatTokens(row.usage.inputTokens)}</small>}
           {row.status !== 'succeeded' && <small>{callFailureLabels[row.failureStage] || row.networkErrorCode || '未完成'}{row.httpStatus && ` · HTTP ${row.httpStatus}`}</small>}
           {recoveryDetails(row) && <small>{recoveryDetails(row)}</small>}</span>
         <span>{row.usage ? formatTokens(row.usage.totalTokens) + ' token' : '用量未知'}
-          {estimatedCost(row) !== null && <small>估算 ¥{estimatedCost(row).toFixed(4)}</small>}</span>
-      </div>)}</details>
+          {estimatedCost(row) !== null && <small>估算 ¥{estimatedCost(row).toFixed(4)}{row.costBasis === 'cache-rates' ? ' · 按缓存单价分项' : ' · 按统一输入价'}</small>}</span>
+      </div>)}</details></>}
+      {blocked.length > 0 && <details className="model-blocked-contexts" open={filteredTurn ? true : undefined}>
+        <summary>本地拦截 · {blocked.length}</summary>
+        {blocked.slice(0, 30).map(row => <div key={row.callId} className="mc-line">
+          <span>{row.model}<small>输入估算 {contextBudget.inputBudgetLabel(row.budget)} · {contextBudget.inputBudgetOverage(row.budget)}</small>
+            <small>输出预留 {formatTokens(row.budget.reservedOutputTokens)} · 配置窗口 {formatTokens(row.budget.windowTokens)}</small></span>
+          <span>主请求未发送</span>
+        </div>)}
+      </details>}
     </>}
   </section>;
 }

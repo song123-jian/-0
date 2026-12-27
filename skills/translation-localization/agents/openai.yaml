@@ -1,0 +1,4 @@
+interface:
+  display_name: "翻译与本地化"
+  short_description: "按目标语言和地区翻译，核对术语、占位符、单位与界面长度"
+  default_prompt: "请使用 $translation-localization，翻译文档或产品文案并保留术语、格式和变量，给出目标语言成稿和必要术语说明。"

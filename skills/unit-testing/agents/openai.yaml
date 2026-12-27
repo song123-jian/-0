@@ -1,0 +1,4 @@
+interface:
+  display_name: "行为单元测试"
+  short_description: "用独立业务预期验证正常、临界与失败行为，保留有效回归保护"
+  default_prompt: "请使用 $unit-testing，为重要规则、边界或已证实的回归添加自动化保护，给出实际命令、覆盖行为和结果。"

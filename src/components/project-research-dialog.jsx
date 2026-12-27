@@ -3,8 +3,16 @@ import { X } from 'lucide-react';
 
 const defaultPlan = '逐项读取已选择的资料。核对其中能回答研究问题的事实。汇总可验证的结论，并标出无法读取的来源。';
 const sourceStatus = { pending: '待读取', read: '已读取', unavailable: '无法读取' };
-const runStatus = { running: '研究中', complete: '已完成', stopped: '已停止', failed: '未完成' };
+const runStatus = { running: '研究中', complete: '已完成', stopped: '已停止', failed: '未完成', stale: '资料已失效' };
 const readableError = error => String(error?.message || error).replace(/^Error invoking remote method '[^']+': (?:Error: )?/, '');
+const range = (first, last) => last && last !== first ? first + '–' + last : String(first);
+function describeLocator(locator) {
+  if (Number.isFinite(locator?.startMs)) return locator.label;
+  if (locator?.page || locator?.slide) return locator.label + (locator.ocr ? ' · 本地 OCR' : '');
+  if (locator?.sheet) return locator.sheet + (locator.row ? ' · 第 ' + range(locator.row, locator.endRow) + ' 行' : '');
+  if (locator?.kind === 'web') return '';
+  return [locator?.label, locator?.line && '第 ' + range(locator.line, locator.endLine) + ' 行'].filter(Boolean).join(' · ');
+}
 
 export function ProjectResearchDialog({ project, onClose }) {
   const dialog = useRef(null);
@@ -80,7 +88,8 @@ export function ProjectResearchDialog({ project, onClose }) {
   const copyReport = () => run(async () => {
     const findings = record.findings.map((finding, index) => [
       (index + 1) + '. ' + finding.text,
-      ...finding.citations.map(citation => '[' + citation.id + '] ' + citation.quote),
+      ...finding.citations.map(citation => '[' + (citation.sourceId || citation.id) + '] '
+        + [describeLocator(citation.locator), citation.quote].filter(Boolean).join(' · ')),
     ].join('\n')).join('\n\n');
     const sources = record.sources.map(source => '[' + source.id + '] ' + (source.location || source.key)
       + ' · ' + sourceStatus[source.status] + (source.error ? ' · ' + source.error : '')).join('\n');
@@ -90,9 +99,9 @@ export function ProjectResearchDialog({ project, onClose }) {
   const openSource = id => {
     const target = sourceRows.current.get(id);
     if (!target) return;
-    target.open = true;
+    target.closest('details').open = true;
     target.scrollIntoView({ block: 'nearest' });
-    target.querySelector('summary')?.focus({ preventScroll: true });
+    (target.querySelector('summary') || target).focus({ preventScroll: true });
   };
   const editingPlan = initialized && (editing || !record);
   const location = source => source.location || (source.kind === 'web' ? source.key
@@ -123,21 +132,29 @@ export function ProjectResearchDialog({ project, onClose }) {
         <h3>{review.question}</h3><p>{review.plan}</p>
         <ul>{[...review.localIds.map(id => registered.find(source => source.id === id)?.relative), ...review.urls].map((item, index) => <li key={index}>{item}</li>)}</ul>
         {review.domains.length > 0 && <p>允许访问的域名为 {review.domains.join('、')}。</p>}
-        <p>已读正文将提交给当前配置的模型生成报告。</p>
+        <p>本地检索后，相关证据片段将提交给当前配置的模型生成报告。</p>
         <div className="project-editor-actions"><button type="button" className="secondary-button" disabled={working} onClick={() => setReview(null)}>修改计划</button>
           <button type="button" className="primary-button" disabled={working} onClick={start}>开始研究</button></div>
       </section>}
       {record && !editingPlan && <>
         <section className="research-review"><h3>{record.plan.question}</h3>
           <p role="status">{runStatus[record.status]} · {record.sources.filter(source => source.status === 'read').length}/{record.sources.length} 已读取
+            {running && record.phase === 'retrieving' && ' · 正在检索证据'}
             {running && record.phase === 'writing' && ' · 正在生成报告'}</p>
+          {record.status === 'complete' && record.outcome === 'insufficient-evidence' && <p>已选资料中没有足够的证据回答这个问题。</p>}
+          {record.retrieval && record.status !== 'stale' && <details>
+            <summary>{record.retrieval.mode === 'hybrid' ? '混合检索' : '关键词检索'}{record.retrieval.reranked && ' · 已重排'}</summary>
+            <p>关键词 {record.retrieval.lexical} 段，向量 {record.retrieval.vector} 段，复用 {record.retrieval.cacheHits} 份索引。</p>
+            {record.retrieval.warnings.map(warning => <p key={warning}>{warning}</p>)}
+          </details>}
           {record.error && <p role="alert">{record.error}</p>}
         </section>
         {record.findings.length > 0 && <section className="research-report" aria-label="研究报告"><h3>研究报告</h3>
           <ol>{record.findings.map((finding, index) => <li key={index}>
             <p>{finding.text}</p>
             {finding.citations.map((citation, i) => <blockquote key={i}><button className="text-tool" type="button"
-              aria-label={'查看研究来源 ' + citation.id} onClick={() => openSource(citation.id)}>[{citation.id}]</button> {citation.quote}</blockquote>)}
+              aria-label={'查看研究来源 ' + (citation.sourceId || citation.id)} onClick={() => openSource(citation.id)}>
+              [{citation.sourceId || citation.id}] {describeLocator(citation.locator)}</button> {citation.quote}</blockquote>)}
           </li>)}</ol>
         </section>}
         <section className="research-sources" aria-label="研究来源"><h3>研究来源</h3>
@@ -148,13 +165,19 @@ export function ProjectResearchDialog({ project, onClose }) {
             {source.error && <p>{source.error}</p>}
             {source.readAt && <p>{new Date(source.readAt).toLocaleString('zh-CN')}{source.clipped && ' · 正文较长，仅显示本次读取的摘录'}</p>}
             {source.text && <p className="research-source-text">{source.text}</p>}
+            {record.evidence?.filter(evidence => evidence.sourceId === source.id).map(evidence => (
+              <div key={evidence.id} ref={node => {
+                if (node) sourceRows.current.set(evidence.id, node);
+                else sourceRows.current.delete(evidence.id);
+              }} tabIndex={-1}><p>{describeLocator(evidence.locator)}</p><p className="research-source-text">{evidence.text}</p></div>
+            ))}
           </details>)}
         </section>
         <div className="project-editor-actions">
           {running ? <button type="button" className="secondary-button" disabled={working}
             onClick={() => run(() => window.scodex.stopProjectResearch(projectId, record.id))}>停止研究</button> : <>
             {record.findings.length > 0 && <button type="button" className="secondary-button" disabled={working} onClick={copyReport}>复制报告</button>}
-            {record.status !== 'complete' && <button type="button" className="secondary-button" disabled={working} onClick={resume}>继续研究</button>}
+            {!['complete', 'stale'].includes(record.status) && <button type="button" className="secondary-button" disabled={working} onClick={resume}>继续研究</button>}
             <button type="button" className="secondary-button" disabled={working} onClick={() => setEditing(true)}>新建研究</button>
           </>}
         </div>

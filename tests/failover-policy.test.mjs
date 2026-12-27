@@ -9,7 +9,7 @@ const { MODEL_MODES } = require('../electron/model-modes.cjs');
 test('failover defaults off and only explicitly ordered services are eligible', () => {
   const policy = normalizeFailoverPolicy({ enabled: true, order: ['svc-b', 'svc-b', 'unknown'], failureThreshold: 9 }, ['svc-a', 'svc-b']);
   assert.deepEqual(policy.order, ['svc-b']);
-  assert.equal(policy.failureThreshold, 5);
+  assert.equal(policy.failureThreshold, 9);
   assert.equal(normalizeFailoverPolicy().enabled, false);
 });
 
@@ -18,6 +18,32 @@ test('authentication, cancellation, parameter and unknown-result failures never 
     assert.equal(isFailoverEligibleFailure(failure), false);
   }
   assert.equal(isFailoverEligibleFailure({ code: 'ECONNRESET', transient: true, confirmedNotSent: true }), true);
+});
+
+test('rolling error rate opens strictly above sixty percent after at least ten samples', () => {
+  const measured = createFailoverController({ enabled: true, order: ['svc-b'] });
+  const fail = 'response-failure', ok = 'success';
+  const attempt = outcome => measured.begin('svc-b', { backup: true }).finish(outcome);
+  for (const outcome of [fail, fail, ok, fail, fail, ok, fail, fail, ok]) attempt(outcome);
+  assert.equal(measured.eligible('svc-b'), true, 'Six of nine exceeds the rate but does not meet the sample floor');
+  attempt(ok);
+  assert.equal(measured.eligible('svc-b'), true, 'Six of ten equals the threshold');
+  attempt(fail);
+  assert.equal(measured.begin('svc-b', { backup: true }), null, 'Seven of eleven exceeds the threshold');
+});
+
+test('the recommended circuit opens on failure nine, waits sixty seconds, and closes after three probe successes', () => {
+  let time = 0;
+  const controller = createFailoverController({ enabled: true, order: ['svc-b'] }, { now: () => time });
+  const begin = () => controller.begin('svc-b', { backup: true });
+  for (let index = 0; index < 9; index++) begin().finish('response-failure');
+  assert.equal(begin(), null);
+  time = 59999; assert.equal(begin(), null);
+  time++;
+  for (let index = 1; index <= 3; index++) assert.deepEqual(begin().finish('success'),
+    { state: index === 3 ? 'closed' : 'half-open', successes: index, required: 3 });
+  assert.equal(begin().finish('response-failure'), null);
+  assert.equal(controller.eligible('svc-b'), true, 'The old failure window cannot immediately reopen a recovered circuit');
 });
 
 
@@ -43,7 +69,7 @@ test('a failed half-open attempt reopens immediately; two consecutive complete p
 
 test('only one half-open request is admitted; cancellation releases it and old completions cannot affect its generation', () => {
   let time = 0;
-  const controller = createFailoverController({ enabled: true, failureThreshold: 1, cooldownSec: 5 }, { now: () => time });
+  const controller = createFailoverController({ enabled: true, failureThreshold: 1, cooldownSec: 5, probeSuccesses: 1 }, { now: () => time });
   const select = () => controller.begin('svc-b', { backup: true });
   const old = select();
   select().finish('pre-send-failure');
@@ -72,4 +98,15 @@ test('directory persists failover order and strips unknown services while preser
   assert.deepEqual(directory.failover.order, ['svc-b']);
   assert.equal(directory.failover.enabled, true);
   assert.equal(directory.services[1].apiProtocol, 'responses');
+});
+
+test('recommended circuit thresholds are configurable within the rolling window and default to three probes', () => {
+  const defaults = normalizeFailoverPolicy({}, ['svc-a', 'svc-b']);
+  assert.equal(defaults.errorRateThreshold, 0.6);
+  assert.equal(defaults.errorRateWindow, 20);
+  assert.equal(defaults.minimumSamples, 10);
+  assert.equal(defaults.probeSuccesses, 3);
+  const configured = normalizeFailoverPolicy({ errorRateThreshold: 0.75, errorRateWindow: 30, minimumSamples: 24, probeSuccesses: 2 }, ['svc-a']);
+  assert.deepEqual([configured.errorRateThreshold, configured.errorRateWindow, configured.minimumSamples, configured.probeSuccesses], [0.75, 30, 24, 2]);
+  assert.equal(normalizeFailoverPolicy({ errorRateWindow: 10, minimumSamples: 20 }, ['svc-a']).minimumSamples, 10);
 });

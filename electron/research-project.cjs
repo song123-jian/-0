@@ -6,7 +6,6 @@ const https = require('node:https');
 const { BlockList } = require('node:net');
 const { createJsonStore } = require('./storage.cjs');
 
-const MAX_SOURCE_CHARS = 12_000;
 const MAX_PAGE_BYTES = 768 * 1024;
 const blocked = new BlockList();
 for (const [address, bits] of [['0.0.0.0', 8], ['10.0.0.0', 8], ['100.64.0.0', 10], ['127.0.0.0', 8], ['169.254.0.0', 16],
@@ -102,6 +101,7 @@ function verifyResearchReport(result, sources) {
   const raw = String(result || '').trim().replace(/^```(?:json)?\s*([\s\S]*?)\s*```$/iu, '$1');
   let report;
   try { report = JSON.parse(raw); } catch { throw Error('模型未返回可核对的研究报告格式。'); }
+  if (report?.outcome === 'insufficient-evidence' && Array.isArray(report.findings) && report.findings.length === 0) return [];
   const index = new Map(sources.filter(source => source.status === 'read').map(source => [source.id, source]));
   if (!Array.isArray(report?.findings) || !report.findings.length || report.findings.length > 12) throw Error('研究报告缺少有效结论。');
   return report.findings.map(finding => {
@@ -113,7 +113,8 @@ function verifyResearchReport(result, sources) {
       const source = index.get(citation?.id);
       const quote = compactText(citation?.quote);
       if (!source || quote.length < 6 || quote.length > 420 || !source.text.includes(quote)) throw Error('模型引文与本轮实际读取的正文不匹配。');
-      return { id: source.id, quote };
+      const bound = source.sourceId ? { sourceId: source.sourceId, hash: source.hash, locator: source.locator } : {};
+      return { id: source.id, quote, ...bound };
     });
     return { text, citations };
   });
@@ -128,21 +129,29 @@ function createProjectResearch(file) {
   async function write(row) {
     await store.update(state => ({ ...state, projects: { ...state.projects, [row.projectId]: row } }));
   }
+  async function validateInputs(row, access, guard) {
+    for (const source of row.sources.filter(item => item.status === 'read')) {
+      if (source.kind === 'web') await access.authorizeWeb(new URL(source.location));
+      else await access.validateLocal(source.key, source.hash);
+      await guard();
+    }
+  }
   async function run(row, access, signal) {
     const guard = async () => { signal.throwIfAborted(); await access.guard(); signal.throwIfAborted(); };
     try {
       const hosts = new Set(row.plan.urls.map(url => new URL(url).hostname));
+      const inputs = [], sourceById = new Map();
       for (const source of row.sources) {
         await guard();
-        if (source.status !== 'pending') continue;
         try {
-          const data = source.kind === 'project' ? await access.readLocal(source.key)
+          const data = source.kind === 'project' ? await access.readLocal(source.key, signal, row.plan.question)
             : await readPublicResearchPage(source.key, { hosts, authorize: access.authorizeWeb, signal });
           await guard();
-          const body = compactText(data.text);
-          if (!body) throw Error('来源未提供可读的正文。');
-          Object.assign(source, { status: 'read', location: data.location, hash: data.hash, readAt: new Date().toISOString(),
-            text: body.slice(0, MAX_SOURCE_CHARS), clipped: body.length > MAX_SOURCE_CHARS });
+          if (!data.text?.trim()) throw Error('来源未提供可读的正文。');
+          const id = source.kind === 'project' ? source.key : 'web:' + createHash('sha256').update(source.key).digest('hex');
+          Object.assign(source, { status: 'read', location: data.location, hash: data.hash, readAt: new Date().toISOString() });
+          inputs.push({ ...data, kind: source.kind, id });
+          sourceById.set(id, source);
         } catch (error) {
           await guard();
           Object.assign(source, { status: 'unavailable', error: markError(error) });
@@ -150,18 +159,25 @@ function createProjectResearch(file) {
         await write(row);
       }
       await guard();
-      const readable = row.sources.filter(source => source.status === 'read');
-      if (!readable.length) throw Error('没有可用于报告的已读来源。');
-      for (const source of readable) {
-        if (source.kind === 'web') await access.authorizeWeb(new URL(source.location));
-        else if ((await access.readLocal(source.key)).hash !== source.hash) throw Error('已读的项目资料发生变化，请重新核对研究计划。');
-        await guard();
-      }
+      if (!inputs.length) throw Error('没有可用于报告的已读来源。');
+      row.phase = 'retrieving';
+      await write(row);
+      const { results, ...retrieval } = await access.search({ question: row.plan.question, sources: inputs, guard, signal });
+      const evidence = results.map(({ source, text, locator }, index) => {
+        const entry = sourceById.get(source);
+        if (!entry) throw Error('检索结果不属于本次授权资料。');
+        return { id: 'E' + (index + 1), sourceId: entry.id, status: 'read', text, locator, hash: entry.hash };
+      });
+      await validateInputs(row, access, guard);
+      row.retrieval = retrieval;
       row.phase = 'writing';
       await write(row);
-      const raw = await access.summarize(row.plan, readable, signal);
+      const raw = evidence.length ? await access.summarize(row.plan, evidence, signal) : null;
       await guard();
-      row.findings = verifyResearchReport(raw, readable);
+      await validateInputs(row, access, guard);
+      row.findings = raw === null ? [] : verifyResearchReport(raw, evidence);
+      row.evidence = evidence;
+      row.outcome = row.findings.length ? 'supported' : 'insufficient-evidence';
       row.status = 'complete';
     } catch (error) {
       row.status = signal.aborted ? 'stopped' : 'failed';
@@ -185,7 +201,8 @@ function createProjectResearch(file) {
       if (plan) await access.verifySelection(plan.localIds);
       await access.guard();
       const sourceEntries = plan ? [...plan.localIds.map(key => ({ kind: 'project', key })), ...plan.urls.map(key => ({ kind: 'web', key }))] : null;
-      const row = resumeId ? { ...previous } : { projectId, id: randomUUID(), plan,
+      const row = resumeId ? { projectId, id: previous.id, plan: previous.plan, findings: [],
+        sources: previous.sources.map(({ id, key, kind }) => ({ id, key, kind, status: 'pending' })) } : { projectId, id: randomUUID(), plan,
         sources: sourceEntries.map((source, index) => ({ ...source, id: 'S' + (index + 1), status: 'pending' })), findings: [] };
       Object.assign(row, { status: 'running', phase: 'reading', error: '', updatedAt: new Date().toISOString() });
       job.id = row.id;
@@ -197,11 +214,23 @@ function createProjectResearch(file) {
   }
 
   return {
-    async get(projectId) {
+    async get(projectId, access) {
       const { projects } = await store.read();
-      const row = Object.hasOwn(projects, projectId) ? projects[projectId] : null;
-      return row?.status === 'running' && active.get(projectId)?.id !== row.id
-        ? { ...row, status: 'stopped', phase: 'finished', error: '上次运行已中断，已保存读取进度。' } : row;
+      let row = Object.hasOwn(projects, projectId) ? projects[projectId] : null;
+      if (row?.status === 'running' && active.get(projectId)?.id !== row.id) {
+        row = { ...row, status: 'stopped', phase: 'finished', error: '上次运行已中断，已保存读取进度。' };
+      }
+      if (row && row.status !== 'running' && access) {
+        const stale = new Set();
+        for (const source of row.sources.filter(item => item.kind === 'project' && item.status === 'read')) {
+          try { await access.validateLocal(source.key, source.hash); } catch { stale.add(source.id); }
+        }
+        await access.guard();
+        if (stale.size) return { ...row, status: 'stale', findings: [], evidence: [], outcome: undefined,
+          error: '原资料已变更或撤权。请更新项目资料后新建研究。',
+          sources: row.sources.map(source => stale.has(source.id) ? { id: source.id, key: source.key, kind: source.kind, status: 'unavailable' } : source) };
+      }
+      return row;
     },
     launch,
     stop(projectId, id) {

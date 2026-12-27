@@ -83,7 +83,7 @@ function ToolItem({ icon: Icon, label, description, tone = '', checked, trailing
   </button>;
 }
 
-export function ComposerTools({ workspaceRoot, directory, projectName, useWorkspace = true, skills, conversations, activeId, activeSkill, mode, goal, goalRun, goalEditRequest, onGoalEditOpened, goalRequestActive = false, goalStartError, onGoalStart, contextAccess, permissionPolicy, permissionUnavailable, busy, running, onFile, onImage, onVideo, onFolder, onWorkbench, onAppSnapshot, onProjectSources, onResearch, onSketch, commandRequest, onMode, onGoal, onSkill, onChat, onTool, onView, onContextPermission, onPermission, onCalculator }) {
+export function ComposerTools({ workspaceRoot, directory, projectName, useWorkspace = true, skills, conversations, activeId, activeSkill, mode, goal, goalRun, goalEditRequest, onGoalEditOpened, goalRequestActive = false, goalStartError, onGoalStart, contextAccess, permissionPolicy, permissionUnavailable, busy, running, onFile, onImage, onVideo, onMediaAnalysis, onFolder, onWorkbench, onAppSnapshot, onProjectSources, onResearch, onSketch, commandRequest, onMode, onGoal, onSkill, onChat, onTool, onView, onContextPermission, onPermission, onCalculator }) {
   const [panel, setPanel] = useState(null);
   const [page, setPage] = useState('tools');
   const [query, setQuery] = useState('');
@@ -261,6 +261,8 @@ export function ComposerTools({ workspaceRoot, directory, projectName, useWorksp
               <ToolItem icon={Paperclip} label="添加照片和文件" disabled={working || restricted || busy} onClick={() => run(() => onFile())} />
               {useWorkspace && <ToolItem icon={FolderOpen} label="文件和文件夹" trailing disabled={working || restricted || busy} onClick={() => browse()} />}
               <ToolItem icon={Video} label="添加视频" disabled={working || restricted || busy} onClick={() => run(onVideo)} />
+              {onMediaAnalysis && <ToolItem icon={Image} label="识别图片文字" disabled={working || restricted || busy} onClick={() => run(() => onMediaAnalysis('ocr'))} />}
+              {onMediaAnalysis && <ToolItem icon={FileText} label="转写媒体片段" disabled={working || restricted || busy} onClick={() => run(() => onMediaAnalysis('speech'))} />}
               {projectName && <ToolItem icon={FolderOpen} label="项目文件夹" description={projectName} trailing disabled={working || restricted || busy} onClick={() => browse(workspaceRoot)} />}
               {onProjectSources && <ToolItem icon={BookOpen} label="项目资料" trailing disabled={working || restricted || busy} onClick={() => { dismiss(true); onProjectSources(); }} />}
               {onResearch && <ToolItem icon={Globe} label="项目研究" trailing disabled={working || restricted || busy} onClick={() => { dismiss(); onResearch(); }} />}

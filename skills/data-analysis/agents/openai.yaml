@@ -1,0 +1,4 @@
+interface:
+  display_name: "业务数据分析"
+  short_description: "固定粒度与分母，拆解业务变化并用独立汇总路径核对结论"
+  default_prompt: "请使用 $data-analysis，从业务数据计算指标、解释差异和检验假设，给出结论、口径、分组与总计、依据和限制。"

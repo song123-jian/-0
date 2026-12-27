@@ -1,0 +1,4 @@
+interface:
+  default_prompt: "请使用 $pattern-analysis，识别图像的重复、对称与变化规律，给出单元、方向、周期、依据和不确定范围。"
+  short_description: "从图像识别最小重复单元、变换方向与周期，并在新区域检验"
+  display_name: "图案规律与重复单元"

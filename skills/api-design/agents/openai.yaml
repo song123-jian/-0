@@ -1,0 +1,4 @@
+interface:
+  display_name: "接口契约与兼容"
+  short_description: "明确接口参数、空值、错误语义与重试约定，配套兼容示例"
+  default_prompt: "请使用 $api-design，制定或评审 API 的请求、响应、错误和演进方案，给出字段表及成对的请求与响应样例。"

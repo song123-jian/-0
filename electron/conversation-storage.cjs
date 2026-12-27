@@ -1,12 +1,7 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
-const { atomicWrite } = require('./atomic-file.cjs');
-const { gzip, gunzip } = require('node:zlib');
-const { promisify } = require('node:util');
+const { readConversationJson, writeConversationJson } = require('./conversation-json.cjs');
 const { normalizeLibrary, recoverQueuedSteering } = require('./conversations.cjs');
-
-const gzipAsync = promisify(gzip);
-const gunzipAsync = promisify(gunzip);
 
 function conversationFiles(directory) {
   return {
@@ -17,12 +12,13 @@ function conversationFiles(directory) {
 }
 
 async function readLibraryFile(file) {
-  const bytes = await fs.readFile(file);
-  let content;
-  try { content = file.endsWith('.gz') ? await gunzipAsync(bytes) : bytes; }
-  catch { throw new Error('本地聊天压缩文件无法读取；原文件已保留。'); }
-  try { return normalizeLibrary(JSON.parse(content.toString('utf8'))); }
-  catch { throw new Error('本地聊天文件无法读取；原文件已保留。'); }
+  const compressed = file.endsWith('.gz');
+  try { return normalizeLibrary(await readConversationJson(file, { compressed })); }
+  catch (error) {
+    if (error.code === 'ENOENT') throw error;
+    if (compressed && String(error.code || '').startsWith('Z_')) throw new Error('本地聊天压缩文件无法读取，原文件已保留。');
+    throw new Error('本地聊天文件无法读取，原文件已保留。');
+  }
 }
 
 async function readConversationLibrary(directory, { compressed = false, legacyDirectory = null, emptyIfMissing = false, isRequestActive } = {}) {
@@ -46,14 +42,10 @@ async function writeConversationLibrary(directory, library, { compressed = false
   const root = path.resolve(directory);
   const files = conversationFiles(root);
   const safe = normalizeLibrary(library);
-  const serialized = JSON.stringify(safe);
-  const bytes = compressed ? await gzipAsync(Buffer.from(serialized, 'utf8')) : Buffer.from(serialized, 'utf8');
   const target = compressed ? files.gzip : files.json;
-  await atomicWrite(target, bytes);
-  const verified = await readLibraryFile(target);
-  if (JSON.stringify(verified) !== serialized) throw new Error('聊天文件写入后的内容核对失败；原文件已保留。');
+  await writeConversationJson(target, safe, { compressed });
   const cleanupWarning = removeAlternate ? await cleanupConversationAlternate(root, compressed) : '';
-  return { path: target, library: verified, cleanupWarning };
+  return { path: target, library: safe, cleanupWarning };
 }
 
 async function cleanupConversationAlternate(directory, compressed) {

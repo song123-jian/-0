@@ -3,7 +3,7 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { runAgentCommand } = require('./agent-command.cjs');
 const { withFileCommit, withFileCommits } = require('./file-commit.cjs');
-const { readInstructionFile, readDirectoryInstruction } = require('./instruction-context.cjs');
+const { readInstructionFile, readDirectoryInstruction, instructionDirectories } = require('./instruction-context.cjs');
 const { MAX_MOVES, inspectMoves, commitMoves } = require('./project-file-moves.cjs');
 
 const MAX_FILE_BYTES = 2 * 1024 * 1024;
@@ -49,7 +49,15 @@ const AGENT_TOOLS = [
     sandbox_permissions: field('默认 use_default；只有确需沙箱外权限时使用 require_escalated', { enum: ['use_default', 'require_escalated'] }),
     justification: field('require_escalated 时说明必要的具体操作与原因，最多 600 字'),
   }, ['command']),
-  tool('update_plan', '记录本次任务计划和完成状态；这只更新工作记录，不代表已经执行。最多12步，只允许一项进行中。', { steps: { type: 'array', maxItems: 12, items: { type: 'object', properties: { text: field('可验证的步骤'), status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] } }, required: ['text', 'status'], additionalProperties: false } } }, ['steps']),
+  tool('update_plan', '记录本次任务计划和完成状态；这只更新工作记录，不代表已经执行。最多12步，只允许一项进行中。', {
+    steps: { type: 'array', maxItems: 12, items: { type: 'object', properties: { text: field('可验证的步骤'), status: { type: 'string', enum: ['pending', 'in_progress', 'completed'] } }, required: ['text', 'status'], additionalProperties: false } },
+    supplements: { type: 'array', maxItems: 20, items: { type: 'object', properties: {
+      id: field('当前任务已收到的补充编号', { maxLength: 36 }),
+      disposition: field('纳入可定位的计划修改，或核对后无需改计划', { enum: ['applied', 'unchanged'] }),
+      step: field('applied 时填写新建或修改的步骤全文', { maxLength: 300 }),
+      reason: field('unchanged 时填写无需更新的具体原因', { maxLength: 300 }),
+    }, required: ['id', 'disposition'], additionalProperties: false } },
+  }, ['steps']),
 ];
 
 const hash = (data) => crypto.createHash('sha256').update(data).digest('hex');
@@ -75,10 +83,13 @@ function fileDiff(relative, before, after) {
 }
 
 function createAgentTools({ workspaceRoot, readOnly = false, batchReads = false, allowReadOnlyCommands = false, fullAccess = false, allowedPaths = [], allowedTools = null, guard = async () => {}, authorize = async () => {},
-  isDirty = () => false, protectedPaths = [], environment = async () => process.env, onFileChanged = () => {}, commandCapture = action => action(), instructionsPreloaded = [], referenceHome = null, beginMoveRecovery }) {
+  isDirty = () => false, protectedPaths = [], environment = async () => process.env, onFileChanged = () => {}, commandCapture = action => action(), instructionsPreloaded = [], pathRulesFor, referenceHome = null, beginMoveRecovery }) {
   const observed = new Map();
   const ruleKey = p => process.platform === 'win32' ? path.resolve(p).toLowerCase() : path.resolve(p);
-  const deliveredRules = new Map(instructionsPreloaded.map(rule => [ruleKey(rule.path), rule.hash]));
+  const deliveredRules = new Map(instructionsPreloaded.map(rule => [ruleKey(rule.path), { hash: rule.hash }]));
+  const personalRulePaths = new Set(instructionsPreloaded
+    .filter(rule => rule.scope === 'codex-personal' || rule.scope === 'personal')
+    .map(rule => ruleKey(rule.path)));
   const rootPromise = fs.realpath(workspaceRoot);
   const configuredRoot = path.resolve(workspaceRoot);
   const scopes = allowedPaths.map((value) => path.relative(configuredRoot, path.resolve(configuredRoot, value)));
@@ -132,23 +143,68 @@ function createAgentTools({ workspaceRoot, readOnly = false, batchReads = false,
     const data = await fs.readFile(target); if (data.length > MAX_FILE_BYTES) throw new Error('文件在读取期间超过大小限制。');
     return { data, content: textContent(data), hash: hash(data) };
   }
-  async function instructions(target) {
+  async function prepareSkillTool(context) {
+    const check = context.skillCheck;
+    if (!check?.files?.length) return null;
+    const inspect = async (authorizeFiles) => {
+      for (const relative of check.files) {
+        await guard(); context.signal?.throwIfAborted();
+        const item = await resolve(movePath(relative), true, false, '技能前置文件', true).catch(error => {
+          throw new Error(`技能前置检查无法访问 ${relative}。`, { cause: error });
+        });
+        if (authorizeFiles) await authorize('file-read', { path: item.target }, context);
+        await guard(); context.signal?.throwIfAborted();
+        try {
+          const current = await resolve(relative, false, false, '技能前置文件', true);
+          if (current.target !== item.target || !(await fs.lstat(current.target)).isFile()) throw new Error('不是普通文件');
+        } catch (error) {
+          throw new Error(`技能前置检查缺少可访问的普通文件 ${relative}。该操作未执行。`, { cause: error });
+        }
+      }
+    };
+    await inspect(true);
+    return {
+      async recheck() { await check.assertCurrent?.(context.signal); await inspect(false); },
+      receipt: `已核对技能前置文件 ${check.files.join('、')}`,
+    };
+  }
+  async function instructions(target, toolBatch, directoryTarget = false) {
     const root = await rootPromise; const result = [];
-    let directory = path.dirname(target); const dirs = [];
+    const needsReview = (file, hash) => {
+      const previous = deliveredRules.get(ruleKey(file));
+      // Calls in a single model reply cannot review each other's tool results.
+      return previous?.hash !== hash || (toolBatch !== undefined && previous.toolBatch === toolBatch);
+    };
     const boundary = inside(root, target) || !unrestricted ? root : path.parse(target).root;
-    while (inside(boundary, directory)) { dirs.unshift(directory); if (directory === boundary) break; directory = path.dirname(directory); }
+    const dirs = instructionDirectories(boundary, directoryTarget ? target : path.dirname(target));
+    const pathRules = inside(root, target) && pathRulesFor ? await pathRulesFor(target) : [];
     for (const dir of dirs) {
       try {
         const value = await readDirectoryInstruction(dir);
-        if (!value || ruleKey(value.path) === ruleKey(target)) continue;
-        const item = await resolve(value.path, false, true);
-        if (deliveredRules.get(ruleKey(item.target)) !== value.hash) result.push({ path: item.relative, content: value.content, hash: value.hash, truncated: false });
+        if (value && !personalRulePaths.has(ruleKey(value.path)) && ruleKey(value.path) !== ruleKey(target)) {
+          const item = await resolve(value.path, false, true);
+          if (needsReview(item.target, value.hash)) result.push({ path: item.relative, content: value.content, hash: value.hash, truncated: false });
+        }
       } catch (error) { if (error.code !== 'ENOENT') throw error; }
+      if (ruleKey(dir) === ruleKey(root)) for (const rule of pathRules) {
+        if (needsReview(rule.path, rule.hash)) result.push({ path: path.relative(root, rule.path).replaceAll(path.sep, '/'),
+          content: rule.content, hash: rule.hash, truncated: false, scope: 'path', matched: rule.matched, paths: rule.paths, exclude: rule.exclude });
+      }
     }
-    for (const rule of result) deliveredRules.set(ruleKey(path.resolve(root, rule.path)), rule.hash);
     return result;
   }
-  function rulesFirst(rules) { return { ok: false, requires_instruction_review: true, instructions: rules, error: '发现新的或已变化的目录 AGENTS.md，尚未执行此操作。先按这些指引核对当前方案，再提交操作。', activity: { title: '已加载目录规则 · 原操作未执行', detail: rules.map(rule => rule.path).join('、') } }; }
+  async function rememberRuleOutput(rules, toolBatch) {
+    if (!rules.length) return;
+    const root = await rootPromise;
+    for (const rule of rules) deliveredRules.set(ruleKey(path.resolve(root, rule.path)), { hash: rule.hash, toolBatch });
+  }
+  async function rulesFirst(rules, toolBatch) {
+    const unique = [...new Map(rules.map(rule => [ruleKey(rule.path), rule])).values()];
+    await rememberRuleOutput(unique, toolBatch);
+    return { ok: false, requires_instruction_review: true, instructions: unique,
+      error: '发现尚未核对的 AGENTS.md 或路径规则，本次操作未执行。请在读取规则后重新提交。',
+      activity: { title: '已加载目录规则 · 原操作未执行', detail: unique.map(rule => rule.path).join('、') } };
+  }
   const progressTarget = (item) => item.relative === '.' ? '项目目录' : path.basename(item.target);
   function resolveMovePath(value, allowMissing) {
     return resolve(movePath(value), allowMissing, false, allowMissing ? '目标文件' : '源文件', true);
@@ -162,6 +218,7 @@ function createAgentTools({ workspaceRoot, readOnly = false, batchReads = false,
     const check = async () => {
       await guard();
       if (context.signal?.aborted) throw Error('任务已停止。');
+      if (apply && pathRulesFor) await pathRulesFor(await rootPromise);
     };
     const moves = [];
     const rules = [];
@@ -173,10 +230,10 @@ function createAgentTools({ workspaceRoot, readOnly = false, batchReads = false,
       }
       const from = await resolveMovePath(move.from, false);
       const to = await resolveMovePath(move.to, true);
-      rules.push(...await instructions(from.target), ...await instructions(to.target));
+      rules.push(...await instructions(from.target, context.toolBatch), ...await instructions(to.target, context.toolBatch));
       moves.push({ from, to, expectedHash: move.expected_hash });
     }
-    if (rules.length) return rulesFirst(rules);
+    if (rules.length) return rulesFirst(rules, context.toolBatch);
     const targets = moves.flatMap(({ from, to }) => [from.target, to.target]);
     for (const target of targets) {
       await check();
@@ -207,7 +264,9 @@ function createAgentTools({ workspaceRoot, readOnly = false, batchReads = false,
   async function save(args, edit, context) {
     if (readOnly) throw new Error('规划模式只读，不能写文件。');
     const item = await resolve(args.path, !edit);
-    const rules = await instructions(item.target); if (rules.length) return rulesFirst(rules);
+    const rules = await instructions(item.target, context.toolBatch);
+    if (rules.length) return rulesFirst(rules, context.toolBatch);
+    const skillGate = await prepareSkillTool(context);
     await authorize('file-write', { path: item.target }, context);
     await guard(); if (context.signal?.aborted) throw new Error('任务已停止。');
     context.onProgress?.({ progressTarget: progressTarget(item) });
@@ -227,13 +286,16 @@ function createAgentTools({ workspaceRoot, readOnly = false, batchReads = false,
     if (typeof content !== 'string' || content.includes('\0') || Buffer.byteLength(content, 'utf8') > MAX_FILE_BYTES) throw new Error('写入内容必须是 2 MB 以内的文本。');
     content = content.replace(/^\uFEFF/, '');
     const data = Buffer.from(content, 'utf8'); const temporary = item.target + '.scodex-' + crypto.randomUUID() + '.tmp';
+    await skillGate?.recheck();
     await fs.mkdir(path.dirname(item.target), { recursive: true });
     return withFileCommit(item.target, async () => {
     try {
       await fs.writeFile(temporary, data, { flag: 'wx' });
       await guard(); if (context.signal?.aborted) throw new Error('任务已停止。');
+      if (inside(item.root, item.target)) await pathRulesFor?.(item.target);
       const fresh = await resolve(args.path, true);
       if (fresh.target !== item.target || isDirty(item.target)) throw new Error('编辑状态或路径已变化，未覆盖文件。');
+      await skillGate?.recheck();
       let current; try { current = await fs.readFile(item.target); } catch (error) { if (error.code !== 'ENOENT') throw error; }
       if (original ? !current || hash(current) !== original.hash : Boolean(current)) throw new Error('写入前文件被其他程序修改，未覆盖原文件。');
       if (original) await fs.rename(temporary, item.target);
@@ -242,7 +304,8 @@ function createAgentTools({ workspaceRoot, readOnly = false, batchReads = false,
       if (savedHash !== hash(data)) throw new Error('写入后文件发生变化，请重新读取检查。');
       observed.set(item.target, savedHash); onFileChanged(item.target);
       return { ok: true, path: item.relative, hash: savedHash, bytes: data.length,
-        activity: { title: TITLES[edit ? 'edit_file' : 'write_file'], path: item.target, detail: item.relative, diff: fileDiff(item.relative, original?.content || '', content), output: `${data.length} 字节 · 已写入并回读校验` } };
+        activity: { title: TITLES[edit ? 'edit_file' : 'write_file'], path: item.target, detail: item.relative, diff: fileDiff(item.relative, original?.content || '', content),
+          output: [`${data.length} 字节 · 已写入并回读校验`, skillGate?.receipt].filter(Boolean).join('\n') } };
     } finally { await fs.rm(temporary, { force: true }).catch(() => {}); }
     });
   }
@@ -330,7 +393,9 @@ function createAgentTools({ workspaceRoot, readOnly = false, batchReads = false,
       if (readOnly && !allowReadOnlyCommands) throw new Error('规划模式不能执行命令。');
       if (!(await fs.stat(item.target)).isDirectory()) throw new Error('命令目录不是文件夹。');
       if (typeof args.command !== 'string' || !args.command.trim() || args.command.length > 16_000 || args.command.includes('\0')) throw new Error('命令必须为 1–16000 个字符。');
-      const rules = await instructions(path.join(item.target, '__scodex_command__')); if (rules.length) return rulesFirst(rules);
+      const rules = await instructions(item.target, context.toolBatch, true);
+      if (rules.length) return rulesFirst(rules, context.toolBatch);
+      const skillGate = await prepareSkillTool(context);
       const authorization = await authorize('agent-command', { path: item.target, command: args.command,
         sandboxPermissions: args.sandbox_permissions, justification: args.justification }, context);
       await guard(); if (context.signal?.aborted) throw new Error('任务已停止。');
@@ -338,6 +403,8 @@ function createAgentTools({ workspaceRoot, readOnly = false, batchReads = false,
       const commandEnvironment = await environment();
       const result = await commandCapture(async () => {
         await guard(); if (context.signal?.aborted) throw new Error('任务已停止。');
+        if (inside(item.root, item.target)) await pathRulesFor?.(item.target);
+        await skillGate?.recheck();
         context.onProgress?.({ title: TITLES[name], detail: args.command, path: item.target });
         if (readOnly && !authorization?.sandbox && authorization?.escalated !== true) throw new Error('只读命令缺少沙箱授权。');
         authorization?.beforeRun?.();
@@ -346,7 +413,7 @@ function createAgentTools({ workspaceRoot, readOnly = false, batchReads = false,
       }, context);
       const { trackedWritePaths, ...commandResult } = result;
       return { ...commandResult, activity: {
-        title: TITLES[name], detail: args.command, path: item.target, output: result.output,
+        title: TITLES[name], detail: args.command, path: item.target, output: [result.output, skillGate?.receipt].filter(Boolean).join('\n'),
         exitCode: result.exitCode, truncated: result.truncated,
         ...(trackedWritePaths?.length ? { trackedWritePaths } : {}),
         ...(result.errorCode ? { errorCode: result.errorCode } : {}),
@@ -370,7 +437,10 @@ function createAgentTools({ workspaceRoot, readOnly = false, batchReads = false,
     }
     if (name === 'read_file') {
       const value = await read(item.target); observed.set(item.target, value.hash);
-      return textReadResult(item, value, args, await instructions(item.target));
+      const rules = await instructions(item.target, context.toolBatch);
+      const result = textReadResult(item, value, args, rules);
+      await rememberRuleOutput(rules, context.toolBatch);
+      return result;
     }
     if (searching) {
       const queue = [{ target: item.target, depth: 0 }]; const matches = []; let visited = 0; let truncated = false;

@@ -42,6 +42,22 @@ test('tracked command writes retain only bounded safe relative paths after save 
   assert.deepEqual(normalizeLibrary(JSON.parse(JSON.stringify(saved))), saved);
 });
 
+test('deferred failure routes retain their task and step identity after save and reload', () => {
+  const proposalVersion = 'a'.repeat(64);
+  const chat = { ...createConversation(), messages: [{ role: 'assistant', content: '相同失败路线已停止。', operations: [{
+    id: 'operation-1', name: 'write_file', status: 'deferred', deferredReason: 'failure-route-stopped',
+    taskId: 'task-123', stepId: 'step-7', proposalVersion,
+  }] }] };
+  const saved = normalizeLibrary({ activeId: chat.id, conversations: [chat] });
+  const operation = saved.conversations[0].messages[0].operations[0];
+  assert.equal(operation.id, 'operation-1');
+  assert.equal(operation.deferredReason, 'failure-route-stopped');
+  assert.equal(operation.taskId, 'task-123');
+  assert.equal(operation.stepId, 'step-7');
+  assert.equal(operation.proposalVersion, proposalVersion);
+  assert.deepEqual(normalizeLibrary(JSON.parse(JSON.stringify(saved))), saved);
+});
+
 test('new replies keep their actual completion time and old or active replies gain no guessed timestamp', () => {
   const finishedAt = '2026-11-27T14:07:02.000Z';
   const saved = normalizeLibrary([

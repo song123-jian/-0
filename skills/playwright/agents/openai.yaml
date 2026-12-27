@@ -1,0 +1,4 @@
+interface:
+  display_name: "浏览器真实流程验收"
+  short_description: "通过已提供的浏览器入口或项目 Playwright CLI 验证真实页面流程"
+  default_prompt: "请使用 $playwright，通过已提供的浏览器入口或项目 Playwright CLI 验证真实页面流程，核对最终页面、状态变化与必要的刷新后结果。"

@@ -1,17 +1,18 @@
 export const callFailureLabels = {
   credentials: '服务授权', 'rate-limit': '配额或限流', endpoint: '接口或模型未找到', proxy: '独立代理',
-  'stream-interrupted': '响应流中断', 'response-service': '服务返回错误',
+  'stream-interrupted': '响应流中断', 'response-service': '服务返回错误', quota: '服务额度不足',
   connection: '连接未建立', 'unknown-delivery': '送达或完成状态未知', rejected: '服务拒绝请求', 'response-format': '兼容响应格式无效', request: '请求未完成',
 };
 
 export function recoveryDetails(row) {
   const result = { completed: '已完成', incomplete: '响应未完成', 'not-sent': '确认未发出', rejected: '已拒绝', unknown: '结果未确认' };
-  const reason = { 'budget-exhausted': '额度用尽', disabled: '未启用重连', cancelled: '已取消', deadline: '达到时限', 'retry-unsafe': '无法安全重发', 'circuit-open': '线路熔断' };
-  return [result[row.requestResult], row.networkErrorCode,
+  const reason = { 'budget-exhausted': '额度用尽', disabled: '未启用重连', cancelled: '已取消', deadline: '达到时限', 'wait-limit': '超过最大重连等待', 'retry-unsafe': '无法安全重发', 'non-retryable': '需要处理具体错误', 'circuit-open': '线路熔断' };
+  return [result[row.requestResult], row.serviceErrorCode, row.networkErrorCode,
     typeof row.responseHeadersReceived === 'boolean' && (row.responseHeadersReceived ? '已收响应头' : '未收响应头'),
     Number.isFinite(row.lastProgressMs) && '最后有效进度 ' + row.lastProgressMs + ' ms',
     Number.isFinite(row.lastChunkMs) && '最后数据 ' + row.lastChunkMs + ' ms',
-    Number.isFinite(row.retryIndex) && '重连额度 ' + row.retryIndex + '/' + row.retryLimit,
+    Number.isFinite(row.retriesStarted) && '已发起重试 ' + row.retriesStarted + '/' + row.retryLimit,
+    Number.isFinite(row.retryIndex) && '已占用重连额度 ' + row.retryIndex + '/' + row.retryLimit,
     reason[row.recoveryStopReason]].filter(Boolean).join(' · ');
 }
 

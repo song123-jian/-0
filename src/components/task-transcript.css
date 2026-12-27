@@ -1,0 +1,113 @@
+.transcript-flow {
+  display: flex;
+  flex-direction: column;
+  align-items: stretch;
+  gap: 10px;
+  min-width: 0;
+}
+.transcript-flow:empty { display: none; }
+.transcript-flow .user-message { margin-block: 8px; }
+.transcript-activity-summary {
+  display: inline-flex;
+  align-items: flex-start;
+  align-self: flex-start;
+  gap: 7px;
+  max-width: 100%;
+  padding: 2px 0;
+  border: 0;
+  background: transparent;
+  color: var(--chat-secondary, var(--muted));
+  font: inherit;
+  font-size: .88em;
+  text-align: left;
+  overflow-wrap: anywhere;
+  cursor: pointer;
+}
+.transcript-activity-summary svg { flex: none; margin-top: 2px; }
+.transcript-activity-summary:hover { color: var(--ink); }
+.transcript-activity-summary:focus-visible, .transcript-plan > summary:focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 3px;
+}
+.transcript-plan { margin: 8px 0; color: var(--chat-secondary, var(--muted)); font-size: .88em; }
+.transcript-plan > summary { cursor: pointer; }
+.transcript-plan li { margin-block: 4px; overflow-wrap: anywhere; }
+.transcript-plan li span { margin-inline-end: 8px; }
+.transcript-process { margin-top: 10px; }
+.transcript-process .assistant-activity-body { gap: 8px; }
+.process-overview {
+  display: grid;
+  gap: 6px;
+  margin: 0;
+  padding: 8px 10px;
+  border-inline-start: 2px solid var(--activity-rule);
+}
+.process-overview-row {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 10px;
+  align-items: baseline;
+}
+.process-overview-row dt { color: var(--chat-secondary, var(--muted)); }
+.process-overview-row dd {
+  margin: 0;
+  min-width: 0;
+  color: var(--ink);
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 0 10px;
+  overflow-wrap: anywhere;
+}
+.process-overview-actions, .process-record-controls, .process-record-controls label, .process-record-state {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+}
+.process-overview-actions > button { display: inline-flex; align-items: center; gap: 2px; }
+.process-records { min-width: 0; display: grid; gap: 7px; }
+.process-record-controls { justify-content: space-between; }
+.process-record-controls label { min-width: 0; }
+.process-record-controls select {
+  max-inline-size: min(220px, 100%);
+  min-inline-size: 0;
+  padding: 3px 6px;
+  border: 1px solid var(--activity-rule);
+  border-radius: 5px;
+  background: var(--paper);
+  color: var(--ink);
+  font: inherit;
+}
+.process-record-scroll {
+  min-width: 0;
+  max-block-size: min(38vh, 24rem);
+  overflow: auto;
+  overscroll-behavior: contain;
+  scrollbar-gutter: stable;
+  border: 1px solid var(--activity-rule);
+  border-radius: 7px;
+  padding: 3px 6px;
+}
+.process-record {
+  min-width: 0;
+  padding: 1px 4px;
+  border-radius: 4px;
+}
+.process-record[data-selected] { background: var(--activity-surface); }
+.process-record[data-process-state] { display: grid; grid-template-columns: minmax(0, 1fr) auto; align-items: start; }
+.process-record-main { min-width: 0; }
+.process-record-state { font-size: .92em; padding-block-start: 6px; justify-content: end; }
+.process-record:is([data-process-state="failed"], [data-process-state="unknown"]) .process-record-state { color: var(--transcript-warning); }
+.process-record-empty { margin: 5px; }
+.process-record-warning { margin: 4px 0 0; color: var(--transcript-warning); font-size: .88em; overflow-wrap: anywhere; }
+.transcript-process summary:focus-visible, .transcript-process .text-tool:focus-visible,
+.process-record-scroll:focus-visible, .process-record:focus-visible, .process-record-controls select:focus-visible,
+.transcript-report-anchor:focus-visible { outline: 2px solid var(--accent); outline-offset: 1px; }
+@media (max-width: 540px) {
+  .process-record[data-process-state] { grid-template-columns: minmax(0, 1fr); }
+  .process-record-state { justify-content: start; padding-block: 0 3px; }
+}
+.steering-message-status { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.steering-plan-status { overflow-wrap: anywhere; }
+.steering-plan-status[data-plan-state="applied"] { color: var(--ink); }

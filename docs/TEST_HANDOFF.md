@@ -1,5 +1,495 @@
 # Scodex 测试交接
 
+<a id="git-source-sync-20261227"></a>
+## GitHub 源码同步验收（2026-12-27，1.3.243）
+
+在 Windows x64、Node.js 24.11.0、Vite 7.3.7、Electron 45.0.0 上从暂存源码检出隔离快照。复用与锁文件相符的 npm 依赖，界面使用独立资料、回环站点和模型夹具。实时工作区的后续并行变更未混入受测快照。
+
+| 范围 | 实测结果与边界 |
+| --- | --- |
+| 模块测试 | 15 个模块，83 通过、0 失败、0 跳过。覆盖存储、备份、浏览器、工作区保存、构建配置等。见[定向日志](../release/verification/git-source-sync-20261227T132049Z-b4fc3cf/focused-tests.log)。 |
+| 启动与构建 | 初次启动在 `verification-report.cjs` 默认导入失败，界面停在启动页。补齐清单后浏览器运行时错误为空，并通过[渲染器构建](../release/verification/git-source-sync-20261227T132049Z-b4fc3cf/renderer-build.log)。复测沿用实际 Electron 源码入口和独立回环 Vite 端口。 |
+| 浏览器实测 | 手动分享、撤回权限、回到原任务、只保存一次，以及 AI 交给用户登录后继续原任务和标签均通过。程序正常退出。仅用合成凭据与本机服务。见[界面回执](../release/verification/git-source-sync-20261227T132049Z-b4fc3cf/browser-handoff-passed.json)。 |
+| 文件与 Git | 对照暂存路径、大小、常见凭据模式及 1,419 项忽略资源的实际字节。远端分支、完整路径集合、模式和 blob 标识以[本机回读](../release/verification/git-source-sync-20261227T132049Z-b4fc3cf/git-result.json)记录为准。 |
+
+先前 LA-3 全量回归覆盖当时的快照。同步快照与旧回执存在变动，本轮按上表补验。未运行真实外部账号、重跑 8 GiB 压测、构建正式候选或验收正式安装入口。
+
+[项目交接](HANDOFF.md#git-source-sync-20261227)
+
+<a id="context-steering-resume-1-3-245"></a>
+## 自动压缩、运行中补充与断流续接验收（1.3.245，已通过）
+
+对象为 Windows x64 [正式程序](../release/formal-1.3.245-context-steering-resume-final/win-unpacked/Scodex.exe)，运行版本 1.3.245，产品版本 1.3.245.0。所有正式验收均核对实际 EXE、应用归档指纹和隔离资料路径。桌面与开始菜单使用正式快捷方式的同字节副本，经 Windows Shell 启动，只在测试副本中指定隔离参数。
+
+| 证据 | 实际结果 |
+| --- | --- |
+| [定向测试](../release/verification/context-steering-resume-1.3.245-final-20261227/focused-tests-final.log) | 211 通过、0 失败、0 跳过。覆盖摘要时限、百万级合成边界及超出 169 tokens 的旧历史、受保护内容超限、补充回执关联、续接和断流。旧测试报告保留，复验补齐了显式 5 次重连配置及计划回执的验证条件。 |
+| [预算面板](../release/verification/context-steering-resume-1.3.245-final-20261227/budget/context-budget-ui.json)与[独立续接](../release/verification/context-steering-resume-1.3.245-final-20261227/candidate-resume.json) | 12 项界面检查与独立 RT-RESUME 通过。包括手动入口移除、只估算草稿文字且附件单列、预算口径一致、边界零发送、视口和主题、失败后的继续入口。 |
+| [同一任务联合回环](../release/verification/context-steering-resume-1.3.245-final-20261227/candidate-joint-loopback-final.json) | 摘要流尚未结束时主请求完成实际写入，约 45 秒无进展时关闭摘要流。补充在服务响应头前已有唯一记录，首段正文到达时才确认受理。HTTP 200 流内上游重置未自动重发。重启后双击继续只产生一个运行，沿用原回复及任务，补充进入同一计划。已完成写入保留，未完整调用零执行。 |
+| [真实主模型](../release/verification/context-steering-resume-1.3.245-final-20261227/candidate-joint-real.json) | 采用 12,000 tokens 配置窗口和 512 输出预留。实际模型生成两批摘要且答对隔离代号，后续只发一次主请求并复用摘要。主请求纯输入分别为 1,117 与 1,144 tokens。早期仅复制加密配置的两次尝试均未出站，最终由同一 Windows 用户的程序从受保护配置正常加载凭据，未导出明文，临时资料已清理。 |
+| [桌面入口](../release/verification/context-steering-resume-1.3.245-final-20261227/formal-desktop-joint.json)和[开始菜单](../release/verification/context-steering-resume-1.3.245-final-20261227/formal-menu-joint.json) | 两个入口各通过同一任务的 4 项联合检查，各正常退出 3 次。正式包逐项核对 2,734 个组件。 |
+| [清理及复验](../release/verification/context-steering-resume-1.3.245-final-20261227/retirement-readback.json) | 两个旧程序目录核实已移除。旧程序移出后，[新版双入口](../release/verification/context-steering-resume-1.3.245-final-20261227/post-detach-current.json)与[断流流程](../release/verification/context-steering-resume-1.3.245-final-20261227/post-detach-resume.json)通过，移除后再核对入口和关键组件指纹。8,405 项资料及两份配置无差异。 |
+
+线上只测试了合成资料和缩小的容量窗口。故障时序及百万级边界使用本机回环和定向测试。未在原会话或真实模型上测试百万级容量，不据此推断上游容量。未访问 Supabase。
+
+[项目交接](HANDOFF.md#context-steering-resume-1-3-245) · [预算面板截图](../release/verification/context-steering-resume-1.3.245-final-20261227/budget/context-budget-ui.png) · [最终资料核对](../release/verification/context-steering-resume-1.3.245-final-20261227/protected-data-delivered.json)
+
+<a id="formal-context-recovery-1-3-244"></a>
+## 上下文修复正式验收（1.3.244，已通过）
+
+历史验收对象为 Windows x64 的 1.3.244 程序。该程序已按本轮要求清理，现有结果见[新版正式验收](#context-steering-resume-1-3-245)。运行态 1.3.244，Windows 产品版本 1.3.244.0。Windows Shell 从桌面及开始菜单实际快捷方式的同字节副本启动，只替换副本中的验收参数，实测 profile、项目和 Scodex 配置路径均独立，模型使用本机回环服务。模型凭据由合成测试提供。
+
+| 证据 | 结果 |
+| --- | --- |
+| 定向与构建 | [定向测试](../release/verification/context-recovery-1.3.244-20261227/focused-tests.log) 160 通过、0 失败、0 跳过。旧文件读取差额样本为 829,669 / 829,500 tokens，摘要可用或需旧记录节选时主请求均恰好一次。受保护输入超限时主请求为 0。Vite 和 Electron Builder 已构建完整组件。 |
+| 候选与正式入口 | [候选](../release/verification/context-recovery-1.3.244-20261227/candidate-receipt/context-budget-ui.json) 12 项通过。[桌面](../release/verification/context-recovery-1.3.244-20261227/formal-desktop/context-budget-ui.json)和[开始菜单](../release/verification/context-recovery-1.3.244-20261227/formal-menu/context-budget-ui.json)各 12 项通过，各实启和正常退出 5 次。回读实际 EXE、ASAR、隔离资料及快捷方式源哈希。 |
+| 自动压缩与续接 | 正式桌面旧历史样本由 891,910 降至 63,037 输入 tokens，主请求恰好 1 次。重开后复用摘要，启动时未重发。摘要失败保留原记录，取消摘要关闭连接且未写入新摘要。原任务续接仍归类系统提示词。 |
+| 数据与界面 | 正式桌面受保护样本中，面板、错误和诊断均为 892,820 / 829,500 tokens，超出 63,320，主请求 0 次。预算面板「上下文压缩额度」紧跟「输出预留」。草稿文字估算和附件单列、键盘、深色、窄窗和缩放通过。手动入口和旧命令没有发起压缩请求。 |
+| 完整组件与资料 | [最终清单](../release/verification/context-recovery-1.3.244-20261227/formal-components.json)核对 2,734 项，与候选字节一致。与 1.3.243 相比保留 2,731 项外部组件，3 项变化对应版本 EXE、ASAR 和离线清单。[资料比较](../release/verification/context-recovery-1.3.244-20261227/protected-data-delta.json)记录 8,403 项文件及两份项目规则和配置保持。 |
+| 回退和清理 | [回退实启](../release/verification/context-recovery-1.3.244-20261227/rollback-launch.json)两次通过，旧组件 2,734 项逐一复核。四个本轮临时目录已删除并回读，两个正式功能夹具和回环服务均已结束。详见[清理记录](../release/verification/context-recovery-1.3.244-20261227/qa-cleanup.json)。 |
+
+使用合成对话完成真实桌面操作和请求计数。未使用真实服务、未重跑截图中的原会话。真实服务容量和摘要质量尚未完成验证。
+
+[项目交接](HANDOFF.md#formal-context-recovery-1-3-244) · [正式桌面验收截图](../release/verification/context-recovery-1.3.244-20261227/formal-desktop/context-budget-ui.png) · [入口最终回读](../release/verification/context-recovery-1.3.244-20261227/delivery-readback.json)
+
+<a id="launch-audit-steps-1-2"></a>
+## 上线审查第 1、2 步验收（源码 1.3.243）
+
+对象为 main 的 2038548 及本轮工作树增量，Node v24.11.0。UI 验收通过 Windows x64 Electron 从源码及独立 Vite 渲染产物启动。测试使用独立 profile、工作区、home 和合成资料。原生文件选择框使用固定的隔离路径替身。没有使用真实模型凭据、外部业务账号或正式用户资料。
+
+| 范围 | 证据与结果 |
+| --- | --- |
+| 静态核对 | [源码清单](../release/verification/launch-audit-steps-1-2-20261227/source-input.json)记录 855 项，784 个 JS 类文件及 20 个 PowerShell 脚本通过语法检查。14 个旧脚本的缺失引用单列。语法通过不等于逐文件语义审查。 |
+| LA-2 最终定向 | [32 文件日志](../release/verification/launch-audit-steps-1-2-20261227/focused-tests-final.log)为 490 通过、0 失败、1 跳过。跳过的是当前机器具备 Windows ProcessContainer 时不适用的不可用分支。[输入指纹](../release/verification/launch-audit-steps-1-2-20261227/focused-tests-final-inputs.json)在运行期间无变化。先前旧用例把送达未确认的补充判成未使用，按保留原文和禁止自动重发的行为修正后复跑通过。 |
+| 并行输入复查 | 清单之后仅三个测试输入发生变化。用当时最新的模型恢复、压缩与补充测试文件复跑，[补验日志](../release/verification/launch-audit-steps-1-2-20261227/concurrent-input-recheck-f97cf934.log)为 71 通过、0 失败、0 跳过。与前一批有重叠，结果分别记录。收尾核对两批有效输入无进一步变化。 |
+| LA-2 隔离桌面 | [主回执](../release/verification/launch-audit-steps-1-2-20261227/desktop-source-4.json)7 项通过，正常退出两次。实际保存和回读 CSV、XLSX，外部修改保留，副本可重新打开，拒绝工作区外与只读写入。备份导入导出、重复导入、坏文件、超过 500 MB 拒绝和重开回读通过。经实际 IPC 保存合法定时并拒绝不存在的时刻，重开后定时和归档均可回读。早期桌面回执保留，最终以落盘和界面回读为准。 |
+| LA-2 TSV 补验 | [TSV 回执](../release/verification/launch-audit-steps-1-2-20261227/desktop-source-tsv.json)通过独立启动和 1 条业务检查。两列数据正常分列，修改落盘，外部更新后原文件保持，另存副本保留原第二列且可重开。退出码为 0。 |
+| 正式入口 | [静态回读](../release/verification/launch-audit-steps-1-2-20261227/final-readback.json)确认 1.3.244 的 EXE 和 ASAR 仍匹配历史回执。首次回读两个快捷方式均匹配。收尾期间开始菜单转向另一项任务的 1.3.245.0，桌面当时仍为 1.3.244.0。本轮未实启这两个正式入口。[ASAR 对照](../release/verification/launch-audit-steps-1-2-20261227/formal-package-scope.json)核对两个包共 14 个文件实例，所查三条修复尚未进入这两个包。 |
+
+上表为原阶段证据。各次隔离 profile 和合成资料目录已确认不在原位置。证据目录保留，未测算释放空间。后续仅实施 LA-3，容量验收按用户更新为 8 GiB。
+
+### LA-3 全量审查与设备存储
+
+实际测试对象为源码 1.3.243、Node 24.11.0、Electron 45.0.0 和独立资料目录。文件选择对话框使用隔离路径，界面、IPC、Git、SQLite 和文件读写均经实际程序。源码与正式入口的边界见[项目交接](HANDOFF.md#launch-audit-steps-1-2)。
+
+| 事项 | 实际结果与证据 |
+| --- | --- |
+| 逐文件静态核对 | [最终清单](../release/verification/launch-audit-full-LA3/source-review-1798376178033.json)记录 865 项，850 项通过对应解析，15 项仅列入清单。14 个缺失的静态引用均属旧 CLI/TUI 测试。当前 `test:release` 静态链路无缺失引用。[接口与随附资料核对](../release/verification/launch-audit-full-LA3/audit-ipc-and-assets-1798376370385.json)核对 291 个 IPC 请求通道以及 1,192 份随附技能资源，所查注册和文件指纹均匹配。静态结果不证明逐文件语义和全部业务流程。 |
+| 设备存储桌面 | [布局回执](../release/verification/launch-audit-full-LA3/backup-layout-1798375232802.json)核对设置总数仍为 22，只有一个「设备存储」。区块顺序、用量刷新、真实 Git 工作树创建、旧聊天归档恢复及草稿回读通过。深色、窄窗和缩放通过。[实际页面](../release/verification/launch-audit-full-LA3/device-storage-layout-1798375232802.png)。 |
+| 备份保护 | [69 项定向测试](../release/verification/launch-audit-full-LA3/final-storage-focused.log)通过。[桌面旧快照测试](../release/verification/launch-audit-full-LA3/backup-stale-1798374572152.json)拒绝确认时覆盖新记录。归档事务测试覆盖坏格式、源文件变化、重复导入和导出数量限制。 |
+| 最终容量复验 | [8 GiB 回执](../release/verification/launch-audit-full-LA3/backup-capacity8-1798375271708.json)使用实际写入的 8,589,934,592 字节、512 个对话和 1,024 条消息。预览、导入、分页、快速改词的正文搜索、去重、导出及重开回读均通过。导出后逐条读回 513 个对话，超过上限 1 字节被拒绝。主进程峰值工作集约 1.62 GiB。[499 MiB 复验](../release/verification/launch-audit-full-LA3/backup-capacity499-1798375245302.json)额外验证原归档副本删除失败时保留聊天、重开仍隐藏旧副本、解除故障后正确删除。 |
+| 真实服务 | [模型回执](../release/verification/launch-audit-full-LA3/backup-service-1798374934392.json)在隔离资料启用同源子路由，通过设备存储的子智能体入口完成真实模型任务。退出重开可读回，来源配置和 Windows 保护凭据保持原样。[全量模块日志](../release/verification/launch-audit-full-LA3/full-regression-final-1798376041489.log)记录实际团队服务 CLI、HTTP、成果两版、权限撤回和服务重启持久化。 |
+| 全量回归 | [最终日志](../release/verification/launch-audit-full-LA3/full-regression-final-1798376041489.log)及[输入回执](../release/verification/launch-audit-full-LA3/full-regression-final-1798376041489.json)使用同一 CLI 0.167.0-alpha.4.1，199 个测试模块，1,844 通过、0 失败、5 跳过。跳过项为当前机器不适用的 ProcessContainer 分支、两项需创建 Windows 文件符号链接、两项缺少旧启动器。通过的全量复验覆盖首次补充回环失败和并行浏览器修改引起的断言失败。861 项已捕获的输入在测试期间未变化。[发布入口桌面回归](../release/verification/launch-audit-full-LA3/release-skill-folder-ui-final-1798376144779.log)在源码和回环模型环境通过。 |
+| 回退演练 | [通过回执](../release/verification/launch-audit-full-LA3/backup-rollback-1798375838606.json)用实际 1.3.245.0 EXE 和 34 MiB 合成备份。新版导入后，旧版正常显示普通聊天并经界面保存草稿，旧版不能显示独立归档但归档文件指纹保持。重开源码版后读回旧版草稿及归档正文，三个进程正常退出，正式 EXE 和 ASAR 指纹保持。首次通过 IPC 在界面外插入聊天的回读未通过，证据保留。通过的复验走旧版真实保存链路。 |
+
+[最终入口与清理回读](../release/verification/launch-audit-full-LA3/la3-final-readback-1798376444892.json)确认本轮隔离资料目录已移除，正式快捷方式仍指向 1.3.245.0。正式候选、发行签名、真实 Supabase 等外部业务和全部界面功能尚未验收。
+
+<a id="auto-context-recovery-20261227"></a>
+## 旧历史自动压缩与预算统一（2026-12-27，源码 1.3.243）
+
+对象是 `2038548` 基线及本轮增量。实际入口为依赖目录中的 Windows x64 Electron 加载源码和 [隔离渲染器](../release/verification/context-auto-20261227-source/final/renderer-layout/index.html)。使用独立 settings、profile、workspace 和回环服务。真实模型服务、截图中的会话、正式安装和公网数据均未进入测试。详见[项目交接](HANDOFF.md#auto-context-recovery-20261227)。
+
+| 验收对象 | 结果和证据 |
+| --- | --- |
+| CTX-1 原差额复现 | 固定纯输入 `829,669 / 829,500`，仅超出 169。长旧文件读取可摘要或在摘要失败时被节选，随后主请求恰好发送一次。原工具配对和文件指纹不变。全为受保护的输入保留原文，主请求发出次数为 0。见 [最终定向日志](../release/verification/context-auto-20261227-source/final/layout-focused-tests.log)。 |
+| CTX-2 实际压缩及降级 | 12 条 [预算面板桌面回执](../release/verification/context-auto-20261227-source/final/receipt-layout/context-budget-ui.json) 全通过。预检样本从 `911,394` 降至主请求输入 `82,521`，主请求仅一次。模型回报跨阈值样本通过 24 批压缩、摘要持久化和重开复用。摘要失败及取消不会写入新摘要，不重发已经完成的主请求。 |
+| CTX-2 边界及容量拒绝 | 9 条 [Sol 边界回执](../release/verification/context-auto-20261227-source/final/sol-context-verified/context-compaction-ui.json) 全通过。隔离输入 `829,499` 在主请求前无需摘要，`829,500`、`829,501` 和 `1,000,000` 的历史先压缩后续发。服务容量回报触发受控重试一次，二次拒绝停止。摘要返回 503 的样本用旧记录节选降到 `829,499`，主请求成功且重开时无新摘要、无重发。 |
+| CTX-2 历史复用 | [Responses](../release/verification/context-auto-20261227-source/final/responses-context-fixtures/context-compaction-ui.json) 3 条检查、[旧 Codex 记录](../release/verification/context-auto-20261227-source/final/native-context-fixtures/context-compaction-ui.json) 3 条、[摘要故障与取消](../release/verification/context-auto-20261227-source/final/failure-retry-layout/context-compaction-ui.json) 3 条、[旧文本摘要与对话修订](../release/verification/context-auto-20261227-source/final/conversation-revisions-targeted/revision-ui-verification.json) 2 条均通过。回读原聊天和旧压缩记录，验证所覆盖的模型输入不会再次携带被替换的原历史正文。 |
+| CTX-3 数据一致性 | 用同一 callId 对比本地估算、预算、超出量、输出预留和配置窗口。受保护内容样本实际为 `912,304 / 829,500`，三处显示均超出 `82,804`，主请求与缓存统计均为 0。系统提示词归类、草稿文字估算、附件单列和打开「查看预算记录」均通过。见 [预算面板桌面回执](../release/verification/context-auto-20261227-source/final/receipt-layout/context-budget-ui.json)。 |
+| CTX-3 界面和 CTX-4 手动入口 | [主流程](../release/verification/context-auto-20261227-source/final/receipt-layout/context-budget-ui.json) 和 [独立圆环回执](../release/verification/context-auto-20261227-source/final/context-indicator-fixtures/conversation-workflow-ui.json) 均通过。操作鼠标、Enter、Esc 和缩放 120%。深色长草稿 `520×620` 时完全可见，`520×480` 时面板向下展开且保留内部滚动，未发送草稿。旧命令提示不发送，草稿与历史保留。 |
+| 构建和回归 | [原定向日志](../release/verification/context-auto-20261227-source/final/focused-tests.log) 348 通过、0 失败、0 跳过。最终布局进入 [Vite 构建](../release/verification/context-auto-20261227-source/final/renderer-layout.log)，1,990 个模块，既有分块体积提示保留。最终 [复测日志](../release/verification/context-auto-20261227-source/final/layout-focused-tests.log) 85 通过、0 失败、0 跳过，与前次定向范围重叠。 |
+
+补验期间修正了旧样本把普通追问触发为执行任务、按过时的连接绑定构造摘要、输入预算不足以装入完整技能目录、忽略请求中的附件说明以及假设摘要失败一定阻断主请求的断言。保留原回执。只调整对应的合成测试输入和断言，未改变权限校验。广义输入栏布局及独立窗口失败回复重试的完整套件未通过，未计入通过数。分别记录了旧工具布局断言失败和独立窗口未看到旧「重试」控件。定向摘要复用及面板检查已单独通过。
+
+隔离程序和回环服务已退出。预算脚本确认其临时 profile 已移除，协议、故障和圆环脚本清理成功。修订脚本在专用证据目录保留合成 fixture 供追查。留存带日志的渲染产物、完整截图和同图裁切，没有测算回收空间。正式 1.3.243.0 包静态对照仍使用旧提示。正式入口功能复验和真实服务质量仍未执行。
+
+<a id="runtime-environment-1-3-243"></a>
+## 执行环境、统一图标与内置 Skill 验收（2026-12-27，1.3.243）
+
+验收 Windows x64 1.3.243.0 完整包和两个本机正式入口。应用界面显示 1.3.243。运行测试使用隔离的 profile、workspace 和本机回环模型，未使用真实账号或将资料发至公网。旧回退目录与替换方法见 [项目交接](HANDOFF.md#runtime-environment-1-3-243)。
+
+| 验收对象 | 动作与实际结果 |
+| --- | --- |
+| ENV-1 真实基线与保护 | 替换前后比较了真实用户资料、规则、全局配置和共享工具。真实工作区与 3,163 个工具文件不变。真实用户目录有运行变化，同一旧任务的 1,513 个临时扫描文件退出后不再存在。原 1.3.242 ASAR 的文件差异跟踪结束会关闭并清理临时扫描目录。用户对话中仍存在该任务消息，续跑和差异记录仍在。见 [资料比较](../release/verification/runtime-environment-1.3.243-20261227/protected-data-comparison.json) 与 [最终回读](../release/verification/runtime-environment-1.3.243-20261227/delivery-file-readback.json)。 |
+| ENV-2 源码与构建 | 环境、工具和 Skill 定向 52 通过，共用标题与界面定向 27 通过。使用 1,616 项冻结输入，最终 Vite 构建 1,988 模块，保留既有分块体积提示。Windows 完整构建退出码 0。分别见 [定向测试](../release/verification/runtime-environment-1.3.243-20261227/focused-tests-final.log)、[界面定向](../release/verification/runtime-environment-1.3.243-20261227/header-focused-tests.log)、[Vite 日志](../release/verification/runtime-environment-1.3.243-20261227/vite-header-build.log) 与 [Windows 日志](../release/verification/runtime-environment-1.3.243-20261227/windows-header-build.log)。 |
+| ENV-3 执行环境 | 空隔离环境检测五项缺失。实际从固定官方源下载并校验 pip，其余内置包装入专用目录。Node 24.11.0、npm 11.6.1、Python 3.13.9、pip 25.3、Git 2.56.1.windows.2 与系统 PowerShell 5.1.26100 实际运行。健康重复操作不改活动指针，受控网络拒绝保留旧环境，并发修复共用一个操作 ID。见 [真实安装回执](../release/verification/runtime-environment-1.3.243-20261227/real-environment-receipt.json)。 |
+| ENV-3 Skill 与界面 | 255 来源、165 个包、1,192 个文件逐项哈希一致。402 条源包现有引用随包保留，三项跨目录资料通过实际 `skill_read`，越界被拒。另有 72 条源包自身不存在的示例或引用。实际程序通过搜索、原文读取、选用、重开发现、深浅主题、窄栏、长路径、键盘与减少动态效果。项目依赖设置、活动指针及 Skill 启用偏好正常重开。见 [Skill 回读](../release/verification/runtime-environment-1.3.243-20261227/skill-readback.json) 与 [隔离界面](../release/verification/runtime-environment-1.3.243-20261227/packaged-ui/actual-ui.json)。 |
+| ENV-4 完整组件与图标 | 最终 2,734 文件、2,043,245,002 字节，2,733 离线条目、1,534 项沿用组件、3 项 ASAR 解包和 29 项本地 AI 资源通过。再次逐文件回查无新增、缺失或内容变化。两个 EXE 的 16 至 256 像素共 9 帧匹配正式 ICO，桌面实际 EXE 与验收启动器字节一致。包内窗口 PNG、界面首页和关于页图标一致，开始菜单指向正式 EXE 图标。见 [组件清单](../release/verification/runtime-environment-1.3.243-20261227/final-component-readback.json)、[最终回查](../release/verification/runtime-environment-1.3.243-20261227/delivery-file-readback.json) 与 [图标回执](../release/verification/runtime-environment-1.3.243-20261227/icon-component-readback.json)。 |
+| ENV-4 桌面 | 通过真实桌面启动器隔离实启两次并正常退出两次。环境就绪，健康重复操作提示无需下载，活动指针不变。Skill 原文与包内文件逐字一致，选用后显示“当前对话已启用”。首页加入和移除材料、保留中文草稿并预览旧成果、真实文件写入与回读、正常重开后草稿和结果持续可见。7 条接受检查通过，见 [桌面回执](../release/verification/runtime-environment-1.3.243-20261227/formal-desktop-home/actual-ui.json)。 |
+| ENV-4 开始菜单 | 从实际链接的同字节副本追加隔离参数，Shell 启动同一正式 EXE 和 ASAR。环境健康重复、Skill 原文及选用、首页文件写入与回读、关于品牌与版本通过。回环模型接收到选中的 Skill 原文及 skill_read 等可用工具，返回结果由实际程序显示。5 条检查通过，见 [菜单回执](../release/verification/runtime-environment-1.3.243-20261227/formal-menu-home/actual-ui.json)。 |
+| ENV-4 上版回退 | 隔离启动原桌面启动器备份确认 1.3.242、真实 home 和规则来源，正常退出。切换时旧进程保持，未执行正式回退。见 [回退实启回执](../release/verification/runtime-environment-1.3.243-20261227/formal-rollback-home/actual-ui.json) 与 [切换回执](../release/verification/runtime-environment-1.3.243-20261227/replacement-switch-readback.json)。 |
+
+### 断言修正、未覆盖范围及终态
+
+- 隔离最终包的两条历史失败分别源于读取了全局设置而漏掉项目覆盖，以及假定未发送的本轮 Skill 选择跨进程持久化。改用实际项目设置，重开核对 Skill 启用偏好和重新选择。桌面正式测试又有两条断言误用成功文案、设置原文长度下限，最终以包内原文逐字一致和真实启用文案复核通过。原失败回执保留，以上四条均未复现产品失败。
+- ENV-4-TB 原生任务栏图标尚未完成目视验证。原生工具报告 Esc 停止，本轮停止窗口操作。已确认图标字节、九尺寸和窗口调用，无固定任务栏 Scodex 链接。恢复原生操作后观察本轮正式版窗体的任务栏显示。开始菜单隔离实例仍打开，所用本机回环服务已关闭，桌面隔离实例已正常退出。
+- 未逐项执行业务 Skill 或配置真实插件连接，未测试公网模型和真实账号。环境的官方下载实测覆盖 pip，其他工具以匹配内置包完成。可选 Codex CLI 在隔离场景显示缺失，环境通用工具仍就绪。
+- 最终未删除或移动带有恢复、复现价值的程序和证据目录。上一轮被策略拒绝删除的冻结依赖保持原位。没有测算回收空间。
+
+<a id="task-workspace-1-3-242"></a>
+## 任务驱动工作空间（2026-12-27，1.3.242，正式验收完成）
+
+验收对象为 [Windows x64 正式程序](../release/formal-1.3.242-task-workspace/win-unpacked/Scodex.exe)，应用版本 1.3.242，Windows 四段号 1.3.242.0。源码修订 203854830aaa1effc11130c98c378f7ae21252dc 及本轮冻结工作树输入共 412 项，交付前逐项哈希比较无漂移。入口、组件、恢复和清理范围见[项目交接](HANDOFF.md#task-workspace-1-3-242)。综合回执为 [delivery-readback.json](../release/verification/task-workspace-1.3.242-20261227/delivery-readback.json)。
+
+### U2 与 U3 源码及隔离界面
+
+最终定向命令为 `node --test tests/workspace-home.test.mjs tests/recent-tasks.test.mjs tests/task-results.test.mjs tests/empty-project-draft.test.mjs`，25 通过、0 失败、0 跳过。最终渲染器构建成功，保留既有大于 500 KB 分块提示。本轮没有重新运行全量 Node 套件。
+
+源码隔离界面覆盖中文共享草稿、无模型保护、网址识别与显式模式、CSV 加入移除、示例追加、重复提交、受控模型执行真实文件写入与回读、成果预览、原任务续接、HTTP 400 输入保护、项目隔离与草稿材料恢复、退出重开、键盘焦点、减少动态效果、浅深主题、384px 窄面板与 1464px 宽面板、20px 界面字号和实际 110% 缩放。文件、终端就绪、运行与预览及浏览器选项入口均已检查。
+
+[源码界面回执](../release/verification/task-workspace-1.3.242-20261227/source-ui/actual-ui.json)保留 32 条历史检查，其中 26 条通过、6 条早期脚本选择器、时序或 API 使用失败已有后续修正验证。早期项目返回检查曾记录 draftRestored=false，确认为产品缺陷后修复，最终构建再次通过中文草稿及 CSV 材料恢复断言。历史记录保留，不将其表述为全部一次通过。原隔离主进程 7080 正常退出，退出码 0。
+
+### U4 完整构建与回滚
+
+| 验收对象 | 实际结果与证据 |
+| --- | --- |
+| 完整 Windows x64 构建 | 成功，最终包 1,543 个文件，3 个 ASAR 解包文件，1,542 项离线清单和 29 项本地 AI 资源。 |
+| 既有内容保留 | 1,466 项复用资源一致。与 1.3.241 ASAR 的差异限于 package.json 和 dist，其他文件保持一致。外部文件无缺失、无额外项，变化限于 EXE、ASAR 和离线清单。 |
+| 正式目录 | 与最终候选全量比对，缺失、额外和哈希变化均为 0。最终回读再次确认关键组件哈希。 |
+| 完整回滚 | 1.3.240 的 1,542 项组件匹配来源。隔离启动确认版本、profile、workspace、home 和 500 MB 备份界面后正常退出，未执行正式回滚。 |
+
+[最终定向日志](../release/verification/task-workspace-1.3.242-20261227/focused-home-final.log) · [渲染器构建](../release/verification/task-workspace-1.3.242-20261227/renderer-build-final.log) · [Windows 构建](../release/verification/task-workspace-1.3.242-20261227/windows-build.log) · [完整包清单](../release/verification/task-workspace-1.3.242-20261227/candidate-inventory-final.json) · [回滚清单](../release/verification/task-workspace-1.3.242-20261227/rollback-runtime-inventory.json) · [回滚隔离启动](../release/verification/task-workspace-1.3.242-20261227/rollback-entry/actual-ui.json)
+
+### U5 两个正式入口的功能流程
+
+正式桌面入口两次运行，PID 27328 和 25004，均正常退出。开始菜单采用真实快捷方式副本，仅在副本增加隔离参数，原快捷方式不被测试修改。开始菜单正式运行 PID 26996，正常退出。三个运行均确认实际 EXE、ASAR、1.3.242 版本、隔离 profile 与 workspace、E:/Scodex home 及个人规则唯一来源。
+
+| 场景 | 实际结果 |
+| --- | --- |
+| 中文草稿与模型保护 | 原生中文输入与主聊天共享。无模型配置时打开配置对话框，输入保持，模型请求为 0。 |
+| 材料与项目切换 | CSV 加入和移除正常，材料存在时禁用网页模式。切换项目后返回，原草稿与材料恢复，另一项目输入隔离。 |
+| 成果预览与输入 | 有草稿和材料时内嵌只读预览既有成果。当前输入、材料和请求数保持。 |
+| 重复提交与进度 | 连续双击仅创建一个主任务和一个首次请求，首页显示运行中。 |
+| 真实文件工具与成果 | 桌面与开始菜单均通过受控模型执行 write_file、read_file，真实生成首页验收成果.md，正文为标题“首页验收成果”和“已保存并回读。”。首页展示已回复和真实成果。 |
+| 最近成果与文件入口 | 最近成果进入对应任务与产物标签，选中文件后实际预览正确。首页文件入口也能打开真实成果，返回新标签页后共享草稿保持。 |
+| 网页模式 | Ctrl+Enter 在内置浏览器打开本机网页，标题为“工作空间网页验收”，正文为“网页打开成功”，没有额外模型请求。 |
+| HTTP 400 错误 | 仅产生一次错误请求，独立失败任务保留原用户输入及 CSV，前一成功任务保持。成功任务 6a8cb003-112c-403d-8a84-6dfe5ec66713，失败任务 eb8aa7ab-76b5-4915-8488-6892b36c4fad。 |
+| 重启与材料边界 | 中文草稿“重开后保留的中文目标”和隐藏示例偏好恢复，未发送附件按设计不持久化。个人规则只出现一次，作用域 codex-personal，哈希一致。 |
+| 正式宽面板与原功能入口 | 1464px 面板双栏为 576px 和 480px，无横向溢出，中文草稿与任务状态保持。浏览器选项中的批注截图、截图加入草稿、联系信息及登录入口仍在。 |
+
+[正式桌面界面回执](../release/verification/task-workspace-1.3.242-20261227/formal-desktop-home/actual-ui.json) · [正式开始菜单界面回执](../release/verification/task-workspace-1.3.242-20261227/formal-menu-home/actual-ui.json) · [正式首页截图](../release/verification/task-workspace-1.3.242-20261227/formal-menu-home/workspace-home.png)
+
+### 脚本诊断历史
+
+正式桌面回执保留 19 条检查，其中 14 条通过和 5 条 test-harness 历史失败。开始菜单回执保留 8 条，其中 6 条通过和 2 条 test-harness 历史失败。对应修正与复验均保留在原回执中。
+
+- 成果文件等待误用 node:fs.readFile 的 Promise 调用形式，应用已经完成工具写入和回读。改用 promises API 后通过。
+- 打开成果列表后误以为已进入文件预览。补上选中文件的真实操作后通过。
+- HTTP 400 后过早读取异步 library 快照，随后又误要求失败任务含两条用户消息。权威回读确认独立失败任务只有一条用户消息，成功任务另行保留，按准确标题核验通过，没有重发请求。
+- 重启辅助程序误要求每次均无模型配置。第二次启动实际正确恢复隔离测试模型，修正预期并回查现有进程后继续。
+- 开始菜单辅助程序选中了执行策略 Restricted 的 Windows PowerShell 5.1，应用没有启动，快捷方式副本未改。改用项目实际 PowerShell 7.7 的 RemoteSigned 宿主后通过，没有更改执行策略或使用 bypass。
+- 放大按钮点击同一个事件轮次立即读布局，尺寸尚未更新。补上布局等待后确认 1464px 双栏通过。
+
+### 资料保护、最终组件与终态
+
+[替换前指纹](../release/verification/task-workspace-1.3.242-20261227/protected-data-before.json)与[替换后指纹](../release/verification/task-workspace-1.3.242-20261227/protected-data-after.json)完全一致。覆盖真实聊天资料 4,641 个文件、470,113,851 字节，工作区资料 3 个文件、12,020 字节，workspace-tools 的 3,163 个文件、361,582,916 字节，以及 AGENTS.md、codex-settings.json。E:/Scodex/workbench/workspace 在前后均不存在。只保存指纹和元数据，没有导出真实凭据。
+
+[最终正式组件回读](../release/verification/task-workspace-1.3.242-20261227/final-component-readback.json)通过。EXE SHA-256 为 `f2c69082876d04f8f1045b024fa12b2eff30230c352a67384305ae585a5b3a43`，ASAR 为 `b8d93e45b2a5437b0ca36638374fc398e55be039ae02c964fb1362225b062a02`。最后再次回读桌面与开始菜单，目标、工作目录、home 参数和入口哈希均匹配[切换回执](../release/verification/task-workspace-1.3.242-20261227/replacement-switch-readback.json)。
+
+[正常退出回执](../release/verification/task-workspace-1.3.242-20261227/shutdown-readback.json)确认三个正式运行及源码运行均结束，所属模型和渲染器服务关闭，没有挂起请求。最后只读查询未发现 Scodex／Electron 验收进程，4178、64841、56590、56156、56157 均未监听。
+
+### 清理结果与覆盖边界
+
+[清理回执](../release/verification/task-workspace-1.3.242-20261227/cleanup-readback.json)记录自动审批拒绝删除 frozen-input/node_modules，返回 blocked by policy，进程未启动、没有写入。只读核对仍为 26,532 个文件、727,367,050 字节，无重解析点。未重试、未换工具删除、未移动。该非关键副本原位保留，不影响正式使用，没有测量空间回收。恢复处理须先获得执行环境放行并重新核对精确路径、归属、占用和保留用途，处理后回查目标状态。完整候选、冻结源码及锁文件、回滚、隔离资料和测试成果作为证据保留。
+
+模型执行采用受控本机服务，文件工具和界面由正式程序真实执行。真实公网模型、账号登录、真实用户资料发送以及全产品历史功能逐项复验未覆盖。正式版必做与必验项已完成，U1 至 U5 结项，非关键清理附项按上述条件保留。
+
+<a id="appearance-formal-1-3-240"></a>
+## 外观完整包与正式入口验收（2026-12-27，1.3.240）
+
+Windows 11 x64，使用独立资料和独立测试工作区。验收对象为[候选](../release/verification/appearance-formal-1.3.240-20261227/candidate/win-unpacked/Scodex.exe)与[正式程序](../release/formal-1.3.240-appearance/win-unpacked/Scodex.exe)。EXE SHA-256 为 `e4d8132c2fa775d6e49ab92e4cca79120654ce41e3d1ebafee1d4744a3e66111`，ASAR SHA-256 为 `1bd1549ffd1815bb185dd7f363394a7ed19889ad5eb29f0cded2c339f19a803c`，原生捕获程序 SHA-256 为 `5fbe318aa76472dca92964632dc528b2d63f076fcc26c735d0a81f2a0a20a8fd`。
+
+| 验收范围 | 实际结果与证据 |
+| --- | --- |
+| 定向测试 | 34 项通过，0 项失败。覆盖包体完整性、捕获程序缺失和空文件拒绝、外观迁移及备份上限。[测试日志](../release/verification/appearance-formal-1.3.240-20261227/focused-tests.log) |
+| 构建与差异 | Vite、Windows SDK 捕获程序及 Electron x64 构建均成功。1,542 项发行文件按路径及哈希核对。ASAR 的 12,627 个文件只有 `package.json` 变化。3 项 ASAR 解包文件、29 项本地 AI 资源和 1,541 项离线清单均核对通过。正式目录匹配候选，无缺失、额外或哈希差异。[完整清单](../release/verification/appearance-formal-1.3.240-20261227/candidate-inventory.json) · [正式回读](../release/verification/appearance-formal-1.3.240-20261227/formal-component-readback.json) |
+| 候选外观 | 21 项通过。覆盖中文字体与代码等宽字体、浅深主题和预设、导入导出、字号迁移、窄窗设置、编辑器和终端以及重启恢复。[字体](../release/verification/appearance-formal-1.3.240-20261227/candidate-ui-typography/actual-ui.json) · [主题](../release/verification/appearance-formal-1.3.240-20261227/candidate-ui-theme-complete/actual-ui.json) · [编辑器和终端](../release/verification/appearance-formal-1.3.240-20261227/candidate-ui-editor-terminal/actual-ui.json) · [自定义字号](../release/verification/appearance-formal-1.3.240-20261227/candidate-ui-pixel-sizes/actual-ui.json) |
+| 候选应用快照 | 在隔离 Scodex 窗口执行实际应用快照。原生预览 1,482 × 941，选区裁剪为 666 × 377，进入草稿后可移除。未发送消息。[捕获回执](../release/verification/appearance-formal-1.3.240-20261227/candidate-capture/actual-ui.json) |
+| 正式桌面入口 | 直接从桌面启动器启动和重启，5 项通过。核对版本与个人规则，验证截图裁剪加入草稿，旧外观迁移为界面 16 像素和代码 14 像素，改为深色及 18／19 像素后重开保持，900 × 650 窗口无横向溢出。存储页仍显示 500 MB 上限，两次均正常退出。[界面回执](../release/verification/appearance-formal-1.3.240-20261227/formal-desktop/actual-ui.json) · [截图](../release/verification/appearance-formal-1.3.240-20261227/formal-desktop/appearance.png) |
+| 正式开始菜单 | 回读实际快捷方式。保留目标和 home 参数的快捷方式副本仅新增测试隔离参数，实启正式 1.3.240.0，核对个人规则和存储页 500 MB 提示后正常退出。[回执](../release/verification/appearance-formal-1.3.240-20261227/formal-menu/actual-ui.json) |
+| 用户资料与回退 | 切换前后真实资料 4,568 个文件、工作区记录 3 个文件及工作区工具 3,163 个文件的指纹相同，规则和共享配置文件也保持一致。1.3.239.0 完整程序和入口副本可回退，已完成隔离实启。未执行正式回退。[前](../release/verification/appearance-formal-1.3.240-20261227/protected-data-before.json) · [后](../release/verification/appearance-formal-1.3.240-20261227/protected-data-after.json) · [回退入口](../release/verification/appearance-formal-1.3.240-20261227/rollback-entry/actual-ui.json) |
+
+**保留边界。** 外观运行行为与本机正式替换已核验。未重新运行公网模型、在线更新和完整 500 MB 导入导出流程。Vite 仍报告既有大于 500 KB 的 JS 分块。所有最终成功测试的临时资料均移除，早期其他轮次的失败夹具未清理。无公开发布。
+
+[项目交接](HANDOFF.md#appearance-formal-1-3-240)
+
+<a id="retry-recovery-1-3-241"></a>
+## 重试、超时、熔断与原任务续接验收（2026-12-27，隔离候选 1.3.241）
+
+**入口与环境。** [Windows x64 1.3.241.0 解包候选](../release/verification/retry-recovery-1.3.241-20261227/candidate/win-unpacked/Scodex.exe)，Windows 11 专业版 x64 构建 26300。使用独立配置、聊天资料、工作区和回环模型夹具。实际启动候选并操作界面，工具写入仅在隔离工作区执行。[项目交接](HANDOFF.md#retry-recovery-1-3-241)
+
+| 验收范围 | 实际结果与证据 |
+| --- | --- |
+| 源码与本机 CLI | 203 项定向测试、10 项本机 Codex CLI 集成测试分别通过，均 0 失败。模型连接修复模块最后一次定向复验 8 项通过，与前述定向套件部分重叠。[定向](../release/verification/retry-recovery-1.3.241-20261227/focused-final.log) · [CLI](../release/verification/retry-recovery-1.3.241-20261227/native-cli-final.log) · [连接修复](../release/verification/retry-recovery-1.3.241-20261227/repair-button-tests.log) |
+| RT-1 服务错误与续接 | 结构化流内过载在第 3 次请求成功。连续明确拒绝时首次加 9 次重试，共 10 次。缺少明确拒绝依据的 HTTP 503 只发出一次。文件写入后响应结果未知，关闭重开并点击「继续原任务」。回复 ID 保持，实际写入一次，续接回读一次，文件不变。[恢复回执](../release/verification/retry-recovery-1.3.241-20261227/ui-core-final.json) |
+| RT-1 代理与修复入口 | 代理返回未标明来源的 HTTP 502 时保持结果未知，只给出续接入口。对已确认未送出的代理连接失败，修复入口定位到原账号。两种场景均未绕过代理，候选正常退出。[代理回执](../release/verification/retry-recovery-1.3.241-20261227/ui-proxy-recovery/report.json) |
+| RT-2 推荐值与持久化 | 九项推荐值逐项核对。保存自定义值，退出重开后逐项回读，验证流式静默可保存为 0，再恢复并回读推荐值。[配置回执](../release/verification/retry-recovery-1.3.241-20261227/ui-configuration.json) |
+| RT-2 取消与超时 | 在重连等待期间点停止，无后续请求。流式首字节时限生效。流式静默和非流式总时限用可配置的 60 秒边界进行实际运行验收。120 和 600 秒的推荐值由配置回读验证。[停止和首字节](../release/verification/retry-recovery-1.3.241-20261227/ui-stop-and-first-byte.json) · [流式静默](../release/verification/retry-recovery-1.3.241-20261227/ui-stream-idle.json) · [非流式总时限](../release/verification/retry-recovery-1.3.241-20261227/ui-nonstream-deadline.json) |
+| RT-2 备用线路熔断 | 通过已授权线路顺序、冷却期、半开探测成功或失败、恢复正常及未授权时停用检查。实际探测采用测试阈值，推荐阈值由模块测试和配置回读支持。[熔断回执](../release/verification/retry-recovery-1.3.241-20261227/ui-circuit-breaker.json) |
+| RT-3 构建与版本 | Vite 和 Windows 打包成功。候选共 1,543 个文件，3 个原生解包文件，沿用的 1,466 项资源哈希一致。最终候选 EXE、ASAR 与核心实启回执核对一致，正式 1.3.240.0 两项哈希未变。[前端构建](../release/verification/retry-recovery-1.3.241-20261227/vite-build.log) · [Windows 构建](../release/verification/retry-recovery-1.3.241-20261227/windows-build.log) · [组件清单](../release/verification/retry-recovery-1.3.241-20261227/candidate-inventory.json) · [交付回读](../release/verification/retry-recovery-1.3.241-20261227/delivery-readback.json) |
+
+**定向补验与覆盖边界。** 早期续接测试夹具缺少写后回读，修正夹具后在同一候选上通过。较宽的模型中心测试在 31 项通过后停于旧代理断言，按「普通 502」「确认未送出」两种条件单独补验通过。宽范围套件剩余场景未重跑。本轮没有调用真实供应商，也没有在正式版上执行新行为验收。构建清单保存当时的脚本指纹，代理补验后脚本的指纹单独记在交付回读中。[早期续接](../release/verification/retry-recovery-1.3.241-20261227/ui-overload-continuation.json) · [宽范围记录](../release/verification/retry-recovery-1.3.241-20261227/model-center-ui-final/report.json)
+
+**清理回读。** 候选包含的 Electron 模板文件已移除，之后通过同一 EXE、ASAR 的核心实启复验。相关候选与测试进程已退出。执行环境以 blocked by policy 拦截清理命令，未启动删除进程。早期测试资料保留于 C:/Users/Administrator/AppData/Local/Temp/scodex-matrix-ui-pBCRal，依赖副本保留于 E:/Scodex/release/verification/retry-recovery-1.3.241-20261227/frozen-input/node_modules，两处均已回读确认存在。未换入口重试，两处均不影响候选运行。
+
+<a id="conversation-backup-limit-2026-12-26"></a>
+## 本机聊天备份上限调整验收（2026-12-26，源码）
+
+| 验收项 | 实际结果 |
+| --- | --- |
+| 上限一致性 | `electron/conversation-backup.cjs` 导出 500 × 1024 × 1024 字节常量，主进程导入与导出均使用它。存储页及两种超限提示均为 500 MB。 |
+| 定向 Node 测试 | `node --test tests/conversation-backup.test.mjs tests/conversations.test.mjs tests/recent-tasks.test.mjs`，39 项通过，0 失败。含上限常量和导入状态 JSON 序列化后重新规范化的断言。 |
+| 语法与构建 | `node --check electron/conversation-backup.cjs` 与 `node --check electron/main.cjs` 通过。`npx vite build` 退出码 0，构建 1,982 个模块。JS 分块约 2.98 MB，超过 500 KB 的既有分块提示仍出现。 |
+| 源码桌面验收 | 两次使用独立 `--user-data-dir` 启动 `npm run dev`。两次都触发 `electron/workbench-startup.cjs` 的 20 秒超时，实际界面停在“工作台启动与恢复”，没有到达存储页。没有执行导入或导出。真实桌面界面和完整磁盘重开验收尚未完成。 |
+| 隔离资料清理 | 第一次隔离资料 `C:\Users\Administrator\AppData\Local\Temp\scodex-chat-backup-500mb-b5f849b2d4784874b80f00d6b025181b`，第二次 `C:\Users\Administrator\AppData\Local\Temp\scodex-chat-backup-500mb-retry-6ad1394e4b8d40a4853dd940164315ce`。关闭测试进程后，执行环境策略拒绝了对这两个精确目录的清理请求。目录原位保留，没有换工具重试。 |
+
+**验收结论。** 源码常量、错误提示、界面文案、定向测试和渲染器构建已核对。由于实际桌面未完成启动，不能宣称存储页实际显示、IPC 500 MB 边界或真实导入恢复流程通过。后续应先诊断启动超时，再从全新隔离资料执行实际存储页和重启验收。
+
+[项目交接](HANDOFF.md#conversation-backup-limit-2026-12-26)
+
+<a id="chat-backup-formal-replacement-2026-12-27"></a>
+## 本机聊天备份上限正式替换验收（2026-12-27，版本 1.3.239）
+
+| 验收项 | 实际结果 |
+| --- | --- |
+| 源码测试 | `npm test` 共 1,783 项，1,778 项通过、0 失败、5 项跳过。完整输出见[全量测试日志](../release/verification/chat-backup-500mb-1.3.239/full-node-test.log)。 |
+| 构建 | 桌面捕获组件和 Vite 构建已完成。Windows x64 `--win dir` 构建通过发行资源门禁，EXE `ProductVersion` 为 `1.3.239.0`。构建记录见[构建日志](../release/verification/chat-backup-500mb-1.3.239/windows-candidate-build-configured.log)。 |
+| 正式包体 | 原始构建的 31 项旧正式资源缺失和 92 项额外 Python 缓存已通过组装处理。正式目录来自已验收的 1.3.238 完整组件基线。正式目录 1,542 个文件与组装候选逐项哈希匹配，缺失 0、额外 0、差异 0。详见[组装记录](../release/verification/chat-backup-500mb-1.3.239/formal-directory-assembly.json)和[最终回读](../release/verification/chat-backup-500mb-1.3.239/formal-entry-readback.json)。 |
+| 候选实际界面 | 使用隔离资料启动组装候选，存储页显示 500 MB。通过 UI 导出备份，界面报告 2 个对话、4 条消息，导出文件 1,513 字节，见[UI 导出备份回执](../release/verification/chat-backup-500mb-1.3.239/candidate-test/artifacts/candidate-export-ui.json)。合成对话导入后，候选重启回读仍显示在归档列表并保留 2 条消息。 |
+| 超限边界 | 从候选实际界面选择 524,288,001 字节的文件，界面显示“聊天备份超过 500 MB，暂不支持导入。”拒绝后已导入的合成归档仍可见。输入文件为[超限测试样本](../release/verification/chat-backup-500mb-1.3.239/candidate-test/artifacts/oversize-500mb-plus-one.json)。 |
+| 正式启动入口 | 实际启动桌面快捷入口后，进程映像来自 `release/formal-1.3.239-chat-backup/win-unpacked/Scodex.exe`。设置页显示 `v1.3.239`，存储空间页面显示单个备份上限为 500 MB。此项使用独立隔离资料，启动后通过应用内菜单正常退出。 |
+| 开始菜单入口 | 快捷方式目标和工作目录均为 `release/formal-1.3.239-chat-backup/win-unpacked`，启动参数为空。文件哈希为 `B40D2024C20181F3DE536409E629A73F44B2C39C0BF40E143E861944EBB2924A`。 |
+| 桌面入口 | `Scodex快捷启动.exe` 文件版本为 `1.0.3.0`，哈希为 `6DC69ECBA5B6925A96DF7A5A9184A51E8E5035F82D6B452CE354FF8F6C992FBC`。实启保留传入的隔离资料参数。 |
+| 真实用户资料 | 旧版正常退出后重新采集基线，`scodex-workbench` 为 4,449 个文件、458,606,402 字节，树哈希 `50A8C766BAF1943976F30A429BE0648D88F62393D1C8C129F89BF02C31688C84`。工作区目录为 3 个文件、12,020 字节，树哈希 `B3A067DF6304FC7813E2A82B3CE83357163C882FD3C116DE941F275DFB0754CC`。正式入口隔离验收后两个指纹均完全相同。前后记录见[替换资料指纹](../release/verification/chat-backup-500mb-1.3.239/replacement-userdata-before.json)和[验收后资料指纹](../release/verification/chat-backup-500mb-1.3.239/replacement-userdata-after.json)。 |
+| 回退与收尾 | 1.3.238 正式目录逐项核对 1,542 项清单，缺失和哈希差异均为 0。开始菜单与桌面原件的回退副本哈希匹配。原始 1.3.239 构建输出和隔离验收资料均保留，未执行清理。 |
+
+**正式替换结论。** 本机正式路径与开始菜单、桌面入口已切换至 `1.3.239.0`。通过流程限定于 Windows 桌面版。候选完整备份流程使用隔离资料，正式目录实启只使用隔离资料核对版本和上限页面。公开发布和安装器替换未执行。
+
+**执行说明。** 旧版退出后发现原预检快照与当前资料统计不同，所以本轮重新采集了退出后的基线，再以该基线比较正式入口验收后的真实资料。两次启动参数准备命令因 PowerShell 自动变量名冲突在创建进程前终止，修正变量名后以同一获授权范围完成隔离正式入口验收。
+<a id="agents-delivery-concurrency-2026-12-26"></a>
+## AGENTS.md 全文同步与个人规则作用域验收（2026-12-26—27）
+
+| 验收项 | 实际结果 |
+| --- | --- |
+| 四份规则文件 | 个人、Downloads、Scodex 根目录和本轮输出副本共四份。按 LF 归一后的 SHA-256 均为 6D4D2CC640B73EADD2358BC78AA3A623CE3E8AF1FD09D1F3B7620756CD221A9D。 |
+| Scodex 个人规则副本 | `E:\Scodex\AGENTS.md` 已按 Codex 个人规则原始字节保存，UTF-8 无 BOM、LF 287 处、CRLF 0 处，46,222 字节，SHA-256 `6D4D2CC640B73EADD2358BC78AA3A623CE3E8AF1FD09D1F3B7620756CD221A9D`，与 `C:\Users\Administrator\.codex\AGENTS.md` 逐字节相同。写前备份位于 [Scodex-AGENTS-personal-LF-20261226-005259](C:/Users/Administrator/.codex/AGENTS-配套/Scodex-AGENTS-personal-LF-20261226-005259/manifest.json)，备份哈希与旧文件一致。 |
+| Codex 新会话输入 | 桌面版 codex-cli 0.180.0-alpha.5.1 的 debug prompt-input 退出码为 0。输出包含本轮分组确认条款和探针文字。 |
+| Scodex 加载边界 | Scodex 根目录与工作区相同时，根规则按 `personal` 加载；未选为个人规则的普通项目根文件仍按 `project` 加载。显式选中的规则若与项目根或子目录文件同路径，只保留个人作用域，不再二次按目录规则处理；文件仍受工具保护。第一次实际桌面复验发现目录扫描误碰只读个人文件，修正后复验通过。 |
+| 定向测试 | `node --test tests/instruction-context.test.mjs tests/instruction-status.test.mjs` 为 21/21；`npm run test:rules` 为 105/105。新增同路径个人规则与受保护文件回归。 |
+| 源码桌面验收 | `npm run test:desktop:agents-skills -- release/verification/agents-personal-rule-scope-20261226-final3`，8 项通过，隔离资料已清理。覆盖 Codex 选定规则、Scodex home 个人规则、作用域显示、路径规则披露、受保护个人规则、Skill 验证、版本更新及重启。此为源码 Electron 主模型实际入口，未验候选包或正式安装；子任务文件工具透传已完成代码检查，未在本轮单独触发。 |
+| 全量 Node 回归 | `npm test` 共 1,785 项，1,780 通过、0 失败、5 跳过，耗时约 150 秒。 |
+| Git 换行属性 | `.gitattributes` 为根 `AGENTS.md` 设置 `text eol=lf`，`git check-attr` 回读为 LF。Vite 构建保留既有大 JS 分块提示。 |
+
+两次规则写入前备份见[首次回退清单](C:/Users/Administrator/.codex/AGENTS-配套/规则回退-交付并发-20261226-01/AGENTS-rollback-manifest.json)和[后续回退清单](C:/Users/Administrator/.codex/AGENTS-配套/规则回退-交付并发-20261226-02/AGENTS-rollback-manifest.json) · [交接回退清单](C:/Users/Administrator/.codex/AGENTS-配套/规则回退-交付并发-20261226-03-handoffs/handoff-rollback-manifest.json)。[项目交接](HANDOFF.md#agents-delivery-concurrency-2026-12-26)
+
+
+<a id="agents-confirmation-2026-12-27"></a>
+### 只读方案的实施确认（2026-12-27）
+
+正式版 1.3.240.0 使用开始菜单回读的 EXE 和 home 参数，以隔离资料启动。运行时确认实际 home 为 `E:\Scodex`。同目录同时作为工作区时，规则诊断仅一次识别 `E:\Scodex\AGENTS.md`，作用域为 `codex-personal`，SHA-256 为 `876E8C0CB4D34A25ED488AE05B609F2AF33C93A28AF7CB7F0C03863DA79B15A4`。测试进程退出码为 0，10 项受保护文件指纹在测试前后相同。未发送消息或调用模型，隔离目录已移除。
+
+[正式程序加载回执](C:/Users/Administrator/.codex/AGENTS-配套/规则回退-实施确认-20261227-131223-228cc085/scodex-loading.json) · [项目交接](HANDOFF.md#agents-confirmation-2026-12-27) · [Codex 测试交接](C:/Users/Administrator/.codex/AGENTS-配套/TEST_HANDOFF.md#agents-confirmation-2026-12-27)
+
+<a id="scodex-home-active-2026-12-27"></a>
+### 本机 Scodex home 与个人规则验收（2026-12-27）
+
+| 验收对象 | 实际结果 |
+| --- | --- |
+| Windows 正式版 1.3.239.0 | 桌面启动候选、已配置桌面入口、已配置开始菜单链接的隔离副本均进入可操作界面并正常退出。开始菜单验收副本仅追加隔离资料路径和调试参数。两条日常入口的实际配置另外逐项回读。 |
+| home 与规则诊断 | 应用回读 `E:\Scodex\config.toml` 和 `E:\Scodex\codex-settings.json` 的配置路径。三次启动均启用 `E:\Scodex\AGENTS.md`。规则诊断只显示一次，作用域为 `codex-personal`。当 `E:\Scodex` 同时是当前项目，根规则仍只加载一次。独立项目的规则另以 `project` 加载。 |
+| 内容、工具与资料 | 个人规则 287 个 LF、0 个 CRLF、UTF-8 无 BOM，与 Codex 文件逐字节一致。工作区工具复制前后 3,163 项逐文件指纹一致，正式应用报告新 home 下工具可用，Git 版本仍为 `2.56.1.windows.2`。现用设置只改个人规则路径，聊天、模型连接、设备标记等 5 项保护文件指纹一致。 |
+| 同目录访问限制 | 文件列表找到仓库自带文件，文本读取与实际 SHA-256 相符。Office 预览返回受保护目录错误。验收未调用真实模型服务，未更换正式程序。 |
+| 清理 | 执行环境在进程启动前拒绝清理命令。三个隔离夹具和三份重复的替换备份留在回退目录，无隔离 Scodex 进程运行。未重试删除，残留不影响日常入口。 |
+
+**沿用方案复核。** 回读确认开始菜单目标为 `1.3.239.0`，参数为 `--scodex-home=E:\Scodex`。桌面启动器、开始菜单链接、正式 EXE、`app.asar`、本机 `settings.json` 和个人规则的 SHA-256 与正式版隔离验收记录一致。本机设置仍启用该个人规则。复用上表两条入口的隔离启动和单次加载结果。本次未重新启动程序，未写入快捷方式、应用资料或个人规则。
+
+[配置回读](C:/Users/Administrator/.codex/AGENTS-配套/Scodex-home-20261227-123654-040104bf/live-configuration.json) · [工具清单核对](C:/Users/Administrator/.codex/AGENTS-配套/Scodex-home-20261227-123654-040104bf/tools-copy-readback.json) · [最终回读和清理状态](C:/Users/Administrator/.codex/AGENTS-配套/Scodex-home-20261227-123654-040104bf/final-readback.json) · [项目交接](HANDOFF.md#scodex-home-active-2026-12-27)
+
+<a id="appearance-typography-1-3-238-20261226"></a>
+## 外观、字体与主题配色验收（2026-12-26，隔离候选 1.3.238）
+
+**验收对象。** Windows x64 解包候选 [candidate-r2](../release/appearance-typography-qa-20261226/candidate-r2/win-unpacked/Scodex工作台.exe)，应用版本 `1.3.238`，Windows 产品版本 `1.3.238.0`。EXE SHA-256 为 `6c04d00394ffaf008d05f4cbc32fc05dd5aeaef8fa6f8ff5269c949d02c5912f`，ASAR SHA-256 为 `c961122b1e96a474501f952ee25d4f10a9f0ea01ffea770d14663e5e4740babb`。各报告绑定的哈希一致。
+
+| 验收范围 | 实际结果与证据 |
+| --- | --- |
+| 字体和正文 | 8 项通过。实际 Windows 字体回退到 Microsoft YaHei UI，代码字体为 Consolas。覆盖聊天、表格、输入、代码、编辑器、终端、差异视图、主题导入导出、旧设置迁移和重启恢复。[字体回执](../release/appearance-typography-qa-20261226/verification-typography-final/actual-ui.json) |
+| 主题与预设 | 6 项通过。浅色 16 个预设变体、深色 28 个预设变体，检查预设切换、重启、模式回退、自定义配色、两个项目间隔离和导入导出。[主题回执](../release/appearance-typography-qa-20261226/verification-appearance-presets-r7/actual-ui.json) |
+| 编辑器、终端与动效 | 3 项通过。编辑器和真实项目终端字体修改后重启恢复，减少动态效果和强制开启动效路径均通过。[表面回执](../release/appearance-typography-qa-20261226/verification-surfaces-r2/actual-ui.json) |
+| 自定义像素字号 | 4 项通过。界面和代码字号保存，非法与小数输入回退，取消编辑不改值，切换项目和完全重启后保持，900×650 窗口中设置控件无横向溢出。[字号回执](../release/appearance-typography-qa-20261226/verification-pixel-sizes-final-r2/actual-ui.json) |
+| 定向 Node 测试 | `node --test tests/appearance-typography.test.mjs tests/settings.test.mjs tests/shell.test.mjs`，24 项通过、0 失败。 |
+| 当前工作树全量 Node 测试 | `npm test` 共 1,777 项，1,772 项通过、0 失败、5 项跳过，耗时约 149 秒。该结果覆盖当前工作树的全部 Node 测试。 |
+
+**失败复核。** 第一次像素字号补验仍用旧脚本默认值 `14`，候选实际已按方案使用 `16`，因此回执未通过。只修正 `tests/appearance-parity-ui.cjs` 中该默认断言，候选程序未变。随后在同一候选上新开隔离目录复测，4 项全部通过且 `fixtureRemoved=true`。
+
+**限制与保留。** 隔离候选的构建输入缺少 `scodex-desktop-capture.exe`，候选包没有 `resources/desktop/scodex-desktop-capture.exe`。`package.json` 没有 description 和 author 字段。Vite 还报告有一个 JS chunk 超过 500 KB。上述项目不影响本次已覆盖的外观页面验收，桌面捕获流程未验收，候选不能据此当作完整发行包。本轮未运行正式替换。
+
+**清理状态。** 四个最终通过回执均记录夹具已移除。早期失败轮夹具仍原位保留于 `release/appearance-typography-qa-20261226/verification-typography-r2/fixture-aaa75be7-ccc5-4fd1-88b3-1b4c59606076` 与 `release/appearance-typography-qa-20261226/verification-typography-r3/fixture-0c06fed5-1e73-4926-9ec2-d3fbdebadbcc`。本轮没有删除这些既有残留。
+
+[项目交接](HANDOFF.md#appearance-typography-1-3-238-20261226) · [字体界面截图](../release/appearance-typography-qa-20261226/verification-typography-final/appearance-typography.png)。
+
+<a id="task-process-overview-20261226"></a>
+## 实施过程窗口验收（2026-12-26，隔离候选 1.3.238）
+
+**对象与环境。** Windows x64 解包候选 1.3.238.0 位于 [candidate-r3](../release/task-process-qa-20261226/candidate-r3/win-unpacked/Scodex.exe)。EXE SHA-256 为 E28DFB4431B5875FDDCB8809C7C6022000D0EB3427FCB1F997A35EA8BEFFA73F，ASAR SHA-256 为 CF1726DB8AC807848C7F6C94069FF4BEF64989A356FFC0F3406F44918E2E7EE3。桌面回执中的四个候选进程均确认退出，r5 合成夹具已清理。
+
+| 验收范围 | 实际结果 |
+| --- | --- |
+| 概览与定位 | 正文保持可见，实施过程默认收起。摘要能定位相应操作，展开和收起后阅读位置、焦点保持。计划入口回到原计划。 |
+| 长历史与异常 | 主窗口与独立窗口分别读取 122 条合成历史。筛选结果为 7 条关联步骤和 58 条未关联记录。原失败、后续恢复、待核实、未执行和新版报告替代关系均可定位。两窗口列表独立滚动，输入框可见，无横向溢出。见[隔离截图](../release/verification/task-process-20261226/candidate-process-ui-r5.png)。 |
+| 实际任务回归 | 受控本机回环响应下，应用实际执行 Windows 命令、文件写入与回读，各一次。运行中补充和两次继续保持顺序，关闭重开后记录原位。HTTP 403 明确拒收，断线保留结果未知并且不自行重发。 |
+| 源码、构建与包体 | r3 纳入的 14 个源文件均与当前工作树及冻结输入相符，main.cjs 选定合并区块一致。Vite 和 Windows x64 构建完成。3 个 ASAR 解包文件和 29 个随附资源通过核对。正式构建包含 12,624 个文件，候选包含 12,626 个文件，新增 4、移除 2、内容变化 9，差异仅在 dist 与 electron。[包体回读](../release/verification/task-process-20261226/candidate-package-readback-r3.json)。 |
+| Node 回归 | task-process 与 task-finalization 定向测试 12/12 通过，见[定向日志](../release/verification/task-process-20261226/task-lifecycle-focused-r5.log)。四个核心测试文件 94/94 通过。全量 npm 测试 1,772 通过、0 失败、5 跳过。[全量日志](../release/verification/task-process-20261226/full-test-final.log)。 |
+
+**失败复核与修正。** r4 桌面回执在独立窗口的长历史检查中仍预期 120 条，实际为 122 条。检查确认夹具包含 114 条读取、7 条命令和 1 条计划记录。只更新测试预期和报告摘要，没有改动程序逻辑。r5 桌面回执 10/10 通过，绑定的 EXE 与 ASAR 哈希同上。
+
+**边界与清理。** 长历史异常为合成记录，外部模型服务未接入，正式入口的新功能未验收。正式构建目录 EXE 与 ASAR 指纹与 r2 包体回读一致，正式程序未替换。r5 夹具已移除。r4 失败夹具路径为 C:\Users\Administrator\AppData\Local\Temp\scodex-timeline-AIuS85，运行环境拒绝删除，已只读确认目录仍存在且没有候选进程使用。它只含合成验收资料。需人工处理时仅删除该精确目录，再确认目录不存在，无需重跑验收。[r4 失败回执](../release/verification/task-process-20261226/candidate-process-ui-r4.json) · [r5 最终回执](../release/verification/task-process-20261226/candidate-process-ui-r5.json) · [项目交接](HANDOFF.md#task-process-overview-20261226)。
+
+<a id="chat-transcript-1-3-238"></a>
+## 对话时间线、运行中补充与正式入口验收（2026-12-26，1.3.238）
+
+**验收对象。** Windows x64 正式程序 1.3.238.0，界面应用版本 1.3.238。正式 `Scodex.exe` SHA-256 为 `70B3523521F43E32CC2C1B972987CF53B1015412F8BEDE18FB6A99157A805449`，`app.asar` SHA-256 为 `F5BF2818009B8DE88404FC036A4170CB1213CCE2D51987849AB825C6B9A202AE`。运行进程路径、资料隔离参数和实际 ASAR 哈希已回查，桌面与开始菜单加载同一程序。
+
+| 验收对象 | 实际结果与证据 |
+| --- | --- |
+| 构建与差异 | Windows 构建退出 0。正式目录 1,542 文件与最终候选逐文件相符。检查 12,624 个 ASAR 成员、3 个解包文件及 29 个知识模型、媒体和许可文件。外层差异还包括用同一份源码构建的桌面捕获程序及更新的离线清单。[构建](../release/verification/chat-timeline-1.3.238/windows-build-final.log) · [发布差异](../release/verification/chat-timeline-1.3.238/final-package-difference.json) |
+| 定向回归 | 276 通过，0 失败，0 跳过。覆盖时间线、两种执行路径的补充和计划、重试、续接与持久化。[回归日志](../release/verification/chat-timeline-1.3.238/focused-final.log) |
+| 最终候选与正式桌面 | 各 8 项通过。正文常显，操作默认折叠，键盘展开后可返回焦点。长历史阅读位置稳定，连续补充与「继续」在两窗口顺序一致，重启保持原位。接收回执与版本化计划回执分开，已完成步骤保留，命令和文件各执行一次并回读。HTTP 403 明确拒收，断线保留未知状态。重开后手动继续原回复，未知补充没有再次投递。[候选回执](../release/verification/chat-timeline-1.3.238/candidate-final-ui.json) · [隔离界面截图](../release/verification/chat-timeline-1.3.238/candidate-final-ui.png) · [正式桌面回执](../release/verification/chat-timeline-1.3.238/formal-desktop-ui.json) |
+| 开始菜单与回退 | 从实际开始菜单打开 1.3.238，确认隔离工作区、没有发送消息、正常退出。用回退链接隔离实启旧版 1.3.237，核对原 ASAR，正常退出。正式替换后未执行回退。[正式菜单](../release/verification/chat-timeline-1.3.238/formal-menu-ui.json) · [旧版回退入口](../release/verification/chat-timeline-1.3.238/rollback-menu-ui.json) |
+| 资料保护 | 日常资料目录 4,449 个文件，工作区目录 3 个文件。替换前后均核对相同文件数量、大小与全量指纹。[替换前](../release/verification/chat-timeline-1.3.238/protected-profile-before.json) · [替换后](../release/verification/chat-timeline-1.3.238/protected-profile-after.json) |
+
+**证据边界。** 本机回环服务代替模型响应，应用界面、请求传递、计划、Windows 命令与文件读写、退出与重启均实际运行。公网模型是否接收、真实账号和服务方行为未实测。基线旧脚本曾停在首段流式内容，首个新夹具曾因界面查询返回 DOM 对象而终止。两份旧回执保留，以上交付以最终候选和正式入口回执为准。[同名项目交接](HANDOFF.md#chat-transcript-1-3-238)
+
+**清理结果。** 候选、正式桌面、正式开始菜单及旧版回退的成功夹具均核实已移除。用于保留早期失败现场的 `%TEMP%\scodex-chat-interaction-IaomNj` 与 `%TEMP%\scodex-timeline-Gga0cj` 保留原位，均不影响已验收的正式入口。没有删除其他任务资料。
+
+
+<a id="agents-skills-1-3-237"></a>
+## AGENTS 与 Skill 功能验收（1.3.237 源码）
+
+**实际入口。** Windows x64、Node 24.11.0、Electron 45.0.0。通过 [桌面验收脚本](../tests/agents-skills-ui.cjs)启动源码 Electron，并使用新建隔离的项目、用户资料和本机回环模型。技能候选文件由测试启动器返回，系统文件选择器未操作。其余界面、IPC、权限、命令、文件写入、重启和回读按实际工作台流程验证。
+
+| 事项 | 预期与实际结果 |
+| --- | --- |
+| U1 路径规则 | 桌面诊断显示项目规则、命中的路径规则、子目录规则的加载顺序，显示 `AGENTS.override.md` 覆盖与排除原因。同一条模型回复发出的两次命中写入均延后，模型收到规则前两个文件均未创建。重新提交后，命中文件和排除文件均从磁盘回读。 |
+| U2 匹配评测 | 隔离库的一个正例首位及前三均为 1/1，一个反例误入前三为 0/1。结果可展开核对显示名、用途等命中依据。 |
+| U3 受控检查 | 缺少 `package.json` 时，实际任务的写入和命令均被阻止，活动未显示动作完成。补齐后在 `app` 运行 `node --test check.cjs`，退出成功且两项通过，生成已验证回执。同命令在其他目录退出 0 时仍记录指定证据不足。 |
+| U4 更新回滚 | 预览列出变动的引用、增加和移除项。取消后原文件不变，确认后回读 2.0.0 的完整文件变化。重启后回滚到 1.0.0 并核对原文件和历史，列表仅发现一份已用 Skill。 |
+
+[最终报告](../release/agents-skills-1.3.237/ui-rule-batch/report.json)记录 8 项通过，隔离夹具已删除。验收进程退出码为 0。报告 SHA-256 为 `288C7A262C1E134312E6642D9BB5EF3E49C51960A4E9A25515592B4DF84103D4`。重新验收可运行 `npm run test:desktop:agents-skills`，脚本自动分配新证据目录。
+
+**定向回归。** 最终版 20 个测试文件共 259 项通过，0 失败、0 跳过。[回归日志](../release/agents-skills-1.3.237/final-focused.log)包含复跑命令和终态。同一条回复内先读后写的用例先复现未延后，修后通过，并核对排除路径可独立写入。版本用例覆盖候选或当前包变化、并发确认、历史包被改动和无版本旧包的更新与回滚。
+
+**过程与适用范围。** 早期隔离报告保留了启动和导航断言失败、夹具未回读、受阻动作误显示及评测显示名断言错误。修正夹具和活动呈现后取得首份组合通过报告。最终审查修正同一条模型回复中后续操作提前执行的问题，并将这一场景纳入最终八项。匹配评测只验证本例排名。此源码回执的范围为隔离模型与脚本返回选件。原生选文件、更新和重启回滚已在[最终合并候选](#reliability-integrated-1-3-237)单独复验。源码资料夹具已清理，报告保留。详见[项目交接](HANDOFF.md#agents-skills-1-3-237)。
+
+<a id="reliability-upgrade-1-3-237"></a>
+## 智能任务执行与可靠性升级验收（2026-12-26，1.3.237 候选）
+
+### 第一阶段实际程序验收
+
+Windows x64，应用 1.3.237，独立用户资料、工作区、回环模型服务。候选目录 release/public-portable-1.3.237-phase1-resume。便携 EXE SHA-256 为 22C82152B96F379BBCE277C7107E9231666B95997A34A501B0FA7B95B8F0484A。解包 EXE 为 DE8B59C90E0367888B5B6DA39EE0A8D6E8E22C4C006DC9E16FA8615112B2A98，ASAR 为 5D82103FA24DC8006DFE4BBCEC49466B42C09F4054FE10E157671BD80C58F5D7。实际进程核对 ASAR 与候选一致。
+
+| 场景 | 实际结果及证据 |
+| --- | --- |
+| 编译和模块回归 | 发行资源门禁通过，核对 3 个 ASAR 解包文件。源码全量 1720 通过、0 失败、5 跳过。[构建](../release/verification/reliability-1.3.237-20261225/phase1-resume-build.log) · [回归](../release/verification/reliability-1.3.237-20261225/phase1-resume-full-test.log) |
+| 便携 EXE 与网络恢复 | 便携入口 T01 通过，首次请求后受限的 5 次重试全部生效。解包程序网络 6/6，覆盖断流、未知送达、额度耗尽、关闭恢复、取消、未覆盖文件继续待验。[便携](../release/verification/reliability-1.3.237-20261225/phase1-resume-portable-t01.json) · [网络](../release/verification/reliability-1.3.237-20261225/phase1-resume-network.json) |
+| T04 持久化续接 | 实际写入和回读准备文件、执行 A、断流后消耗五次重连、重启并继续。回复 ID 不变，准备文件写入一次，A 和 B 各执行一次，主计划由 1/12 到 2/12，局部计划未覆盖原方案。旧版引用摘要末尾空格落盘归一化造成断点不匹配已修。最初修后夹具因仅执行测试而触发实施写入门禁，后续记录定位到夹具回读断言误取行号文本，修正夹具后同一候选通过。[最终 T04](../release/verification/reliability-1.3.237-20261225/phase1-resume-t04-final.json) |
+| 手动切模 | 实际界面在 5000 ms 退避中切模，接管后首请求在退避开始后 69 ms 到达替代模型。原模型重发 0 次，文件写入 1 次且新模型实际回读。独立原生 CLI 0.167.0-alpha.4.1 定向集成 7/7。[桌面](../release/verification/reliability-1.3.237-20261225/phase1-resume-switch-backoff.json) · [原生 CLI](../release/verification/reliability-1.3.237-20261225/phase1-app-server-switch-focused.log) |
+| 工具与未知结果 | 错误参数和第三次同参调用未进入执行器，两次真实失败后状态为停线路，改用可读取文件成功。T16 实际 Windows 共享锁阻止断点提交，重开回读后阻止已写操作重发，文件追加次数为 1。[工具](../release/verification/reliability-1.3.237-20261225/phase1-resume-tool-contract.json) · [T16](../release/verification/reliability-1.3.237-20261225/phase1-resume-t16.json) |
+| 历史验收回放 | 79 条命令，成功 41、失败 37、延后 1。识别通过回执 8 份共 65 个检查项、未通过回执 30 份。历史命令技术成功比例与任务验收成功率分别计算。[回放](../release/verification/reliability-1.3.237-20261225/phase1-command-evidence-replay.json) |
+| 可复用证据 | 前一 1.3.237 候选 ASAR 58FC064E7DC9BD411EA6A74E95B778FC7F89B76EE853AA421437512A3A13AD72。仅复用引用摘要修复未改变的场景：模型中心 36/36、T11 线路熔断半开、T13 workspace-write 下源文件与产物回读及撤销、T14 参数适配和 T15 中文布局。[模型中心](../release/verification/reliability-1.3.237-20261225/phase1-final-model-center/report.json) · [T11](../release/verification/reliability-1.3.237-20261225/phase1-final-t11.json) · [T13](../release/verification/reliability-1.3.237-20261225/phase1-final-t13-restricted.json) · [矩阵](../release/verification/reliability-1.3.237-20261225/phase1-final-matrix-network.json) |
+
+真实供应商状态查询、计费和供应商专属参数（含 Bedrock）尚未获得实际服务证据。隔离回执中记录了夹具清理结果，失败及被策略拦截的夹具保留现状。[项目交接](HANDOFF.md#reliability-upgrade-1-3-237)
+
+### 第二阶段最终候选验收
+
+Windows x64，应用 1.3.237。任务编排、RAG 与录屏复验使用最终解包程序。T01 从最终便携 EXE 进入实际界面。断连和工作流的模型响应由隔离回环服务提供，界面、传输、工具、文件和持久化实际运行。RAG 使用随附的本地 BGE 模型，性能对照使用真实 CPU 推理。
+
+| 最终候选文件 | 核对结果 |
+| --- | --- |
+| [便携 EXE](../release/public-portable-1.3.237-phase2-timeline/Scodex-Workbench-1.3.237-x64.exe) | 1,174,910,560 字节 · SHA-256 `E5A28EA7F5DF931B4133FCA163D80605BCBFA1FFCA56129716C9C07DA2DCDB8F` |
+| [解包 Scodex.exe](../release/public-portable-1.3.237-phase2-timeline/win-unpacked/Scodex.exe) | SHA-256 `E9202A1F359045AAEA9339976CAC138003CA0E28EB0F912662D21DD718128470` |
+| [app.asar](../release/public-portable-1.3.237-phase2-timeline/win-unpacked/resources/app.asar) | SHA-256 `2CA98A37C78A7AB6565C71DCFE9580E9287C49E23092ACD30B5E2B2AC352D2AC`，匹配便携运行时实际加载文件。 |
+| [本地组件清单](../release/public-portable-1.3.237-phase2-timeline/win-unpacked/resources/local-ai-manifest.json) | 29 个知识模型、媒体工具和许可文件，清单 SHA-256 `4E5EB985975AA86C97676650ADCD84936D32D9A00015EFF4E3617DE946BE77A8`，两次构建一致。另核验 3 个 ASAR 解包文件。[构建](../release/verification/reliability-1.3.237-20261225/phase2-timeline-build.log) |
+
+| 原步骤／场景 | 实际输入、结果及证据 |
+| --- | --- |
+| 8 任务记录与执行 | T04 持久化了原需求哈希、确认方案版本、各 12 步的主计划与执行计划、15 条工具记录、2 步验收。交付标记为部分完成。最终解包程序运行 50/50 个隔离任务，首次与最终有效工具成功均为 140/140，结构化终态 50/50。初轮试跑补齐写后回读并明确项目写入要求。[任务记录](../release/verification/reliability-1.3.237-20261225/phase2-local-verification-verified.json) · [最终工作流](../release/verification/reliability-1.3.237-20261225/phase2-workflow-final.json) |
+| 9 全文与向量检索 | 固定 100 个有答案的标注问题及 20 个无答案问题。重排原始相关性分数下限由 0 调为 -4，同题复测 Recall@10 从 65/100 到 96/100，首位命中 95/100，无答案 20/20。桌面 RAG 6/6，覆盖混合检索、重启复用、扫描 PDF 页码、伪造引用拒绝、VTT 更新、撤权及跨项目隔离。随附 SQLite 执行缺向量模型时的 BM25 降级和引文核验。[题集回执](../release/verification/reliability-1.3.237-20261225/phase2-rag-retest.json) · [界面](../release/verification/reliability-1.3.237-20261225/phase2-rag-ui-final.json) · [关键词降级](../release/verification/reliability-1.3.237-20261225/phase2-keyword-fallback.json) |
+| 10 原录屏、日志与原文引用 | 两段原录屏走真实附件入口，核对首尾帧、指定时点、OCR 和重启回读。人工核对的 VTT 摘录、现场日志的安全字段和基线代码在项目研究界面生成并验证 4 条引用。2026-12-25 北京时间 21:18:53、21:47:38、22:19:06 均为 `ERR_CONNECTION_CLOSED`、未收响应头、送达未知、`retry-unsafe`、0/5。最终检索命中第一段 40:46 的提示和第二段 09:34 的确认画面。随附 FFmpeg/Whisper 使用有声样本验证裁剪后仍返回原始 1,570–10,400 ms 时间坐标，原录屏所测音轨未检出有效语音。[原录屏附件](../release/verification/reliability-1.3.237-20261225/phase2-media-ui.json) · [联合证据](../release/verification/reliability-1.3.237-20261225/phase2-incident-final.json) · [本地工具](../release/verification/reliability-1.3.237-20261225/phase2-local-verification-verified.json) |
+| 11 压缩、用量及成本 | 实际界面 7/7，覆盖自动及手工压缩、原要求、失败或取消、重启续发以及 1,000,000 Token 配置保存回读。回环回执核对输入 10,000、输出 1,000、缓存读取 4,000、缓存写入 2,000 和配置费率估算 ¥0.0200。固定修订 Qwen2.5-0.5B、CPU 6 线程，本地 A/B 每组 48/48。计入 8 次摘要，输入从 104,664 到 34,922，降 66.6%。首文本 P95 含摘要等待，从 5,125 到 6,017 ms，升 17.4%，未达降 20% 目标。[界面](../release/verification/reliability-1.3.237-20261225/phase2-compaction-ui-current-settings/context-compaction-ui.json) · [用量回执](../release/verification/reliability-1.3.237-20261225/phase2-media-ui.json) · [A/B](../release/verification/reliability-1.3.237-20261225/phase2-local-ab.json) |
+| 12 最终单文件 | T01 启动实际运行时，回环连续 6 次返回 HTTP 429。界面显示“自动重连已用完 5/5 次”并结束，进程退出 0，核对便携 EXE 和实际运行 ASAR 的哈希。[最终便携回执](../release/verification/reliability-1.3.237-20261225/phase2-portable-final-t01.json) |
+| 12 故障与回归 | 第二阶段前一候选的 T04 重启断点、工具合同、退避切模均通过，组合矩阵中的 T14 能力观察断言失败，隔离复验通过。T11 覆盖 14 个回环请求及熔断半开。低争用全量回归 1,722 通过、0 失败、5 环境跳过。最后的时间戳改动后定向测试 32/32，最终解包另外复验 50 任务、6 项 RAG 和两个现场检索场景。[可靠性矩阵](../release/verification/reliability-1.3.237-20261225/phase2-reliability.json) · [T14](../release/verification/reliability-1.3.237-20261225/phase2-t14-isolated.json) · [T11](../release/verification/reliability-1.3.237-20261225/phase2-t11-final.json) · [全量](../release/verification/reliability-1.3.237-20261225/phase2-low-contention-tests.log) · [最终定向](../release/verification/reliability-1.3.237-20261225/phase2-timeline-focused.log) |
+
+**证据复用。** 两个阶段二 ASAR 各 12,620 个文件。最终变更为与源码一致的 `electron/knowledge-index.cjs` 和 `electron/knowledge-search.cjs`。这次复验覆盖明确时间戳的授权字幕检索及受影响界面。沿用同资源的模型、网络、媒体、费用与上下文结果。[ASAR 对照](../release/verification/reliability-1.3.237-20261225/phase2-timeline-asar-diff.json) · [项目交接](HANDOFF.md#reliability-upgrade-1-3-237)
+
+**第二阶段证据边界。** 同题集的调参与复测用于衡量该题集，后续独立题集和原 MP4 自动入索引的结果见[合并验收](#reliability-integrated-1-3-237)。视频检索使用人工核对的 VTT 与文本证据，原 MP4 自动索引与真实视觉模型语义识别待补验。公网恢复、供应商专属参数、百万 Token 实际容量及账单对账受服务条件约束。首响指标按项目交接 `R237-11` 保留一次未达记录。模型回环样本的业务成功率适用于该夹具任务集。
+
+**清理回查。** 已核实最终 T01 进程退出、测试资料和自解包目录移除。前次递归删除在进程创建时因 `blocked by policy` 被拒，没有生成 `phase2-fixture-cleanup.json`。下列 10 个目录仍在 `release/verification/reliability-1.3.237-20261225`，以及第一阶段 `%TEMP%/scodex-matrix-ui-DuL5HI` 仍在原位。若需人工清理，先核对具体目录已无引用并保留有效回执，再通过资源管理器按名单处理。
+
+- `phase2-media-fixture-GAevsf`
+- `phase2-rag-fixture-TBfNNh`、`phase2-rag-fixture-fGg9uC`、`phase2-rag-fixture-G0aKXk`
+- `phase2-incident-fixture-uedUMy`
+- `phase2-workflow-fixture-okw5kI`、`phase2-workflow-fixture-BFFzOs`、`phase2-workflow-fixture-N6swQh`
+- `phase2-module-fixture-m6SWjK`、`phase2-module-fixture-sTDrBh`
+
+<a id="reliability-integrated-1-3-237"></a>
+### 第 13—16 步与最终合并候选验收
+
+**对象与环境。** Windows x64，Electron 45.0.0，工作台 1.3.237。工作流和故障用例使用隔离资料及回环模型。文字检索质量使用和最终 ASAR 字节一致的模块及随附 BGE 模型。性能使用真实 CPU 推理。
+
+| 文件与组件 | 核对结果 |
+| --- | --- |
+| [单文件便携 EXE](../release/public-portable-1.3.237-final/Scodex-Workbench-1.3.237-x64.exe) | 1,174,482,320 字节，SHA-256 `F6EC2F520144111C14730F43318AE0692C3C432A372323FAF80D394E711501F2`。构建退出码 0，Authenticode 状态为 `NotSigned`。[构建日志](../release/verification/reliability-1.3.237-20261225/phase3-final-build.log) |
+| [解包 Scodex.exe](../release/public-portable-1.3.237-final/win-unpacked/Scodex.exe) | ProductVersion `1.3.237.0`，SHA-256 `1E82F9F96C2F1B7B1ABFD09FAAC9AF3F28ADC4228B3E1E45D3222712D2CEF93F`。 |
+| [app.asar](../release/public-portable-1.3.237-final/win-unpacked/resources/app.asar) | SHA-256 `434B7A033590C179CE79B3E4AA32FB60CA8BF960878FDB5D20584240EF75EC8E`。实际便携进程加载同一内容。对照核对 235 个应用成员，最终相对先前合并 ASAR 仅 `electron/local-media.cjs` 变化。[组件回执](../release/verification/reliability-1.3.237-20261225/phase3-final-assets.json) |
+| [随附资源清单](../release/public-portable-1.3.237-final/win-unpacked/resources/local-ai-manifest.json) | 29 个知识模型、媒体工具及许可文件，清单 SHA-256 `4E5EB985975AA86C97676650ADCD84936D32D9A00015EFF4E3617DE946BE77A8`。另通过 3 个 ASAR 解包文件校验。 |
+
+| 事项 | 实际操作、结果及证据 |
+| --- | --- |
+| 13 `R237-09` 独立文字 RAG | 旧回执的检索模块哈希与最终合并版不同。固定原题集、原评分及 -5.7 重排下限，逐字节核对检索、索引、模型模块和最终 ASAR，再使用同一包内的 BGE 模型与推理程序复验。Recall@10 77/80（96.25%，门槛 90%），首条返回证据可支撑 70/80（87.5%，门槛 95%），无答案 20/20，撤权及隔离通过。按实际返回文段能否支撑答案计分。首条证据指标未达标。 [最终题集回执](../release/verification/reliability-1.3.237-20261225/phase3-rag-evidence-final-package.json) · [旧题集回执](../release/verification/reliability-1.3.237-20261225/phase3-rag-evidence-holdout.json) · [融合诊断](../release/verification/reliability-1.3.237-20261225/phase3-rag-rank-fusion-diagnostic.json) |
+| 14 `R237-10` 原视频索引 | 给项目添加两段原 MP4，直接在研究界面询问指定时点。第一段 40:46 定位 2,446,000–2,447,000 ms，第二段 09:34 定位 574,000–575,000 ms。第二段引用包含确认第 1、2 项的 OCR 文本。重启后同一查询命中缓存，撤权后旧证据不可见且新请求不携带已撤权资料，另一项目来源为 0。此前字幕样本与多模态视觉模型的证据边界沿用。[两段原片回执](../release/verification/reliability-1.3.237-20261225/phase3-video-final.json) |
+| 15 `R237-11` 压缩 A/B | 固定 Qwen2.5-0.5B、CPU 6 线程与 48 项任务。两组各 48/48，输入 Token（含摘要）104,664 → 34,922，降低 66.6%。首个有效文本 P95（含摘要等待）6,720 → 7,714 ms，增加 14.8%，未达降低 20% 的目标。8 次摘要总响应各 6,405–7,608 ms，另一次双请求单槽探针观察到 1,244–1,301 ms 等待。A/B 使用前一合并 ASAR，其中压缩两模块与最终 ASAR 哈希相同，CPU 推理程序及资源清单也相同。[性能报告](../release/verification/reliability-1.3.237-20261225/phase3-context-performance.json) · [最终组件](../release/verification/reliability-1.3.237-20261225/phase3-final-assets.json) |
+| 16 单文件运行及断连 | 从候选单文件 EXE 启动。回环服务连续发 429，实际发送首次请求和 5 次重试，共 6 次。界面达到预期恢复额度耗尽终态，程序退出码 0。运行进程的 ASAR、便携 EXE 哈希与上述清单相符。[T01](../release/verification/reliability-1.3.237-20261225/phase3-final-portable-t01.json) |
+| 16 定向功能 | 最终 ASAR 上 50/50 个工作流有结构化终态，首次及最终工具调用均为 140/140。文字 RAG 6/6，覆盖混合检索、索引复用、扫描 PDF、拒绝伪造引用、更新时间证据、撤权与隔离。断点 T04、工具合同和退避内切模均通过。[工作流](../release/verification/reliability-1.3.237-20261225/phase2-workflow-phase3-final.json) · [文字 RAG](../release/verification/reliability-1.3.237-20261225/phase2-rag-phase3-final.json) · [可靠性](../release/verification/reliability-1.3.237-20261225/phase3-final-reliability.json) |
+| AGENTS 与 Skill U1—U4 | 最终解包候选的第一份回执先通过规则路径、写入延后、前置检查、指定命令验证回执、错误目录证据和匹配评测共六项，随后导航断言超时。第二份定向回执用 Windows 原生对话框两次选择隔离的 `SKILL.md`，核对取消预览不写入、确认后完整回读 2.0.0、重启回滚并回读 1.0.0。两份最终 ASAR 回执合计 8 项通过。原源码八项报告单独保留。[前六项](../release/verification/reliability-1.3.237-20261225/phase3-final-agents-skills-ui/report.json) · [原生选择与回滚](../release/verification/reliability-1.3.237-20261225/phase3-final-skill-update-window/report.json) · [源码报告](../release/agents-skills-1.3.237/ui-rule-batch/report.json) |
+| 回归 | 合并源码全量 1,744 通过、0 失败、5 环境跳过。最后 OCR 修订后执行 23 项定向回归，均通过。[合并全量](../release/verification/reliability-1.3.237-20261225/phase3-integrated-tests-final.log) · [媒体定向](../release/verification/reliability-1.3.237-20261225/phase3-final-media-tests.log) |
+
+#### 五项环境跳过
+
+| 数量与分支 | 跳过原因及补验条件 |
+| --- | --- |
+| 1 项 ProcessContainer 缺失时拒绝项目写入 | 本机提供 ProcessContainer。用确实缺少该组件的环境核对在执行前拒绝，项目文件无写入、无回退执行。已有定向回执覆盖本机沙箱正常、只读及缺原生运行时等场景。[权限回执](../release/verification/reliability-1.3.237-20261225/phase3-native-permissions-retest.log) |
+| 2 项 Windows 移动安全矩阵 03、04 | 创建文件符号链接返回 `EPERM`。在允许创建文件符号链接的 Windows 隔离目录复验拒绝移动链接源和拒绝写入指向外部文件的链接目标，核对链接及其目标内容。 |
+| 2 项旧 PowerShell 启动器 | 当前构建入口为独立便携 EXE。交付旧入口时用匹配旧启动器补验隔离 CLI 运行时与配置保护，以及拒绝清理重解析运行根。 |
+
+**清理回查。** 便携 T01、最终可靠性矩阵、视频和两组 Skill 验收的隔离资料均已移除。T01 自解包目录移除，运行进程已结束。最终文字 RAG 及工作流报告所指的 `phase2-rag-fixture-UK6nLM`、`phase2-workflow-fixture-218M1O`，以及固定题集报告所指的索引目录保留用于复查。前次环境拒绝处理的目录沿用历史清单。[项目交接](HANDOFF.md#reliability-integrated-1-3-237)
+
+<a id="r237-next-step"></a>
+### R237 接续验收
+
+**实际入口与边界。** Windows 11 Pro x64，构建 26300。隔离解包程序版本 1.3.237.0，运行时 ASAR SHA-256 为 `E729958D667700E0F481349532270861EAD8CB91EE41337A0A98F8D37EE230A5`。研究界面、IPC、磁盘、SQLite 和随附检索模型实际运行，报告生成使用本机回环模型替身。性能三组使用同一真实 CPU 推理程序、模型和输入。构建对照仅有两个检索模块差异。既有便携 EXE 回读为 `F6EC2F520144111C14730F43318AE0692C3C432A372323FAF80D394E711501F2`。[隔离入口](../release/verification/r237-next-step/qa-package/win-unpacked/Scodex.exe) · [构建门禁](../release/verification/r237-next-step/qa-build-verified.log) · [组件对照](../release/verification/r237-next-step/qa-package.json) · [项目交接](HANDOFF.md#r237-next-step)
+
+| 事项 | 预期、实际与证据 |
+| --- | --- |
+| `R237-09` 检索验收 | 复盘旧题集十个首证据错误，预期段落均进入前 16，重排后七条第 2、三条低于 -5.7。旧题集有复用答案短语的标注，保留旧回执。新题集在运行前冻结逐题记录编号和支持文段。同一题集的原合并版与候选 Recall@10 均为 32/32、首条证据支撑均为 32/32。无答案时应返回空候选，原版 4/20、候选 16/20（80%），门槛 95%。候选四个误召回含两个同编号缺失属性和两个超出资料主题的问题。撤权与项目隔离的定向检查通过，RAG 与媒体回归 7/7。[阶段追踪](../release/verification/r237-next-step/rag-stage-trace.json) · [冻结题集结果](../release/verification/r237-next-step/rag-holdout-result.json) · [源码回归](../release/verification/r237-next-step/rag-regression.log) |
+| `R237-09` 实际桌面 | 同一隔离 ASAR 合计 9 项。既有回执通过混合检索和原文定位、重启索引复用及扫描 PDF 页码 OCR。回读上次由界面提交的 QA-321 研究终态，按来源内部编号映射登记 UUID，唯一引用为 `requested.md` 的「检查扭矩为 4.2 牛米」。前次断言混用了两类 ID。定向续验通过 QA-322 证据不足且 0 次模型请求、伪造引文拒绝、09:34 VTT 更新后引用新内容和哈希、停用后报告与可选来源消失、切换项目后来源为 0 且跨项目读取被拒。继续测试进程退出码为 0。[前三项](../release/verification/r237-next-step/phase2-r237-identifier-ui-verified.json) · [断点原回执](../release/verification/r237-next-step/phase2-r237-seeded-ui.json) · [续验](../release/verification/r237-next-step/phase2-r237-remainder-ui.json) |
+| `R237-11` 压缩对照 | 固定 Qwen2.5-0.5B、CPU 六线程、48 项。三组各 48/48，首段有效文本以发送时点为起点，包含发送后剩余的摘要等待。无压缩 P95 5,152 ms、输入 104,664 Token。发送后压缩 P95 6,047 ms、输入 34,922 Token，首响增加 17.4%。预留 8 秒组 P95 722 ms、输入 34,922 Token，8 次摘要均提前完成。相对该组无压缩基线降低 86.0%，适用于实验准备空档。已通过 35 项相关回归。生产接入后的真实空档、取消、编辑、并发与立即发送首响待实测。[三组对照](../release/verification/r237-next-step/context-idle-ab-comparison.json) · [回归](../release/verification/r237-next-step/context-regression.log) |
+| `R237-环境` 权限补验 | 指定测试退出码 0，0 通过、0 失败、3 跳过。ProcessContainer 存在，Windows 移动矩阵 03、04 创建文件符号链接返回 `EPERM`，当前未找到符合前置条件的隔离环境。只读原生执行、缺原生运行时拒绝执行和两项目录联接防护 4/4。两项旧入口仍在前文「五项环境跳过」中随旧启动器保留。[环境回执](../release/verification/r237-next-step/permissions-environment.json) · [相关回归](../release/verification/r237-next-step/permissions-adjacent.log) |
+
+**清理回查。** 已确认本轮测试进程结束。隔离候选、冻结输入、报告和报告引用的工作区与资料保留。四个隔离夹具各自的 `temp` 与 `localappdata` 均确认为空。删除命令在执行前因 `blocked by policy` 被拒，八个目录原位保留。夹具为 `phase2-rag-fixture-BmBmpv`、`phase2-rag-fixture-imcsFT`、`phase2-rag-fixture-JbRwbT` 和 `phase2-rag-fixture-kMIFsn`。隔离输入下 `qa-input/node_modules` 仍指向 `E:/Scodex/release/r237-integrated-input/node_modules`。
+
+<a id="desktop-quick-launch-20261225"></a>
+## 本机桌面快捷启动验收（2026-12-25）
+
+初版隔离试运行约 30 秒，用户实际双击后从 Node 启动到 Electron 窗口创建约 59 秒。更换后的桌面 EXE SHA-256 为 `57C6CA9F2BE35F25D35A0FD8499F5CE814D3EA73DB1381CEBDFE63A3A7268F0D`。
+
+| 范围 | 实测结果 |
+| --- | --- |
+| 本机构建 | Vite 生成生产界面，原生截图助手编译通过。Electron Builder 使用本机 Electron 45.0.0 展开 Windows x64 运行目录，项目打包完整性门禁核对 ASAR 与 3 个原生解包文件通过。 |
+| 冷启动及重复打开 | Windows Shell 从候选和实际桌面 EXE 用独立资料启动。候选 4,212 毫秒，桌面 3,763 毫秒达到「工作台可操作」。界面从本地 ASAR 加载，运行态为 1.3.236，中文输入及清空、最小化后重复打开恢复原窗口、应用正常退出均通过。两个隔离资料目录已删除。 |
+| 原资料的日常入口 | 从实际桌面 EXE 无参数打开，216 毫秒内回读到原资料实例 PID 11132 在前台。启动器退出码为 0，已有会话继续运行。 |
+
+[初版记录](../release/desktop-quick-launch-20261225/startup.json) · [候选](../release/desktop-quick-launch-20261225/fast-candidate-startup.json) · [桌面冷启动](../release/desktop-quick-launch-20261225/fast-desktop-startup.json) · [桌面默认打开](../release/desktop-quick-launch-20261225/fast-desktop-default-open.json) · [项目交接](HANDOFF.md#desktop-quick-launch-20261225)
+
 <a id="git-sync-20261225"></a>
 ## 源码与 Windows 运行环境同步验收（2026-12-25，1.3.236）
 

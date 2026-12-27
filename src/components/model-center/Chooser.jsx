@@ -42,10 +42,10 @@ export function Chooser({ appState, currentChat, currentRequest, modelMode, sele
   const roleProfile = useRoles && (roleOverride || setup.savedRoleProfile(connection, currentChat?.projectId));
   const planned = visible && !roleProfile && draft?.prompt.trim() && connection && !appState.localModelActive && !appState.taskIntentPreviewEnabled
     && preview(connection, draft.prompt, { ...draft,
-    selectedMode: modelMode, model: selectedModel, modelArchitecture, compactOnly: draft.prompt.trim() === '/compact' });
+    selectedMode: modelMode, model: selectedModel, modelArchitecture });
   const blocked = !currentChat || storageBusy;
   const previewMode = planned?.mode || modelMode;
-  const quickTargets = visible && !roleProfile && !appState?.localModelActive && draft?.prompt.trim() !== '/compact'
+  const quickTargets = visible && !roleProfile && !appState?.localModelActive
     ? quickCollaborationTargets(connection, { model: planned?.model || selectedModel, serviceId: directory?.bindings[previewMode],
       protocol: connection && field(connection, previewMode, 'apiProtocol') || 'chat' }).filter(item => item.serviceId === directory?.bindings[previewMode]
         && setup.modelIdentity(item.model) !== setup.modelIdentity(planned?.model || selectedModel)) : [];

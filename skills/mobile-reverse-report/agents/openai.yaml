@@ -1,0 +1,4 @@
+interface:
+  display_name: "移动应用证据报告"
+  short_description: "把团队提供的移动应用分析结果整理成版本可追溯的报告"
+  default_prompt: "请使用 $mobile-reverse-report，把团队提供的移动应用分析结果整理成版本可追溯的报告，提交摘要、证据索引、兼容性影响和待核实事项。"

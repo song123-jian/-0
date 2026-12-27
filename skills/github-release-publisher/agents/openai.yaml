@@ -1,0 +1,4 @@
+interface:
+  display_name: "GitHub 源码与程序发布"
+  short_description: "通用私有源码同步与公开安装包发布，支持分步上传、续作和完整下载校验"
+  default_prompt: "使用 $github-release-publisher，按本项目授权同步私有源码并发布公开安装包，完成远端和下载校验。"

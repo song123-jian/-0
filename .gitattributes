@@ -6,3 +6,5 @@ resources/local-model-runtime/*.exe -text
 resources/windows-command-sandbox/wxc-exec.exe -text
 resources/windows-command-sandbox/LICENSE-mxc.md -text
 resources/workspace-tools-bundle/*.zip -text
+# Keep the Scodex personal rules file LF on every Git checkout.
+AGENTS.md text eol=lf

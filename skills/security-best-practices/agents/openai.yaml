@@ -1,0 +1,4 @@
+interface:
+  display_name: "安全设计与防护约定"
+  short_description: "在用户明确要求时按支持的语言和框架解释安全实现原则"
+  default_prompt: "请使用 $security-best-practices，在用户明确要求时按支持的语言和框架解释安全实现原则，列明采取的控制、对应正常行为与适用限制，区分设计说明和已核实的防护行为。"

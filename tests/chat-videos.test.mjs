@@ -3,7 +3,7 @@ import test from 'node:test';
 import { createRequire } from 'node:module';
 
 const require = createRequire(import.meta.url);
-const { sampleVideoTimes, formatVideoTime, videoMimeType, MAX_CHAT_VIDEO_BYTES, MAX_CHAT_VIDEO_DURATION_MS,
+const { sampleVideoTimes, requestedVideoTimes, formatVideoTime, videoMimeType, MAX_CHAT_VIDEO_BYTES, MAX_CHAT_VIDEO_DURATION_MS,
   MAX_CHAT_VIDEO_FRAME_BYTES, DEFAULT_VIDEO_PROMPT } = require('../electron/chat-video-format.cjs');
 const { normalizeAttachmentRecords, normalizeChatAttachments, chatAttachmentContext,
   modelMessageWithVideo, assertChatVideoImageLimit } = require('../electron/chat-attachments.cjs');
@@ -25,10 +25,16 @@ const video = {
 const images = count => Array.from({ length: count }, () => ({ dataUrl: url }));
 const mapping = part => JSON.parse(part.text.slice(part.text.lastIndexOf('\n') + 1));
 
-test('midpoint sampling stays within duration and honors the shared image budget', () => {
+test('sampling retains endpoints and requested times within the shared image budget', () => {
   assert.deepEqual(sampleVideoTimes(1), [0]);
-  assert.deepEqual(sampleVideoTimes(4000), [500, 1500, 2500, 3500]);
-  assert.deepEqual(sampleVideoTimes(4000, 2), [1000, 3000]);
+  assert.deepEqual(sampleVideoTimes(4000), [0, 980, 1960, 3920]);
+  assert.deepEqual(sampleVideoTimes(4000, 2), [0, 3920]);
+  const requested = requestedVideoTimes('看 01:07:15，然后回到 09:34.521 和 01:67:15。');
+  assert.deepEqual(requested, [4035000, 574521]);
+  const selected = sampleVideoTimes(4351992, 8, requested, [100000, 300000, 900000]);
+  assert.equal(selected.at(-1), 4351912);
+  assert.ok(requested.every(time => selected.includes(time)));
+  assert.ok(selected.includes(300000));
   assert.equal(sampleVideoTimes(1000000).length, 8);
   assert.equal(formatVideoTime(3661234), '01:01:01.234');
   assert.equal(videoMimeType('mixed.WEBM'), 'video/webm');

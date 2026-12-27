@@ -1,0 +1,4 @@
+interface:
+  default_prompt: "请使用 $responsive-grid-check，定位视口变化、缩放或长内容造成的页面错位，给出尺寸、选择器、可复现动作和最小调整。"
+  short_description: "在断点前后核查布局，定位导致整页横滚、遮挡和裁切的元素"
+  display_name: "断点与响应式布局"

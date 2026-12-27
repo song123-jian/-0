@@ -209,17 +209,23 @@ test('original twelve-step plan keeps its version and completed work across chec
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-plan-continuation-'));
   t.after(() => fs.rm(directory, { recursive: true, force: true }));
   const id = crypto.randomUUID(), binding = { conversationId: 'chat', workspaceRoot: directory, fingerprint: 'permissions-v1', task: '继续已确认方案' };
-  const proposal = { id: 'proposal', content: '## 实施下一步计划\n' + Array.from({ length: 12 }, (_, i) => (i + 1) + '. **原步骤 ' + (i + 1) + '**').join('\n') + '\n## 交付状态\n待确认' };
+  const proposal = { id: 'proposal', content: '## 实施下一步计划\n| 序号 | 原方案步骤 | 验收条件 |\n| --- | --- | --- |\n'
+    + Array.from({ length: 12 }, (_, i) => '| ' + (i + 1) + ' | 原步骤 ' + (i + 1) + ' | 核对步骤 ' + (i + 1) + ' |').join('\n')
+    + '\n## 交付状态\n待确认' };
   let progress = createTaskProgress({ taskId: id, task: binding.task, proposal, source: { id: 'requirement', content: '原始需求，不重复执行' } });
   const version = progress.proposalVersion;
   progress = updateTaskProgress(progress, progress.steps.map((step, index) => ({ ...step, status: index < 3 ? 'completed' : index === 3 ? 'in_progress' : 'pending' })));
+  assert.deepEqual(progress.executionPlan.map(step => step.id), progress.steps.map(step => step.id));
   const store = createTaskContinuationStore(directory, { encryption }), generation = store.begin(id);
   const evidence = [{ id: 'test-1', command: 'node --test', status: 'passed', exitCode: 0, files: [{ path: 'src/main.js', hash: 'a'.repeat(64) }] }];
-  await store.save(id, binding, { taskProgress: progress, messages: [{ role: 'user', content: binding.task }], verificationEvidence: evidence, operationResults: [{ id: 'write-1', name: 'write_file', status: 'succeeded' }] }, { generation });
+  const operationResult = { id: 'write-1', taskId: id, stepId: 'step-4', proposalVersion: version, name: 'write_file', status: 'succeeded' };
+  await store.save(id, binding, { taskProgress: progress, messages: [{ role: 'user', content: binding.task }], verificationEvidence: evidence,
+    operationResults: [operationResult] }, { generation });
   const reopened = createTaskContinuationStore(directory, { encryption });
   const checkpoint = await reopened.load(id, binding);
   assert.deepEqual(taskProgressSummary(checkpoint.taskProgress), { proposalVersion: version, totalSteps: 12, completedSteps: 3, currentStep: 4, planMismatch: false });
   assert.deepEqual(checkpoint.verificationEvidence, evidence);
+  assert.deepEqual(checkpoint.operationResults, [operationResult]);
   const instruction = restoreContinuationMessages('current permissions only', checkpoint).at(-1).content;
   assert.match(instruction, /原始已确认方案/); assert.match(instruction, /write-1/); assert.match(instruction, /test-1/);
   const changed = { ...binding, fingerprint: 'permissions-v2' };
@@ -232,6 +238,22 @@ test('original twelve-step plan keeps its version and completed work across chec
   const replaced = updateTaskProgress(progress, [{ text: '重做全部', status: 'pending' }]);
   assert.equal(replaced.planMismatch, true); assert.equal(replaced.steps.length, 12);
   assert.equal(taskProgressSummary(replaced).completedSteps, 3);
+  const localPlan = updateTaskProgress(progress, [
+    { text: '局部重连验证', status: 'completed' }, { text: '候选入口复核', status: 'in_progress' },
+  ]);
+  assert.equal(localPlan.planMismatch, true);
+  assert.equal(localPlan.steps.length, 12);
+  assert.deepEqual(localPlan.steps.map(step => step.text), Array.from({ length: 12 }, (_, index) => '原步骤 ' + (index + 1)));
+  assert.deepEqual(localPlan.executionPlan.map(step => [step.text, step.status]), [
+    ['局部重连验证', 'completed'], ['候选入口复核', 'in_progress'],
+  ]);
+  await store.save(id, binding, { ...checkpoint, taskProgress: localPlan }, { generation });
+  const localPlanCheckpoint = await reopened.load(id, binding);
+  assert.equal(taskProgressSummary(localPlanCheckpoint.taskProgress).totalSteps, 12);
+  assert.equal(taskProgressSummary(localPlanCheckpoint.taskProgress).planMismatch, true);
+  assert.deepEqual(localPlanCheckpoint.taskProgress.executionPlan.map(step => [step.text, step.status]), [
+    ['局部重连验证', 'completed'], ['候选入口复核', 'in_progress'],
+  ]);
 });
 
 test('checkpoint snapshots actual tracked file versions and requires read-only recheck after restart', async t => {

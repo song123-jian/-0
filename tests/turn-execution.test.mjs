@@ -84,7 +84,7 @@ for (const [httpStatus, expected] of [[401, 'credentials'], [429, 'rate-limit'],
       calls.push('system');
       return Response.json({ error: { message: 'fixture rejection' } }, { status: httpStatus, headers: { 'retry-after': '17' } });
     } }, { directFetch: async () => { calls.push('direct'); return answer(); } });
-    await assert.rejects(runModelTask({ connection: { ...base, apiProtocol: 'responses', recovery: createModelRecovery({ sleep: async () => {} }) }, messages, fetchImpl,
+    await assert.rejects(runModelTask({ connection: { ...base, apiProtocol: 'responses', recovery: createModelRecovery({ retryLimit: base.retryLimit, sleep: async () => {} }) }, messages, fetchImpl,
       emit: item => events.push(item) }), /HTTP|网关|鉴权|模型|限流/u);
     assert.deepEqual(calls, Array(httpStatus === 429 ? 6 : 1).fill('system'));
     const record = events.find(item => item.type === 'request-metrics');
@@ -93,11 +93,48 @@ for (const [httpStatus, expected] of [[401, 'credentials'], [429, 'rate-limit'],
   });
 }
 
+test('the default recovery makes nine retries while the initial request stays free', async () => {
+  let calls = 0;
+  const recovery = createModelRecovery({ sleep: async () => {} });
+  await assert.rejects(runModelTask({ connection: { ...base, retryLimit: recovery.snapshot().retryLimit, recovery }, messages,
+    fetchImpl: async () => {
+      calls++;
+      return Response.json({ error: { message: 'fixture rejection' } }, { status: 429 });
+    } }), /额度已用完/);
+  assert.equal(calls, 10);
+  assert.equal(recovery.snapshot().retriesStarted, 9);
+});
+
+test('ordinary API stops before retrying when the upstream wait exceeds the cap', async () => {
+  for (const streamed of [false, true]) {
+    let calls = 0;
+    const events = [];
+    const recovery = createModelRecovery({ reconnectMaxDelaySec: 3, sleep: async () => assert.fail('must not enter backoff') });
+    await assert.rejects(runModelTask({ connection: { ...base, recovery }, messages, emit: event => events.push(event),
+      fetchImpl: async () => {
+        calls++;
+        return streamed
+          ? new Response('data: {"error":{"code":"server_is_overloaded"}}\n\n', {
+            headers: { 'content-type': 'text/event-stream', 'retry-after': '3600' },
+          })
+          : Response.json({ error: { message: 'fixture rejection' } }, { status: 429, headers: { 'retry-after': '3600' } });
+      } }), error => error.resumable && /超过最大重连等待/.test(error.message));
+    assert.equal(calls, 1);
+    assert.equal(recovery.snapshot().retryIndex, 0);
+    const attempts = events.filter(event => event.type === 'request-metrics');
+    assert.equal(attempts.length, 1);
+    assert.equal(attempts[0].recoveryStopReason, 'wait-limit');
+    assert.equal(attempts[0].retryAfter, 3600);
+  }
+  assert.equal(parseRetryAfter(' 3600 '), 3600);
+  assert.equal(parseRetryAfter('9'.repeat(40)), Number.MAX_SAFE_INTEGER);
+});
+
 test('transport fallback and runtime recovery use one shared five-reconnect budget', async () => {
   const calls = [];
   const fetchImpl = createModelFetch({ fetch: async () => { calls.push('system'); throw errorWith('ECONNREFUSED'); } },
     { directFetch: async () => { calls.push('direct'); throw errorWith('ECONNREFUSED'); } });
-  await assert.rejects(runModelTask({ connection: { ...base, recovery: createModelRecovery({ sleep: async () => {} }) }, messages, fetchImpl, retryDelayMs: 0 }), /未自动重发/u);
+  await assert.rejects(runModelTask({ connection: { ...base, recovery: createModelRecovery({ retryLimit: base.retryLimit, sleep: async () => {} }) }, messages, fetchImpl, retryDelayMs: 0 }), /未自动重发/u);
   assert.deepEqual(calls, ['system', 'direct', 'system', 'direct', 'system', 'direct']);
 });
 
@@ -107,7 +144,7 @@ test('an independent proxy never falls back to a different network', async () =>
     directFetch: async () => { calls.push('direct'); return answer(); },
     proxyFetch: async () => { calls.push('proxy'); throw errorWith('ERR_PROXY_CONNECTION_FAILED'); },
   });
-  await assert.rejects(runModelTask({ connection: { ...base, proxyUrl: 'http://127.0.0.1:1', recovery: createModelRecovery({ sleep: async () => {} }) },
+  await assert.rejects(runModelTask({ connection: { ...base, proxyUrl: 'http://127.0.0.1:1', recovery: createModelRecovery({ retryLimit: base.retryLimit, sleep: async () => {} }) },
     messages, fetchImpl, retryDelayMs: 0 }), /未自动重发/u);
   assert.deepEqual(calls, Array(6).fill('proxy'));
 });
@@ -115,7 +152,7 @@ test('an independent proxy never falls back to a different network', async () =>
 test('a partial stream exhausts five reconnects and retains the last draft', async () => {
   const events = [];
   let calls = 0, preserved;
-  await assert.rejects(runModelTask({ connection: { ...base, recovery: createModelRecovery({ sleep: async () => {} }) }, messages,
+  await assert.rejects(runModelTask({ connection: { ...base, recovery: createModelRecovery({ retryLimit: base.retryLimit, sleep: async () => {} }) }, messages,
     fetchImpl: async () => {
       calls++;
       return new Response('data: {"choices":[{"delta":{"content":"fixture partial ' + calls + '"}}]}\n\n', { headers: { 'content-type': 'text/event-stream' } });

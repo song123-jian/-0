@@ -9,7 +9,7 @@ const rendererCjsModules = [
   'architecture-routing', 'chat-continuation', 'chat-task-intent', 'file-context',
   'conversation-goals', 'conversation-turns', 'delivery-policy', 'network-policy',
   'chat-attachment-errors', 'chat-attachment-intent', 'chat-attachment-order', 'chat-video-format',
-  'model-capabilities', 'model-execution-policy', 'model-modes', 'model-directory', 'quick-collaboration', 'role-collaboration', 'task-file-summary',
+  'model-capabilities', 'failover-policy', 'model-execution-policy', 'model-modes', 'model-directory', 'quick-collaboration', 'role-collaboration', 'steering-plan', 'task-file-summary', 'context-budget', 'verification-report',
 ];
 const rendererCjsAliases = rendererCjsModules.flatMap(name => [
   {

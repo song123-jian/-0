@@ -89,6 +89,8 @@ async function listScopedSkillSources(sources, { guard = async () => {}, authori
             policyProducts: manifest?.policyProducts || [], dependencies: manifest?.dependencies || [],
             metadataPath: manifest?.metadataPath || '', metadataPresent: Boolean(manifest?.metadataPresent), metadataIssue: manifest?.metadataIssue || '',
             metadataHash: manifest.metadataHash || '',
+            declaredVersion: manifest.declaredVersion || '',
+            ...(manifest.skillChecks && { skillChecks: manifest.skillChecks }),
             interfaceIcon: manifest?.interfaceIcon || '', brandColor: manifest?.brandColor || '',
             source: relative, absolutePath: file, sourceRoot: root, sourceIdentity, manifestIdentity, originScope: source.scope,
             sourceLabel: source.scope === 'temporary' ? '本轮添加的文件夹'

@@ -1,0 +1,7 @@
+interface:
+  display_name: "根因定位与定向修复"
+  short_description: "固定复现与最早异常，按证据最小修复并回归，保留只读和失败恢复边界"
+  default_prompt: "请使用 $systematic-debugging，按我本轮的诊断或修复要求定位故障，保留证据并说明实际验证范围。"
+
+policy:
+  allow_implicit_invocation: true

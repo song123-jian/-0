@@ -10,11 +10,12 @@ const { connect, wait, freePort } = require('./agent-workflow-ui.cjs');
 const { readOffice } = require('../electron/office-artifacts.cjs');
 const scope = process.env.SCODEX_WORKFLOW_SCOPE || 'full';
 const editorSettings = scope === 'editor-settings';
-const composerLayout = scope === 'composer-layout';
+const contextIndicator = scope === 'context-indicator';
+const composerLayout = scope === 'composer-layout' || contextIndicator;
 const planOffice = scope === 'plan-office';
 const source = process.env.SCODEX_WORKFLOW_SOURCE === '1';
 const root = path.resolve(__dirname, '..'), version = process.env.SCODEX_WORKFLOW_VERSION || require('../package.json').version;
-if (!['full', 'remaining', 'final', 'layout', 'storage', 'recovery', 'editor-settings', 'follow-up', 'composer-layout', 'plan-office'].includes(scope)) throw Error('Unknown workflow verification scope');
+if (!['full', 'remaining', 'final', 'layout', 'storage', 'recovery', 'editor-settings', 'follow-up', 'composer-layout', 'context-indicator', 'plan-office'].includes(scope)) throw Error('Unknown workflow verification scope');
 const executable = path.resolve(process.env.SCODEX_WORKFLOW_EXE || (source ? require('electron') : path.join(root, `release/Scodex-Workbench-${version}/win-unpacked/Scodex工作台.exe`)));
 const output = path.resolve(process.env.SCODEX_WORKFLOW_OUTPUT || path.join(root, `release/workflow-session-${version}/candidate-ui`));
 const tempRoot = os.tmpdir();
@@ -79,7 +80,8 @@ async function setup() {
   await fs.writeFile(path.join(home, 'codex-settings.json'), json({ sandboxMode: 'danger-full-access', approvalPolicy: planOffice ? 'on-request' : 'never', networkAccess: true, networkDomains: ['127.0.0.1'], workspaceDependencies: false, availableReasoningEfforts: composerLayout ? ['low', 'max'] : ['low'], defaultReasoningEffort: composerLayout ? 'max' : 'low' }));
   const projects = [{ id: 'workflow-project', path: workspace, name: '工作流验收' }];
   if (editorSettings) projects.push({ id: 'workflow-project-two', path: secondWorkspace, name: '第二项目' });
-  await fs.writeFile(path.join(profile, 'settings.json'), json({ workspaceRoot: workspace, projects, activeProjectId: 'workflow-project', preferences: { contextAccess: 'manual', browserPanelOpen: false, trayEnabled: false, closeConfirmation: 'never', ...(scope === 'layout' ? { fontSize: 20 } : {}) } }));
+  await fs.writeFile(path.join(profile, 'settings.json'), json({ workspaceRoot: workspace, projects, activeProjectId: 'workflow-project', preferences: { contextAccess: 'manual', browserPanelOpen: false, trayEnabled: false, closeConfirmation: 'never',
+    ...(editorSettings || composerLayout ? { showContextWindowUsage: true } : {}), ...(scope === 'layout' ? { fontSize: 20 } : {}) } }));
   const now = new Date().toISOString();
   const chats = ['queue-chat', 'other-chat', 'plan-chat', 'scope-chat'].map(id => ({ id, projectId: 'workflow-project', title: id, createdAt: now, updatedAt: now, mode: 'answer', draft: '', messages: [], ...(id === 'scope-chat' ? { queuedMessages: [{ id: 'scope-queue', text: '不应跨项目发送', model: 'workflow-main', modelMode: 'main', mode: 'answer', scopeProjectId: 'another-project', workspaceRoot: workspace, createdAt: now }] } : {}) }));
   if (planOffice) {
@@ -124,7 +126,7 @@ async function setup() {
     } catch (error) { report.fixtureError = error.stack; if (!res.headersSent) res.writeHead(500); res.end(); }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); const base = 'http://127.0.0.1:' + server.address().port + '/v1';
-  config = { name: '工作流会话隔离验收', baseUrl: base, apiKey: 'workflow-fixture', model: 'workflow-main', models: ['workflow-main'], subagentBaseUrl: base, subagentApiKey: 'workflow-fixture', subagentModel: 'workflow-two', subagentModels: ['workflow-two'], advisorBaseUrl: base, advisorApiKey: 'workflow-fixture', advisorModel: 'workflow-three', advisorModels: ['workflow-three'], advisorEnabled: false, toolProtocol: 'native', retryLimit: 0, ...(composerLayout && { model: 'gpt-6.2-sol', models: ['gpt-6.2-sol'], contextWindowTokens: 64000 }) };
+  config = { name: '工作流会话隔离验收', baseUrl: base, apiKey: 'workflow-fixture', model: 'workflow-main', models: ['workflow-main'], subagentBaseUrl: base, subagentApiKey: 'workflow-fixture', subagentModel: 'workflow-two', subagentModels: ['workflow-two'], advisorBaseUrl: base, advisorApiKey: 'workflow-fixture', advisorModel: 'workflow-three', advisorModels: ['workflow-three'], advisorEnabled: false, toolProtocol: 'native', retryLimit: 0, ...(composerLayout && { model: 'gpt-6.2-sol', models: ['gpt-6.2-sol'], contextWindowTokens: 272000 }) };
   if (composerLayout) await fs.writeFile(path.join(profile, 'model-capabilities.json'), json({
     [json([base, config.model])]: { supported: true, efforts: ['low', 'max'], complete: true, source: 'metadata' },
   }), { flag: 'wx' });
@@ -247,7 +249,7 @@ async function checkEditorSettings() {
   const usageToggle = '[aria-label="显示上下文窗口使用情况"]';
   const general = () => textButton('.settings-category', '常规');
   const preferences = async () => JSON.parse(await fs.readFile(path.join(profile, 'settings.json'), 'utf8')).preferences;
-  const usage = () => page.evaluate('document.querySelector(".conversation-context summary")?.title');
+  const usage = () => page.evaluate('document.querySelector(".conversation-context > summary")?.getAttribute("aria-label")');
   const openSettings = async () => { await button('设置'); await general(); };
   const closeSettings = () => click('.app-shell > .activity-rail [aria-label="主页"]');
   const enter = async (text, modifiers) => {
@@ -259,7 +261,7 @@ async function checkEditorSettings() {
 
   await check('context-usage-toggle-applies-on-existing-project-and-is-saved', async () => {
     await submit('检查第一个项目的真实上下文用量'); await settled();
-    await wait(async () => (await usage())?.startsWith('请求上下文估算') && (await saved('queue-chat'))?.messages.some(msg => msg.contextUsage), 'Context estimate shown and saved');
+    await wait(async () => (await usage())?.startsWith('对话上下文 · ') && (await saved('queue-chat'))?.messages.some(msg => msg.contextUsage), 'Context estimate shown and saved');
     await openSettings();
     assert.equal(await page.evaluate(`document.querySelector(${json(usageToggle)})?.getAttribute('aria-checked')`), 'true');
     await click(usageToggle);
@@ -293,8 +295,10 @@ async function checkEditorSettings() {
     await wait(() => page.evaluate('window.scodex.getAppState().then(s=>s.activeProjectId === "workflow-project-two")'), 'Second project switched');
     await switchChat('editor-second-chat');
     await quit(); await launch(secondWorkspace);
-    assert.equal(await usage(), '历史摘要');
-    assert.equal(await page.evaluate('document.querySelector(".conversation-context .context-summary strong")?.textContent'), '历史摘要');
+    assert.ok((await usage())?.startsWith('对话上下文 · '));
+    await click('.conversation-context > summary');
+    assert.match(await page.evaluate('document.querySelector(".context-history-summary > summary")?.innerText'), /已保存历史摘要/);
+    assert.equal(await page.evaluate('document.querySelector(".context-estimate")'), null);
     assert.equal((await preferences()).followUpMode, 'queue');
     assert.ok(!(await saved('editor-second-chat')).messages.some(msg => msg.content === '后续动作留在第一个项目'));
     await openSettings();
@@ -344,7 +348,7 @@ async function checkComposerLayout() {
   await setViewport(1080);
   const screenshotWidth = 1080 + Math.round(676 - (await measure()).box.width);
   await setViewport(screenshotWidth);
-  await check('composer-actions-share-a-row-at-reference-width', async () => {
+  if (!contextIndicator) await check('composer-actions-share-a-row-at-reference-width', async () => {
     const idle = await measure();
     assert.ok(idle.controls.some(control => control.label === '回答深度'), json(idle));
     assert.ok(Math.abs(idle.box.width - 676) <= 2, json(idle));
@@ -382,18 +386,21 @@ async function checkComposerLayout() {
     const enter = { key: 'Enter', code: 'Enter', windowsVirtualKeyCode: 13, nativeVirtualKeyCode: 13 };
     await page.command('Input.dispatchKeyEvent', { ...enter, type: 'keyDown', text: '\r', unmodifiedText: '\r' });
     await page.command('Input.dispatchKeyEvent', { ...enter, type: 'keyUp' });
-    assert.match(await page.evaluate('document.querySelector(".conversation-context[open] .context-estimate")?.innerText'), /28,800.*64,000.*45%/);
+    assert.match(await page.evaluate('document.querySelector(".conversation-context[open] .context-estimate")?.innerText'), /28,800\s*\/\s*64,000 tokens/);
+    assert.equal(await page.evaluate('document.querySelector(".context-budget-track")?.getAttribute("aria-valuenow")'), '45');
     assert.equal(await page.evaluate('document.activeElement?.matches(".conversation-context summary")'), true);
     await click('.conversation-context summary');
     await switchChat('queue-chat');
-    await submit('核对更新后的上下文用量'); await settled();
+    const requestCount = report.requests.length;
+    await submit('请只说明本轮的上下文用量。'); await settled();
+    assert.equal(report.requests.length, requestCount + 1);
     const liveUsage = await measure();
     assert.match(liveUsage.context?.text, /^\d+%$/);
     assert.notEqual(liveUsage.context?.text, historical.context.text);
     return { historical, liveUsage, keyboard: true };
   });
 
-  await check('narrow-and-wide-composer-keeps-run-actions-together-with-large-text', async () => {
+  if (!contextIndicator) await check('narrow-and-wide-composer-keeps-run-actions-together-with-large-text', async () => {
     await page.evaluate('window.scodex.savePreferences({fontSize:20})');
     await quit(); await launch();
     await submit('HOLD:NARROWCOMPOSER'); await waitHold('HOLD:NARROWCOMPOSER');

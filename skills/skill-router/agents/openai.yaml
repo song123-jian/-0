@@ -1,0 +1,4 @@
+interface:
+  display_name: "任务与技能分流"
+  short_description: "在相邻技能容易混淆时按目标、来源和实际能力选择最小组合"
+  default_prompt: "请使用 $skill-router，在相邻技能容易混淆时按目标、来源和实际能力选择最小组合，给出采用名称、依据与边界。"

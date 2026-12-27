@@ -1,0 +1,4 @@
+interface:
+  display_name: "文档转换结果验收"
+  short_description: "对照原件检查已有 Word 转换结果，定位内容、表格和关键字段差异"
+  default_prompt: "使用 $document-conversion-audit 对照原件验收已有 Word 文件，输出带页码证据的差异与待复核项，不修改原件。"

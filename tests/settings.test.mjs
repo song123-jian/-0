@@ -27,25 +27,29 @@ test('settings accept supported appearance and behavior values and reject malfor
   assert.equal(defaults.browserPanelOpen, false);
   assert.equal(normalizePreferences({ browserPanelOpen: true }).browserPanelOpen, true);
   assert.equal(defaults.fontFamily, 'system');
-  assert.equal(defaults.appearancePreset, 'chatgpt');
+  assert.equal(defaults.appearancePreset, 'scodex');
+  assert.equal(defaults.appearanceVersion, 2);
   assert.equal(defaults.contentFontFamily, 'inherit');
   assert.equal(defaults.fontVariant, 'default');
   assert.equal(defaults.contentFontVariant, 'default');
   assert.equal(defaults.codeFontVariant, 'default');
   assert.equal(defaults.themeMode, 'system');
+  assert.equal(defaults.typographyVersion, 2);
+  assert.equal(defaults.fontSize, 16);
   assert.equal(defaults.compressHistory, false);
   assert.equal(defaults.autoArchiveDays, 0);
   assert.equal(defaults.skillsEnabled, true);
   assert.equal(defaults.notifyOnPermissions, true);
-  assert.equal(defaults.chatInputFontSize, 13);
-  assert.equal(defaults.chatOutputFontSize, 14);
+  assert.equal(defaults.chatInputFontSize, 16);
+  assert.equal(defaults.chatOutputFontSize, 16);
+  assert.equal(defaults.codeFontSize, null);
   assert.equal(defaults.reduceMotion, 'system');
   assert.equal(defaults.homeSuggestions, false);
   assert.equal(defaults.defaultIndependentChat, false);
   assert.equal(defaults.claudeImportDirectory, null);
   assert.equal(defaults.claudeAutoSync, false);
   const saved = normalizePreferences({ themeMode: 'dark', themeStyle: 'high-contrast', accentColor: '#abcdef',
-    backgroundColor: '#112233', foregroundColor: '#f1f2f3', fontFamily: 'SimSun', fontSize: 20,
+    typographyVersion: 2, backgroundColor: '#112233', foregroundColor: '#f1f2f3', fontFamily: 'SimSun', fontSize: 20,
     chatInputFontSize: 12, chatOutputFontSize: 18,
     defaultFileOpen: 'git-bash', terminalShell: 'cmd', sendShortcut: 'enter', closeConfirmation: 'always',
     defaultFullView: true, homeSuggestions: true, defaultIndependentChat: true, showEditorStatusBar: false, skillsEnabled: false, notifyOnPermissions: false, reduceMotion: 'on',
@@ -73,7 +77,7 @@ test('settings accept supported appearance and behavior values and reject malfor
   assert.deepEqual(oldDesktopSettings.computerControlAppIds, []);
   assert.equal(normalizePreferences({ claudeImportDirectory: 'relative/path', claudeAutoSync: true }).claudeImportDirectory, null);
   for (const family of FONT_FAMILIES) assert.equal(normalizePreferences({ fontFamily: family }).fontFamily, family);
-  const invalid = normalizePreferences({ themeMode: 'unknown', accentColor: 'red', backgroundColor: '#123',
+  const invalid = normalizePreferences({ typographyVersion: 2, themeMode: 'unknown', accentColor: 'red', backgroundColor: '#123',
     foregroundColor: 'url(x)', fontFamily: 'x; color:red', fontSize: 12, chatInputFontSize: 11, chatOutputFontSize: 21, autoArchiveDays: 31,
     defaultFileOpen: 'execute', terminalShell: 'arbitrary.exe', closeConfirmation: 'never', sendShortcut: 'shift' });
   assert.equal(invalid.accentColor, defaults.accentColor);
@@ -91,9 +95,9 @@ test('settings accept supported appearance and behavior values and reject malfor
   assert.equal(typography.themePalettes.dark.fontVariant, null);
   assert.equal(typography.themePalettes.dark.contentFontFamily, null);
   assert.equal(typography.themePalettes.dark.codeFontVariant, null);
-  assert.equal(invalid.fontSize, 14);
-  assert.equal(invalid.chatInputFontSize, 13);
-  assert.equal(invalid.chatOutputFontSize, 14);
+  assert.equal(invalid.fontSize, 16);
+  assert.equal(invalid.chatInputFontSize, 16);
+  assert.equal(invalid.chatOutputFontSize, 16);
   assert.equal(invalid.autoArchiveDays, 0);
   assert.equal(invalid.terminalShell, 'powershell');
   assert.equal(invalid.closeConfirmation, 'busy');
@@ -101,6 +105,49 @@ test('settings accept supported appearance and behavior values and reject malfor
   assert.equal(invalid.defaultFileOpen, 'vscode');
   assert.equal(normalizePreferences({ defaultFileOpen: 'system' }).defaultFileOpen, 'default');
   assert.equal(normalizePreferences({ defaultFileOpen: 'builtin' }).defaultFileOpen, 'vscode');
+});
+
+test('typography v2 migrates legacy size choices once and retains current user choices and font families', () => {
+  const migrated = normalizePreferences({
+    fontSize: 20, chatInputFontSize: 12, chatOutputFontSize: 18, codeFontSize: 22,
+    fontFamily: 'SimSun', contentFontFamily: 'Georgia', codeFontFamily: 'Consolas', themeMode: 'dark',
+  });
+  assert.equal(migrated.typographyVersion, 2);
+  assert.equal(migrated.fontSize, 16);
+  assert.equal(migrated.chatInputFontSize, 16);
+  assert.equal(migrated.chatOutputFontSize, 16);
+  assert.equal(migrated.codeFontSize, null);
+  assert.equal(migrated.fontFamily, 'SimSun');
+  assert.equal(migrated.contentFontFamily, 'Georgia');
+  assert.equal(migrated.codeFontFamily, 'Consolas');
+  assert.equal(migrated.themeMode, 'dark');
+  const saved = normalizePreferences({ ...migrated, fontSize: 18, chatInputFontSize: 17, chatOutputFontSize: 19, codeFontSize: 20 });
+  assert.equal(saved.fontSize, 18);
+  assert.equal(saved.chatInputFontSize, 17);
+  assert.equal(saved.chatOutputFontSize, 19);
+  assert.equal(saved.codeFontSize, 20);
+});
+
+test('appearance v2 migrates the legacy built-in default and preserves custom or third-party palettes', () => {
+  const migrated = normalizePreferences({ appearancePreset: 'chatgpt', accentColor: '#176C5B', themeMode: 'dark' });
+  assert.equal(migrated.appearanceVersion, 2);
+  assert.equal(migrated.appearancePreset, 'scodex');
+  assert.equal(migrated.accentColor, '#147A70');
+  assert.equal(migrated.themeMode, 'dark');
+
+  const custom = normalizePreferences({ appearancePreset: 'chatgpt', accentColor: '#176C5B',
+    appearancePresetColors: { accentColor: '#123456', backgroundColor: null, foregroundColor: null, contrast: null } });
+  assert.equal(custom.appearancePreset, 'chatgpt');
+  assert.equal(custom.appearancePresetColors.accentColor, '#123456');
+
+  const thirdParty = normalizePreferences({ appearancePreset: 'raycast' });
+  assert.equal(thirdParty.appearancePreset, 'raycast');
+
+  const independent = normalizePreferences({ appearancePreset: 'chatgpt', separateThemePalettes: true,
+    themePalettes: { light: { appearancePreset: 'chatgpt' }, dark: { appearancePreset: 'raycast' } } });
+  assert.equal(independent.appearancePreset, 'chatgpt');
+  assert.equal(independent.themePalettes.light.appearancePreset, 'chatgpt');
+  assert.equal(independent.themePalettes.dark.appearancePreset, 'raycast');
 });
 
 test('disabled SKILL and chat-only permissions reject attachments before execution', () => {

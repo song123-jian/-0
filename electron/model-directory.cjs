@@ -70,8 +70,10 @@ function normalizeDirectory(value, normalizeAddress, modelId) {
     if (!ids.has(key)) throw Error('请为每个模型选择有效的服务连接。');
     bindings[id] = key;
     const item = value.preferences?.[id] || {};
+    const cacheReadRate = rate(item.cacheReadRate), cacheWriteRate = rate(item.cacheWriteRate);
     preferences[id] = { alias: text(item.alias, 80), favorite: item.favorite === true,
       inputRate: rate(item.inputRate), outputRate: rate(item.outputRate),
+      ...(cacheReadRate !== null && { cacheReadRate }), ...(cacheWriteRate !== null && { cacheWriteRate }),
       threshold: Number.isSafeInteger(item.threshold) && item.threshold > 0 ? item.threshold : 0 };
   }
   for (const key of purposes) {

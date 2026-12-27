@@ -29,6 +29,24 @@ test('implicit invocation policy hides a Skill from automatic discovery but keep
  const manual = await f.create({ selected });
  assert.match(manual.instruction, /GUIDANCE-explicit-only/);
 });
+
+test('loaded Skill checks and verification identity cannot survive changes to package metadata', async t => {
+ const f = await fixture(t), item = await f.add('controlled-check');
+ const dir = path.join(path.dirname(item.absolutePath), 'agents'), metadata = path.join(dir, 'openai.yaml');
+ const declaration = count => `scodex:\n  checks:\n    verification:\n      command: 'node --test check.cjs'\n      min_assertions: ${count}\n`;
+ await fs.mkdir(dir);
+ await fs.writeFile(metadata, declaration(1));
+ const active = await f.create();
+ const loaded = await active.execute('skill_open', { skill_id: item.id });
+ assert.equal(loaded.skill_checks.verification.minAssertions, 1);
+ const before = await active.assertLoaded(item.id);
+ assert.notEqual(before.skillVersion, loaded.hash);
+ await fs.writeFile(metadata, declaration(2));
+ await assert.rejects(active.assertLoaded(item.id), /更改/u);
+ const fresh = await f.create();
+ await fresh.execute('skill_open', { skill_id: item.id });
+ assert.notEqual((await fresh.assertLoaded(item.id)).skillVersion, before.skillVersion);
+});
 test('manual selection remains compatible and package scope cannot be broadened',async t=>{
  const f=await fixture(t),a=await f.add('manual');const selected=await createSkillContext({skillId:a.id,...f.options}),c=await f.create({selected});assert.match(c.instruction,/GUIDANCE-manual/);assert.equal((await c.execute('skill_read',{path:'ref.md'})).content,'REFERENCE-manual');await assert.rejects(c.execute('skill_read',{path:'../private'}),/越出/);await assert.rejects(c.execute('skill_open',{skill_id:'C:/private/SKILL.md'}),/先从目录查找/);await assert.rejects(c.execute('skill_search',{query:'x',extra:true}),/参数/);
 });
@@ -128,6 +146,34 @@ test('unavailable discovered skills remain visible but their instructions are no
  await assert.rejects(catalog.execute('skill_open', { skill_id: blocked.id }), /未连接/);
  assert.equal(authorized, 0);
  assert.equal(catalog.getLoadedSkill(blocked.id), null);
+});
+
+test('production search and offline evaluation share ranked metadata and explanations', async t => {
+  const f = await fixture(t);
+  const target = await f.add('sheet-compare', '比较两个表格的差异');
+  target.displayName = '表格差异';
+  const other = await f.add('sheet-export', '导出表格数据');
+  const disabled = await f.add('disabled', '表格差异');
+  const internal = await f.add('internal', '表格差异'); internal.allowImplicitInvocation = false;
+  const unavailable = await f.add('unavailable', '表格差异'); unavailable.unavailableReason = '依赖未连接';
+  const prefs = { skillsEnabled: true, disabledSkillIds: [disabled.id] };
+  f.setPreferences(prefs);
+  const catalog = await f.create();
+  const search = await catalog.execute('skill_search', { query: '表格差异' });
+  assert.equal(search.entries[0].id, target.id);
+  assert.ok(search.entries[0].match.score > 0);
+  assert.ok(search.entries[0].match.reasons.some(reason => reason.field === 'displayName'));
+  assert.ok(search.entries.some(entry => entry.id === unavailable.id && !entry.match.eligible));
+  const { evaluateSkillMatching } = require('../electron/skill-matching.cjs');
+  const evaluated = evaluateSkillMatching(f.getSkills(), prefs, { skillId: target.id, positive: ['表格差异', '月球轨道'], negative: ['月球轨道', '导出表格'] });
+  assert.equal(evaluated.positiveTop1, 1);
+  assert.equal(evaluated.positiveTop3, 1);
+  assert.equal(evaluated.falsePositives, 1);
+  assert.deepEqual(evaluated.cases.map(row => row.passed), [true, false, true, false]);
+  assert.deepEqual(evaluated.cases[0].candidates.map(row => row.id), search.entries.filter(row => row.match.eligible).map(row => row.id));
+  assert.equal(evaluated.cases[3].candidates[0].id, other.id);
+  assert.deepEqual((await catalog.execute('skill_search', {})).loaded_skills, []);
+  assert.throws(() => evaluateSkillMatching(f.getSkills(), prefs, { skillId: disabled.id, positive: ['表格差异'] }), /自动匹配/);
 });
 
 test('built-in context keeps loaded guidance and experience, but discovers a large catalog on demand', async t => {

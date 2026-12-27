@@ -4,12 +4,16 @@ import { applyReferenceIntegration } from '../../electron/reference-application.
 const labels = { browserCdpEnabled: '完整网页调试访问', browserApprovalMode: '浏览器操作审批', browserAskBeforeDownload: '下载前询问', browserAiEnabled: 'AI 网页操作', computerControlEnabled: '电脑操控', computerAccentColor: '操控提示颜色', computerLocale: '操控提示语言', codexReferenceDirectory: '技能来源目录', approvalPolicy: '审批策略', sandboxMode: '文件访问范围', webSearch: '网页搜索', outputDetail: '回复详细程度', reasoningSummary: '推理摘要', defaultReasoningEffort: '默认推理强度', availableReasoningEfforts: '可用推理强度' };
 const choices = { true: '开启', false: '关闭', never_ask: '遵循项目权限，不额外询问', always_ask: '每次询问', never: '从不询问', 'on-request': '按需询问', 'danger-full-access': '完整访问', 'workspace-write': '工作区写入', 'read-only': '只读', live: '实时搜索', cached: '缓存搜索', indexed: '索引搜索', disabled: '停用', low: '低', medium: '中', high: '高', xhigh: '很高', max: '最大', ultra: '最高', auto: '自动', concise: '简洁', detailed: '详细', none: '关闭', 'zh-CN': '简体中文', 'en-US': '英语' };
 const display = value => Array.isArray(value) ? value.map(item => choices[String(item)] || String(item)).join('、') : choices[String(value)] || String(value);
+const ruleScope = { 'codex-personal': '现有个人规则', personal: 'Scodex 个人规则', ancestor: '项目上级规则', project: '当前项目规则', path: '目标路径规则', directory: '子目录规则' };
+const ruleReason = { excluded: '命中排除路径', unmatched: '路径未命中', shadowed: '被同目录 AGENTS.override.md 覆盖', empty: '文件内容为空' };
 
 export function ReferenceSettings({ category, projectId, preferences, onPreference, onAgentSetting, onIntegrationUpdate, onRefreshSkills, busy }) {
   const [root, setRoot] = useState(preferences.codexReferenceDirectory || 'E:\\GDP\\.codex');
   const [snapshot, setSnapshot] = useState(null);
   const [working, setWorking] = useState(false);
   const [rulePreview, setRulePreview] = useState(null);
+  const [ruleTarget, setRuleTarget] = useState('');
+  const [ruleDirectory, setRuleDirectory] = useState(false);
   const [projectSources, setProjectSources] = useState(null);
   useEffect(() => {
     let current = true;
@@ -68,7 +72,7 @@ export function ReferenceSettings({ category, projectId, preferences, onPreferen
     </div>}
     {category === 'agent' && <div className="settings-section">
       <h3>现有个人规则</h3>
-      <p>仅在显式启用后作为任务指引读取，不复制、不修改原文件。应用顺序：现有个人默认规则、工作台个人规则、项目与子目录规则。更具体的规则优先，不能扩大本轮授权。</p>
+      <p>仅在显式启用后作为任务指引读取。规则依次按个人、项目、匹配的路径规则和子目录应用。规则无法扩大本轮授权。</p>
       <div className="integration-actions">
         <button type="button" className="secondary-button" disabled={working || busy} onClick={() => run(async () => {
           const file = await window.scodex.choosePersonalRules();
@@ -83,15 +87,29 @@ export function ReferenceSettings({ category, projectId, preferences, onPreferen
             setRulePreview(null); setFeedback(enabled ? '已启用只读个人规则。' : '已停用现有个人规则。');
           });
         }} />在任务中使用个人规则</label>
-        <button type="button" className="secondary-button" disabled={working} onClick={() => run(async () => {
-          setRulePreview(null); setRulePreview(await window.scodex.previewEffectiveRules());
-        })}>查看当前生效规则</button>
       </div>
       {preferences.codexPersonalRulesFile && <details><summary>已选文件详情</summary><code>{preferences.codexPersonalRulesFile}</code></details>}
-      {rulePreview && (rulePreview.length ? <ol>{rulePreview.map(({ scope, path, hash, sharedBody, bodySource }) => <li key={path}>
-        <details><summary>{{ 'codex-personal': '现有个人规则', personal: '工作台个人规则', ancestor: '项目上级规则', project: '当前项目规则' }[scope]}</summary><code>{path}</code><br /><code>{hash}</code></details>
-        {sharedBody && <p>相同正文已合并加载，作用域与变更检测保留。正文来源 <code>{bodySource}</code></p>}
-      </li>)}</ol> : <p>当前没有可用规则。</p>)}
+      <h3>规则生效诊断</h3>
+      <p>查看目标会采用哪些规则及未生效原因。项目可在 <code>.scodex/rules</code> 下添加带 <code>paths</code> 的 Markdown 规则。</p>
+      {projectId && <label>规则诊断目标路径<input value={ruleTarget} disabled={working} placeholder="例如 src/index.js" onChange={event => { setRuleTarget(event.target.value); setRulePreview(null); }} /></label>}
+      <div className="integration-actions">
+        {projectId && <label><input type="checkbox" checked={ruleDirectory} disabled={working} onChange={event => { setRuleDirectory(event.target.checked); setRulePreview(null); }} />按目录检查</label>}
+        <button type="button" className="secondary-button" disabled={working} onClick={() => run(async () => {
+          setRulePreview(null);
+          const result = await window.scodex.previewEffectiveRules({ target: projectId ? ruleTarget.trim() || '.' : '.', directory: ruleDirectory });
+          setRulePreview({ ...result, projectId });
+        })}>查看当前生效规则</button>
+      </div>
+      {rulePreview && rulePreview.projectId === projectId && <div className="rules-preview" aria-label="规则诊断结果">
+        <p>目标 <code>{rulePreview.target}</code></p>
+        {rulePreview.applied.length ? <ol>{rulePreview.applied.map(({ scope, path, hash, sharedBody, bodySource, matched }) => <li key={path}>
+          <details><summary>{ruleScope[scope]}{matched && <> · <code>{matched}</code></>}</summary><code>{path}</code><br /><code>{hash}</code></details>
+          {sharedBody && <p>相同正文已合并加载。正文来源 <code>{bodySource}</code></p>}
+        </li>)}</ol> : <p>当前没有可用规则。</p>}
+        {rulePreview.skipped.length > 0 && <details><summary>{rulePreview.skipped.length} 项规则未生效</summary><ul>{rulePreview.skipped.map(row => <li key={row.path}>
+          <code>{row.path}</code> · {ruleReason[row.reason]}{row.excluded && <> · <code>{row.excluded}</code></>}
+        </li>)}</ul></details>}
+      </div>}
     </div>}
     {feedback && <p role="status">{feedback}</p>}
   </section>;

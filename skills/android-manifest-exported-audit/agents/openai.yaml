@@ -1,0 +1,4 @@
+interface:
+  display_name: "Android 组件声明核对"
+  short_description: "从自有项目提供的清单和产品说明整理组件用途与发布差异"
+  default_prompt: "请使用 $android-manifest-exported-audit，从自有项目提供的清单和产品说明整理组件用途与发布差异，交付组件用途及声明变化清单。"

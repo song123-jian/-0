@@ -1,0 +1,4 @@
+interface:
+  display_name: "Word 公司信息替换与版面验收"
+  short_description: "替换现有 Word 文档中的公司或品牌信息并完成结构与版面验证"
+  default_prompt: "请按此 Skill 处理现有 Word 文档中的公司或品牌信息替换，保留原文件并完成定向验证。"

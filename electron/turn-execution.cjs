@@ -7,6 +7,7 @@ const { EFFORT_ORDER } = require('./model-capabilities.cjs');
 const { isUsageId: isTurnId, normalizeTurnUsage } = require('./model-usage.cjs');
 const { normalizeQuickResult } = require('./quick-collaboration.cjs');
 const { normalizeRoleExecution } = require('./role-collaboration.cjs');
+const { normalizeTaskRecord } = require('./task-record.cjs');
 const isServiceId = value => typeof value === 'string' && /^(legacy-|svc-)[a-z0-9-]{1,64}$/.test(value);
 const validModel = value => typeof value === 'string' && !/\b(?:sk-[a-z\d_-]{16,}|bearer\s+|https?:\/\/)/i.test(value)
   ? value.replace(/[\u0000-\u001f\u007f]/g, '').trim().slice(0, 200) : '';
@@ -53,6 +54,7 @@ function normalizeTurnExecution(input, turnId = input?.turnId) {
     && safeCount(progress?.currentStep) !== null && progress.currentStep <= progress.totalSteps
     ? { proposalVersion: progress.proposalVersion, totalSteps: progress.totalSteps, completedSteps: progress.completedSteps, currentStep: progress.currentStep, planMismatch: progress.planMismatch === true } : null;
   const policy = normalizeTurnPolicy(input.policy), deliveryBasis = normalizeDeliveryBasis(input.deliveryBasis);
+  const taskRecord = normalizeTaskRecord(input.taskRecord, turnId);
   if (!model || !MODEL_MODES.some(({ id }) => id === route.mode)) return null;
   return { turnId, route: { model, mode: route.mode,
     serviceId: isServiceId(route.serviceId) ? route.serviceId : '',
@@ -73,7 +75,7 @@ function normalizeTurnExecution(input, turnId = input?.turnId) {
   ...(usage && { usage }), ...(taskProgress && { taskProgress }),
   ...(collaboration && { collaboration }),
   ...(roleCollaboration && { roleCollaboration }),
-  ...(policy && { policy }), ...(deliveryBasis && { deliveryBasis }),
+  ...(policy && { policy }), ...(deliveryBasis && { deliveryBasis }), ...(taskRecord && { taskRecord }),
   contextStatus: ['compacting', 'compacted', 'failed', 'blocked'].includes(input.contextStatus) ? input.contextStatus : '',
   elapsedMs: safeCount(input.elapsedMs), changes: Math.min(100, safeCount(input.changes) ?? 0),
   };

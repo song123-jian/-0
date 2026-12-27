@@ -1,0 +1,4 @@
+interface:
+  default_prompt: "请使用 $typography-tuning，优化文字层级、行高、换行和多语言可读性，给出变动的文本样式、适用范围和实际渲染证据。"
+  short_description: "调整中文与混排文字的层级、行距和换行，检查真实字体与截断"
+  display_name: "字体层级与中文排版"

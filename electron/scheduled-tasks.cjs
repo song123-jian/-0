@@ -49,27 +49,43 @@ function validTimeZone(value) {
   catch { return 'Asia/Shanghai'; }
 }
 
-function dateParts(date, timeZone) {
-  const values = Object.fromEntries(new Intl.DateTimeFormat('en-US', {
+function taskDateFormatter(timeZone) {
+  return new Intl.DateTimeFormat('en-US', {
     timeZone,
     year: 'numeric', month: '2-digit', day: '2-digit', hour: '2-digit', minute: '2-digit',
     hourCycle: 'h23',
-  }).formatToParts(date).filter((part) => part.type !== 'literal').map(({ type, value }) => [type, Number(value)]));
-  return { year: values.year, month: values.month, day: values.day, hour: values.hour, minute: values.minute };
+  });
 }
 
-function localDateToUtc({ year, month, day }, time, timeZone) {
+function dateParts(date, formatter) {
+  return Object.fromEntries(formatter.formatToParts(date)
+    .filter(part => part.type !== 'literal').map(({ type, value }) => [type, Number(value)]));
+}
+
+function wallTimeStamp({ year, month, day, hour, minute }) {
+  return Date.UTC(year, month - 1, day, hour, minute);
+}
+
+function localDateToUtc({ year, month, day }, time, formatter) {
   const [hour, minute] = time.split(':').map(Number);
-  const target = Date.UTC(year, month - 1, day, hour, minute);
-  let guess = target;
-  for (let attempt = 0; attempt < 4; attempt += 1) {
-    const actual = dateParts(new Date(guess), timeZone);
-    const represented = Date.UTC(actual.year, actual.month - 1, actual.day, actual.hour, actual.minute);
-    const difference = target - represented;
-    if (!difference) break;
-    guess += difference;
-  }
-  return new Date(guess);
+  const target = wallTimeStamp({ year, month, day, hour, minute });
+  const civilDate = new Date(target);
+  if (civilDate.getUTCFullYear() !== year || civilDate.getUTCMonth() + 1 !== month || civilDate.getUTCDate() !== day) return null;
+
+  // Try the offsets on both sides of a clock change. Only exact local times
+  // qualify. Choose the first occurrence when the same local time repeats.
+  const dayMs = 24 * 60 * 60 * 1000;
+  const candidates = [-dayMs, 0, dayMs].map(delta => {
+    const sample = target + delta;
+    return target - (wallTimeStamp(dateParts(sample, formatter)) - sample);
+  }).filter(candidate => wallTimeStamp(dateParts(candidate, formatter)) === target);
+  return candidates.length ? new Date(Math.min(...candidates)) : null;
+}
+
+function onceScheduledAt(task, formatter) {
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(task.date || '')) return null;
+  const [year, month, day] = task.date.split('-').map(Number);
+  return localDateToUtc({ year, month, day }, task.time, formatter);
 }
 
 function shiftDate(parts, days) {
@@ -82,32 +98,25 @@ function daysInMonth(year, month) {
 }
 
 function nextScheduledAt(task, after = new Date()) {
-  const zone = validTimeZone(task.timezone);
+  const formatter = taskDateFormatter(validTimeZone(task.timezone));
   const now = after instanceof Date ? after : new Date(after);
   if (!Number.isFinite(now.getTime())) throw new Error('计划时间无效。');
   if (task.frequency === 'once') {
-    if (!/^\d{4}-\d{2}-\d{2}$/.test(task.date || '')) return null;
-    const [year, month, day] = task.date.split('-').map(Number);
-    const candidate = localDateToUtc({ year, month, day }, task.time, zone);
-    return candidate > now ? candidate.toISOString() : null;
+    const candidate = onceScheduledAt(task, formatter);
+    return candidate && candidate > now ? candidate.toISOString() : null;
   }
 
-  const localNow = dateParts(now, zone);
-  const todayCandidate = (date) => localDateToUtc(date, task.time, zone);
-  if (task.frequency === 'daily') {
-    let date = { year: localNow.year, month: localNow.month, day: localNow.day };
-    let candidate = todayCandidate(date);
-    if (candidate <= now) candidate = todayCandidate(shiftDate(date, 1));
-    return candidate.toISOString();
-  }
-  if (task.frequency === 'weekdays' || task.frequency === 'weekly') {
-    for (let offset = 0; offset <= 7; offset += 1) {
+  const localNow = dateParts(now, formatter);
+  const todayCandidate = date => localDateToUtc(date, task.time, formatter);
+  if (['daily', 'weekdays', 'weekly'].includes(task.frequency)) {
+    // A missing time skips this occurrence. Check the following week as well.
+    for (let offset = 0; offset <= 14; offset += 1) {
       const date = shiftDate(localNow, offset);
       const weekday = new Date(Date.UTC(date.year, date.month - 1, date.day)).getUTCDay();
       if (task.frequency === 'weekdays' && (weekday === 0 || weekday === 6)) continue;
       if (task.frequency === 'weekly' && weekday !== Number(task.weekday)) continue;
       const candidate = todayCandidate(date);
-      if (candidate > now) return candidate.toISOString();
+      if (candidate && candidate > now) return candidate.toISOString();
     }
     return null;
   }
@@ -121,7 +130,7 @@ function nextScheduledAt(task, after = new Date()) {
         day: Math.min(requestedDay, daysInMonth(monthDate.getUTCFullYear(), monthDate.getUTCMonth() + 1)),
       };
       const candidate = todayCandidate(date);
-      if (candidate > now) return candidate.toISOString();
+      if (candidate && candidate > now) return candidate.toISOString();
     }
   }
   return null;
@@ -163,15 +172,17 @@ function normalizeTaskInput(input, existing, now = new Date()) {
   };
   if (frequency === 'once') {
     if (!date) throw new Error('单次任务需要选择执行日期。');
-    task.nextRunAt = task.enabled ? nextScheduledAt(task, now) : null;
-    if (task.enabled && !task.nextRunAt) throw new Error('单次任务时间必须晚于当前时间。');
+    const candidate = onceScheduledAt(task, taskDateFormatter(timezone));
+    if (!candidate) throw new Error('单次任务日期无效，或所选时间在该时区不存在。');
+    if (task.enabled && candidate <= new Date(now)) throw new Error('单次任务时间必须晚于当前时间。');
+    task.nextRunAt = task.enabled ? candidate.toISOString() : null;
   } else if (task.enabled) {
     task.nextRunAt = nextScheduledAt(task, now);
   }
   return task;
 }
 
-function normalizeTaskLibrary(value) {
+function normalizeTaskLibrary(value, now = new Date()) {
   const source = value && typeof value === 'object' && !Array.isArray(value) ? value : {};
   const tasks = Array.isArray(source.tasks) ? source.tasks.slice(0, TASK_LIMIT).filter((task) => task && typeof task.id === 'string' && typeof task.prompt === 'string').map((task) => {
     const frequency = FREQUENCIES.has(task.frequency) ? task.frequency : 'daily';
@@ -193,7 +204,11 @@ function normalizeTaskLibrary(value) {
       lastRunAt: typeof task.lastRunAt === 'string' ? task.lastRunAt : null,
       nextRunAt: typeof task.nextRunAt === 'string' && Number.isFinite(Date.parse(task.nextRunAt)) ? task.nextRunAt : null,
     };
-    if (normalized.enabled && !normalized.nextRunAt) normalized.nextRunAt = nextScheduledAt(normalized, new Date());
+    if (normalized.enabled) {
+      const savedTime = normalized.nextRunAt && new Date(normalized.nextRunAt);
+      const matchesRule = savedTime && nextScheduledAt(normalized, savedTime.getTime() - 1) === savedTime.toISOString();
+      if (!matchesRule) normalized.nextRunAt = nextScheduledAt(normalized, now);
+    }
     if (normalized.frequency === 'once' && !normalized.nextRunAt) normalized.enabled = false;
     return normalized;
   }) : [];
@@ -302,7 +317,7 @@ function createScheduledTaskService(filePath, runPrompt, options = {}) {
     async load() {
       if (loaded) return snapshot();
       if (!loadRequest) loadRequest = (async () => {
-        try { state = normalizeTaskLibrary(JSON.parse(await fs.readFile(filePath, 'utf8'))); }
+        try { state = normalizeTaskLibrary(JSON.parse(await fs.readFile(filePath, 'utf8')), now()); }
         catch (error) { if (error.code !== 'ENOENT') throw error; state = normalizeTaskLibrary(); }
         if (state.runs.some(run => run.status === 'running')) await commit(candidate => {
           for (const run of candidate.runs.filter(entry => entry.status === 'running')) {
@@ -359,7 +374,7 @@ function createScheduledTaskService(filePath, runPrompt, options = {}) {
         const next = { ...task, enabled: Boolean(enabled), updatedAt: now().toISOString() };
         if (next.enabled) {
           next.nextRunAt = nextScheduledAt(next, now());
-          if (!next.nextRunAt) throw new Error('单次任务已过期，请编辑执行日期后再启用。');
+          if (!next.nextRunAt) throw new Error('单次任务已过期或所选时间在该时区不存在，请编辑后再启用。');
         } else next.nextRunAt = null;
         candidate.tasks = candidate.tasks.map(item => item.id === id ? next : item);
       });

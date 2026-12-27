@@ -26,12 +26,13 @@ const within = (root, target) => { const relative = path.relative(root, target);
 
 async function execute(file, args, options = {}) {
   return new Promise((resolve, reject) => {
-    const child = spawn(file, args, { ...options, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
+    const { timeoutMs = 90_000, ...spawnOptions } = options;
+    const child = spawn(file, args, { ...spawnOptions, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'] });
     let output = ''; let timedOut = false;
     for (const stream of [child.stdout, child.stderr]) {
       stream.setEncoding('utf8'); stream.on('data', (chunk) => { output = (output + chunk).slice(-64_000); });
     }
-    const timer = setTimeout(() => { timedOut = true; child.kill(); }, 90_000);
+    const timer = setTimeout(() => { timedOut = true; child.kill(); }, timeoutMs);
     child.once('error', (error) => { clearTimeout(timer); reject(error); });
     child.once('close', (code) => {
       clearTimeout(timer);
@@ -141,7 +142,7 @@ function createWorkspaceTools(root, onProgress = () => {}, { bundleDirectory, bu
     const rootReal = await fs.realpath(root);
     if (!within(rootReal, await fs.realpath(managed))) throw new Error('工具安装目录超出 Scodex 范围。');
   }
-  async function paths() {
+  async function paths({ partial = false } = {}) {
     if (!managed) return null;
     try { await checkManagedDirectory(); } catch (error) { if (error.code === 'ENOENT') return null; throw error; }
     let manifest;
@@ -151,8 +152,8 @@ function createWorkspaceTools(root, onProgress = () => {}, { bundleDirectory, bu
     const managedReal = await fs.realpath(managed);
     const runtime = await fs.realpath(path.join(managed, manifest.directory));
     if (!within(managedReal, runtime)) throw new Error('工作空间工具不能链接到外部目录。');
-    const nodeDirectory = await fs.realpath(path.join(runtime, CATALOG.node.directory));
-    const pythonDirectory = await fs.realpath(path.join(runtime, 'python'));
+    const nodeDirectory = path.join(runtime, CATALOG.node.directory);
+    const pythonDirectory = path.join(runtime, 'python');
     const gitRoot = path.join(runtime, CATALOG.git.directory);
     const gitDirectory = manifest.gitVersion ? path.join(gitRoot, 'cmd') : null;
     if (!within(runtime, nodeDirectory) || !within(runtime, pythonDirectory)) throw new Error('工具目录超出安装范围。');
@@ -163,11 +164,15 @@ function createWorkspaceTools(root, onProgress = () => {}, { bundleDirectory, bu
       executables.push(path.join(gitDirectory, 'git.exe'));
     }
     for (const directory of directories) {
-      const stat = await fs.lstat(directory);
-      if (!stat.isDirectory() || stat.isSymbolicLink()) throw new Error('工具目录无效或使用了链接。');
+      let stat;
+      try { stat = await fs.lstat(directory); }
+      catch (error) { if (partial && error.code === 'ENOENT') continue; throw error; }
+      if (!stat.isDirectory() || stat.isSymbolicLink() || !within(runtime, await fs.realpath(directory))) throw new Error('工具目录无效或使用了链接。');
     }
     for (const file of executables) {
-      const stat = await fs.lstat(file);
+      let stat;
+      try { stat = await fs.lstat(file); }
+      catch (error) { if (partial && error.code === 'ENOENT') continue; throw error; }
       if (!stat.isFile() || stat.isSymbolicLink() || !within(runtime, await fs.realpath(file))) throw new Error('工具程序超出安装范围或不是有效文件。');
     }
     return { manifest, runtime, nodeDirectory, pythonDirectory, gitDirectory };
@@ -223,20 +228,24 @@ function createWorkspaceTools(root, onProgress = () => {}, { bundleDirectory, bu
     return { ok: results.every((result) => result.status === 'fulfilled'), output: results.map((result, index) =>
       result.status === 'fulfilled' ? result.value : `${checks[index][0]}: ${result.reason.message}`).join('\n') };
   }
-  async function install(sourceKind) {
+  async function install(sourceKind, { beforeDownload, operationId } = {}) {
     if (!managed) throw new Error('找不到 Scodex 工具安装目录。');
     if (process.platform !== 'win32' || process.arch !== 'x64') throw new Error('当前工具包仅支持 Windows x64。');
     if (busy) throw new Error('工作空间工具正在安装。');
     const includeGit = sourceKind !== 'application-bundle' || bundledGit;
     busy = true; let managedValidated = false; const log = []; const directory = 'runtime-' + crypto.randomUUID();
     const runtime = path.join(managed, directory);
-    const progress = (message, extra = {}) => { log.push(message); onProgress({ message, ...extra }); };
+    const progress = (message, extra = {}) => { log.push(message); onProgress({ message, operationId, ...extra }); };
     try {
+      const previousActive = sourceKind === 'automatic' ? await paths({ partial: true }).catch(() => null) : null;
       await fs.mkdir(managed, { recursive: true });
       await checkManagedDirectory();
       managedValidated = true;
       await fs.mkdir(runtime, { recursive: true });
+      let step = 0;
       for (const [name, item] of Object.entries(CATALOG)) {
+        step += 1;
+        const detail = { tool: name, step, totalSteps: includeGit ? 4 : 3, operationId };
         if (name === 'git' && !includeGit) continue;
         const archive = path.join(runtime, item.filename);
         let bytes;
@@ -245,10 +254,27 @@ function createWorkspaceTools(root, onProgress = () => {}, { bundleDirectory, bu
           bytes = await copyBundledVerified(item, bundleDirectory, archive);
           onProgress({ message: `已载入应用内置 ${name} ${item.version}`, received: bytes, total: bytes });
         } else {
-          progress(`正在下载 ${name} ${item.version}`);
-          bytes = await downloadVerified(item, archive, (value) => onProgress({ message: `正在下载 ${name} ${item.version}`, ...value }));
+          if (sourceKind === 'automatic') {
+            for (const [source, directory] of [['上次已校验缓存', previousActive?.runtime], ['应用内置包', bundleDirectory]]) {
+              if (!directory) continue;
+              try {
+                progress(`正在校验${source}中的 ${name} ${item.version}`, { ...detail, stage: 'verify' });
+                bytes = await copyBundledVerified(item, directory, archive);
+                progress(`已载入${source}中的 ${name}`, { ...detail, source, received: bytes, total: bytes });
+                break;
+              } catch {
+                // Invalid archives are never extracted. Check the next trusted source.
+                progress(`${source}中的 ${name} 不可用，将检查其他可信来源。`, detail);
+              }
+            }
+          }
+          if (bytes === undefined) {
+            await beforeDownload?.(item);
+            progress(`正在从官方源下载 ${name} ${item.version}`, { ...detail, stage: 'download' });
+            bytes = await downloadVerified(item, archive, (value) => onProgress({ message: `正在下载 ${name} ${item.version}`, ...detail, stage: 'download', ...value }));
+          }
         }
-        progress(`${name} SHA-256 校验通过（${bytes} 字节）`);
+        progress(`${name} SHA-256 校验通过（${bytes} 字节）`, { ...detail, stage: 'extract' });
         const destination = item.directory
           ? path.join(runtime, name === 'node' ? '' : item.directory)
           : path.join(runtime, 'python', 'Lib', 'site-packages');
@@ -293,6 +319,8 @@ function createWorkspaceTools(root, onProgress = () => {}, { bundleDirectory, bu
   }
   return {
     status, environment, gitExecutable, inspect,
+    diagnosticPaths: () => paths({ partial: true }),
+    repair: options => install('automatic', options),
     reinstall: () => install('official-download'),
     reinstallBundled: () => install('application-bundle'),
     ensureBundled,
@@ -300,4 +328,4 @@ function createWorkspaceTools(root, onProgress = () => {}, { bundleDirectory, bu
   };
 }
 
-module.exports = { CATALOG, copyBundledVerified, createWorkspaceTools, downloadVerified, extractZip };
+module.exports = { CATALOG, copyBundledVerified, createWorkspaceTools, downloadVerified, execute, extractZip };

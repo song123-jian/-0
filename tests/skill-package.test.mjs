@@ -42,6 +42,18 @@ test('invalid optional metadata fails closed for implicit invocation', () => {
   }
   assert.equal(parseSkillMetadata('').present, false);
 });
+test('skill event checks accept bounded declarations and reject paths or shell hooks outside their contract', () => {
+  const schema = 'scodex:\n  checks:\n    before_tool:\n      - tools: [write_file, run_command]\n        require_files: [package.json]\n    verification:\n      command: node --test tests/run.test.cjs\n      cwd: app\n      min_assertions: 2\n';
+  assert.deepEqual(parseSkillMetadata(schema).checks, {
+    beforeTool: [{ tools: ['write_file', 'run_command'], requireFiles: ['package.json'] }],
+    verification: { command: 'node --test tests/run.test.cjs', cwd: 'app', minAssertions: 2 },
+  });
+  for (const bad of [schema.replace('package.json', '../private.json'), schema.replace('write_file', 'mcp_custom'),
+    schema.replace('package.json', '.env'), schema.replace('tests/run.test.cjs', 'tests/run.test.cjs | Out-Null'),
+    schema.replace('min_assertions: 2', 'min_assertions: 0'), schema.replace('verification:', 'on_stop_shell:')]) {
+    assert.match(parseSkillMetadata(bad).issue, /事件检查/);
+  }
+});
 test('metadata read merges display fields while preserving full manifest purpose', async t => {
   const { source, file } = await fixture(t);
   await fs.writeFile(path.join(source, 'agents', 'openai.yaml'), metadata);

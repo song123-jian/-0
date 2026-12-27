@@ -1,6 +1,6 @@
 import videoFormat from '../../electron/chat-video-format.cjs';
 
-const { MAX_CHAT_VIDEO_BYTES, MAX_CHAT_VIDEO_DURATION_MS, MAX_CHAT_VIDEO_FRAME_BYTES, VIDEO_FRAME_PREFIX,
+const { MAX_CHAT_VIDEO_BYTES, MAX_CHAT_VIDEO_DURATION_MS, MAX_CHAT_VIDEO_FRAME_BYTES, MAX_CHAT_VIDEO_FRAMES, VIDEO_FRAME_PREFIX,
   sampleVideoTimes, videoMimeType } = videoFormat;
 
 export function isVideoFile(file) {
@@ -37,11 +37,50 @@ function frameDataUrl(canvas) {
   throw new Error('无法压缩视频采样帧，请降低视频分辨率后重试。');
 }
 
-export async function prepareChatVideo(file, { signal: cancellation, maxFrames } = {}) {
+async function seekFrame(video, milliseconds, signal) {
+  const seconds = milliseconds / 1000;
+  if (video.currentTime !== seconds) {
+    await waitForMedia(video, 'seeked', signal, () => { video.currentTime = seconds; });
+  } else if (video.readyState < video.HAVE_CURRENT_DATA) {
+    await waitForMedia(video, 'loadeddata', signal);
+  }
+  if (video.readyState < video.HAVE_CURRENT_DATA) throw new Error('无法读取视频采样位置的画面。');
+}
+
+async function detectSceneTimes(video, durationMs, capacity, signal) {
+  if (capacity < 5 || durationMs < 10_000) return [];
+  const canvas = document.createElement('canvas');
+  canvas.width = 24;
+  canvas.height = 16;
+  const context = canvas.getContext('2d', { willReadFrequently: true });
+  if (!context) return [];
+  const changes = [], probes = capacity * 2;
+  let previous;
+  for (let index = 0; index < probes; index++) {
+    signal.throwIfAborted();
+    const time = Math.floor((durationMs - 80) * index / (probes - 1));
+    await seekFrame(video, time, signal);
+    context.drawImage(video, 0, 0, canvas.width, canvas.height);
+    const { data } = context.getImageData(0, 0, canvas.width, canvas.height);
+    if (previous) {
+      let difference = 0;
+      for (let byte = 0; byte < data.length; byte += 4) {
+        difference += Math.max(Math.abs(data[byte] - previous[byte]), Math.abs(data[byte + 1] - previous[byte + 1]),
+          Math.abs(data[byte + 2] - previous[byte + 2]));
+      }
+      difference /= canvas.width * canvas.height * 255;
+      if (difference >= 0.08) changes.push({ time, difference });
+    }
+    previous = data;
+  }
+  return changes.sort((a, b) => b.difference - a.difference).map(change => change.time);
+}
+
+export async function prepareChatVideo(file, { signal: cancellation, maxFrames = MAX_CHAT_VIDEO_FRAMES, requestedTimes } = {}) {
   const mimeType = videoMimeType(file.name);
   if (!mimeType) throw new Error('视频仅支持 MP4 或 WebM。');
   if (!file.size || file.size > MAX_CHAT_VIDEO_BYTES) throw new Error('视频为空或超过 512 MB。');
-  const timeout = AbortSignal.timeout(20_000);
+  const timeout = AbortSignal.timeout(45_000);
   const signal = cancellation ? AbortSignal.any([cancellation, timeout]) : timeout;
   signal.throwIfAborted();
   const video = document.createElement('video');
@@ -62,15 +101,10 @@ export async function prepareChatVideo(file, { signal: cancellation, maxFrames }
     const context = canvas.getContext('2d');
     if (!context) throw new Error('无法准备视频采样帧。');
     const frames = [];
-    for (const timeMs of sampleVideoTimes(durationMs, maxFrames)) {
+    const scenes = await detectSceneTimes(video, durationMs, maxFrames, signal);
+    for (const timeMs of sampleVideoTimes(durationMs, maxFrames, requestedTimes, scenes)) {
       signal.throwIfAborted();
-      const seconds = timeMs / 1000;
-      if (video.currentTime !== seconds) {
-        await waitForMedia(video, 'seeked', signal, () => { video.currentTime = seconds; });
-      } else if (video.readyState < video.HAVE_CURRENT_DATA) {
-        await waitForMedia(video, 'loadeddata', signal);
-      }
-      if (video.readyState < video.HAVE_CURRENT_DATA) throw new Error('无法读取视频采样位置的画面。');
+      await seekFrame(video, timeMs, signal);
       context.drawImage(video, 0, 0, canvas.width, canvas.height);
       frames.push({ timeMs, dataUrl: frameDataUrl(canvas) });
     }

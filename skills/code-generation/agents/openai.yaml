@@ -1,0 +1,4 @@
+interface:
+  display_name: "项目内代码实现"
+  short_description: "沿用项目约定实现一个可验收的行为，核对入口、错误和最终状态"
+  default_prompt: "请使用 $code-generation，按现有项目约定实现指定功能或生成局部脚手架，核对实际入口、错误路径与重开结果，给出涉及文件和操作证据。"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "代码库定向导航"
+  short_description: "从用户操作追到入口、数据落点和定向测试，标出最小修改范围"
+  default_prompt: "请使用 $codebase-orientation，从用户目标定位陌生仓库的入口、依赖和本地运行路径，给出入口、核心关系、最小修改面、运行前置条件和定向命令。"

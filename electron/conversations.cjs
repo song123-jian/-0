@@ -7,6 +7,7 @@ const { MAX_VISUALIZATIONS_PER_MESSAGE, normalizeVisualizationHtml, normalizeWid
 const { normalizeCheckpoint } = require('./context-compaction.cjs');
 const { normalizeContextCycle } = require('./context-cycle.cjs');
 const { normalizeContextBreakdown } = require('./context-accounting.cjs');
+const { inputBudget } = require('./context-budget.cjs');
 const { MODEL_MODES } = require('./model-modes.cjs');
 const { normalizeConversationGoal, normalizeGoalRun } = require('./conversation-goals.cjs');
 const { cloneHistoricalMessages } = require('./conversation-turns.cjs');
@@ -14,6 +15,7 @@ const { isLegacyRecoverableNetworkMessage } = require('./model-network-errors.cj
 const { ACCOUNT, RESOURCE_ID } = require('../team-service/store.cjs');
 const { normalizeFileContextMeta } = require('./file-context.cjs');
 const { normalizeTurnExecution } = require('./turn-execution.cjs');
+const { normalizeSteeringPlanReceipt } = require('./steering-plan.cjs');
 const { normalizeDelivery } = require('./delivery-policy.cjs');
 const { recoverRoleExecution } = require('./role-collaboration.cjs');
 
@@ -58,6 +60,9 @@ function normalizeOperations(value, contentLength) {
     const operation = {
       id: validId(item.id), name: item.name.slice(0, 100), title: String(item.title || '').slice(0, 160),
       status: item.status === 'running' ? 'interrupted' : ['succeeded', 'failed', 'cancelled', 'interrupted', 'deferred'].includes(item.status) ? item.status : 'interrupted',
+      ...(typeof item.taskId === 'string' && /^[a-zA-Z0-9_-]{1,100}$/u.test(item.taskId) ? { taskId: item.taskId } : {}),
+      ...(typeof item.stepId === 'string' && /^step-\d{1,2}$/u.test(item.stepId) ? { stepId: item.stepId } : {}),
+      ...(typeof item.proposalVersion === 'string' && /^[a-f0-9]{64}$/u.test(item.proposalVersion) ? { proposalVersion: item.proposalVersion } : {}),
       ...(Number.isInteger(item.contentOffset) && item.contentOffset >= 0 && item.contentOffset <= contentLength ? { contentOffset: item.contentOffset } : {}),
       detail: String(item.detail || ''), path: String(item.path || ''),
       output: String(item.output || ''), diff: String(item.diff || ''),
@@ -77,7 +82,7 @@ function normalizeOperations(value, contentLength) {
           && !/^[\\/]|(?:^|[\\/])\.\.(?:[\\/]|$)/u.test(value)))].slice(0, 100) } : {}),
       ...(item.truncated ? { truncated: true } : {}),
       ...(item.replayed === true && { replayed: true }),
-      ...(item.status === 'deferred' && ['duplicate', 'loop', 'directory-rules'].includes(item.deferredReason) ? { deferredReason: item.deferredReason } : {}),
+      ...(item.status === 'deferred' && ['duplicate', 'loop', 'directory-rules', 'failure-route-stopped'].includes(item.deferredReason) ? { deferredReason: item.deferredReason } : {}),
       ...(item.status === 'succeeded' && typeof item.completedEffectKey === 'string' && /^[a-f0-9]{64}$/.test(item.completedEffectKey)
         ? { completedEffectKey: item.completedEffectKey } : {}),
       ...(item.name === 'skill_verified' && item.status === 'succeeded' && typeof item.skillProof?.id === 'string'
@@ -85,6 +90,7 @@ function normalizeOperations(value, contentLength) {
         && Number.isSafeInteger(item.skillProof.assertions) && item.skillProof.assertions > 0
         ? { skillProof: { id: item.skillProof.id, version: item.skillProof.version, assertions: item.skillProof.assertions } } : {}),
       ...(screenshots.has(index) ? { screenshot: screenshots.get(index) } : {}),
+      ...(item.name === 'update_plan' && Number.isSafeInteger(item.planRevision) && item.planRevision > 0 ? { planRevision: item.planRevision } : {}),
       ...(Array.isArray(item.plan) ? { plan: item.plan.filter((step) => step && typeof step.text === 'string' && ['pending', 'in_progress', 'completed'].includes(step.status)).map((step) => ({ text: step.text, status: step.status })) } : {}),
     };
     const value = item.visualization;
@@ -129,11 +135,18 @@ function normalizeContextUsage(usage) {
   if (!Number.isFinite(usage?.sentTokens)) return null;
   const tokens = value => Number.isFinite(value) && value >= 0 ? Math.floor(value) : null;
   const capacity = tokens(usage.capacityTokens);
-  const contextUsage = { sentTokens: Math.max(0, Math.floor(usage.sentTokens)), capacityTokens: capacity || null };
+  const budget = inputBudget(Math.max(0, Math.floor(usage.sentTokens)), capacity === 0 && !usage.overBudget ? null : capacity);
+  const contextUsage = { sentTokens: budget.sentTokens, capacityTokens: budget.capacityTokens };
   for (const field of ['messageTokens', 'toolTokens', 'reservedOutputTokens', 'compressedUnits', 'windowTokens', 'toolCount']) {
     if (Object.hasOwn(usage, field)) contextUsage[field] = tokens(usage[field]);
   }
-  if (usage.overBudget === true) contextUsage.overBudget = true;
+  for (const field of ['autoCompactTokens', 'reportedInputTokens']) {
+    if (Number.isSafeInteger(usage[field]) && usage[field] >= 0) contextUsage[field] = usage[field];
+  }
+  if (['total', 'body_after_prefix'].includes(usage.autoCompactScope)) contextUsage.autoCompactScope = usage.autoCompactScope;
+  if (budget.overByTokens > 0) contextUsage.overByTokens = budget.overByTokens;
+  if (budget.overBudget || usage.overBudget === true) contextUsage.overBudget = true;
+  if (typeof usage.callId === 'string' && /^[a-f0-9-]{36}$/i.test(usage.callId)) contextUsage.callId = usage.callId;
   if (typeof usage.toolTokensIncludedInMessages === 'boolean') contextUsage.toolTokensIncludedInMessages = usage.toolTokensIncludedInMessages;
   const breakdown = normalizeContextBreakdown(usage.breakdown, contextUsage.sentTokens);
   if (breakdown) contextUsage.breakdown = breakdown;
@@ -173,9 +186,22 @@ function normalizeMessage(message) {
   const normalizedFileContextMeta = normalizeFileContextMeta(message.fileContextMeta, fileContext);
   const fileContextMeta = normalizedFileContextMeta && rawFileContext.length > fileContext.length
     ? { ...normalizedFileContextMeta, sourceResolved: false, truncated: true } : normalizedFileContextMeta;
+  const storedPlan = message.steering?.status === 'accepted' ? normalizeSteeringPlanReceipt(message.steering.plan) : null;
+  const steeringStatus = message.steering?.status;
+  const steeringRoot = message.steering?.workspaceRoot;
+  const recoverableSteering = ['queued', 'deferred'].includes(steeringStatus)
+    && typeof steeringRoot === 'string' && steeringRoot.length > 0 && steeringRoot.length <= 32768 && !steeringRoot.includes('\0');
+  const anchor = message.timelineAnchor;
+  const timelineAnchor = message.role === 'user' && (message.steering || message.resumeCommand === true)
+    && typeof anchor?.requestId === 'string' && /^[a-z0-9_-]{1,100}$/i.test(anchor.requestId)
+    && Number.isSafeInteger(anchor.contentOffset) && anchor.contentOffset >= 0
+    && Number.isSafeInteger(anchor.operationCount) && anchor.operationCount >= 0
+    ? { requestId: anchor.requestId, contentOffset: anchor.contentOffset, operationCount: anchor.operationCount } : null;
   return {
     id: validId(message.id), role: message.role, content: message.content,
     ...(message.role === 'user' && message.resumeCommand === true ? { resumeCommand: true } : {}),
+    ...(timelineAnchor && { timelineAnchor }),
+    ...(message.role === 'user' && message.resumeCommand === true && message.resumeWhileRunning === true && { resumeWhileRunning: true }),
     ...(message.role === 'user' && ['attached', 'reference'].includes(message.attachmentClarification) ? { attachmentClarification: message.attachmentClarification } : {}),
     ...(message.role === 'user' && typeof message.queueItemId === 'string' && /^[a-zA-Z0-9_-]{1,100}$/.test(message.queueItemId) ? { queueItemId: message.queueItemId } : {}),
     ...(message.role === 'assistant' && message.runtimeNarrative === true ? { runtimeNarrative: true } : {}),
@@ -185,6 +211,7 @@ function normalizeMessage(message) {
     ...(message.contextAction === true ? { contextAction: true } : {}),
     ...(message.role === 'assistant' && normalizeContextCycle(message.contextCycle) && { contextCycle: normalizeContextCycle(message.contextCycle) }),
     ...(message.role === 'assistant' && normalizeCheckpoint(message.contextCheckpoint) ? { contextCheckpoint: normalizeCheckpoint(message.contextCheckpoint) } : {}),
+    ...(message.role === 'assistant' && message.resumeDisabled === true ? { resumeDisabled: true } : {}),
     ...(contextUsage && { contextUsage }),
     ...(turnExecution && { turnExecution }),
     ...(message.role === 'assistant' && normalizeDelivery(message.delivery) && { delivery: normalizeDelivery(message.delivery) }),
@@ -193,10 +220,11 @@ function normalizeMessage(message) {
     }),
     ...(message.role === 'user' && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(message.steering?.id || '') && /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i.test(message.steering?.requestId || '') ? { steering: {
       id: message.steering.id, requestId: message.steering.requestId,
-      status: ['accepted', 'expired', 'failed'].includes(message.steering.status) ? message.steering.status
-        : message.steering.status === 'queued' && message.steering.workspaceRoot ? 'queued' : 'expired',
-      ...(message.steering.status === 'queued' && typeof message.steering.workspaceRoot === 'string' && message.steering.workspaceRoot.length <= 32768
-        && !message.steering.workspaceRoot.includes('\0') ? { workspaceRoot: message.steering.workspaceRoot, scopeProjectId: validProjectId(message.steering.scopeProjectId) } : {}),
+      status: ['accepted', 'expired', 'failed', 'rejected', 'unknown'].includes(steeringStatus) ? steeringStatus
+        : ['dispatching', 'submitting'].includes(steeringStatus) ? 'unknown'
+        : recoverableSteering ? steeringStatus : 'expired',
+      ...(storedPlan && { plan: storedPlan.status === 'pending' ? { ...storedPlan, status: 'unconfirmed' } : storedPlan }),
+      ...(recoverableSteering ? { workspaceRoot: steeringRoot, scopeProjectId: validProjectId(message.steering.scopeProjectId) } : {}),
     } } : {}),
     ...(message.role === 'assistant' && Number.isInteger(message.finalContentOffset) && message.finalContentOffset >= 0 && message.finalContentOffset <= message.content.length ? { finalContentOffset: message.finalContentOffset } : {}),
     ...(typeof message.executionEnabled === 'boolean' ? { executionEnabled: message.executionEnabled } : {}),
@@ -223,7 +251,7 @@ function normalizeMessage(message) {
     ...(validEffort(message.reasoningEffort) ? { reasoningEffort: message.reasoningEffort } : {}),
     ...(message.error ? { error: String(message.error) } : {}),
     ...(message.cancelled || message.pending ? { cancelled: true } : {}),
-    ...(message.role === 'assistant' && (message.resumable === true
+    ...(message.role === 'assistant' && message.resumeDisabled !== true && (message.resumable === true
       || (!message.contextAction && isLegacyRecoverableNetworkMessage(message.error))) ? { resumable: true } : {}),
     ...(message.role === 'assistant' && elapsed !== null ? { elapsedMs: elapsed } : {}),
     ...(Number.isFinite(message.stoppedAfter) ? { stoppedAfter: Math.max(0, Math.min(3600, Math.floor(message.stoppedAfter))) } : {}),
@@ -313,6 +341,7 @@ function normalizeLibrary(value, now = new Date().toISOString()) {
       ...(validProjectId(entry.projectId) ? { projectId: entry.projectId } : {}),
       ...(teamTask && { teamTask }),
       ...(validProjectId(entry.parentId) && entry.parentId !== id ? { parentId: entry.parentId } : {}),
+      ...(entry.backupImported === true ? { backupImported: true } : {}),
       pinned: Boolean(entry.pinned), unreadResult: entry.unreadResult === true, messages,
       archivedAt: Number.isFinite(Date.parse(entry.archivedAt)) ? entry.archivedAt : null,
     };
@@ -362,7 +391,7 @@ function normalizeLibrary(value, now = new Date().toISOString()) {
 
 function recoverQueuedSteering(library, isRequestActive = () => false) {
   return { ...library, conversations: library.conversations.map(chat => {
-    const pending = new Set(chat.messages.filter(message => message.steering?.status === 'queued'
+    const pending = new Set(chat.messages.filter(message => ['queued', 'deferred'].includes(message.steering?.status)
       && !isRequestActive(message.steering.requestId)));
     if (!pending.size) return chat;
     const recoverable = [...pending].filter(message => message.steering.workspaceRoot).map(message => ({ ...message,

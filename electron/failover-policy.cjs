@@ -3,10 +3,33 @@
 const DEFAULT_FAILOVER = Object.freeze({
   enabled: false,
   order: [],
-  failureThreshold: 2,
+  failureThreshold: 9,
+  errorRateThreshold: 0.6,
+  errorRateWindow: 20,
+  minimumSamples: 10,
   cooldownSec: 60,
-  probeSuccesses: 1,
+  probeSuccesses: 3,
 });
+
+const FAILOVER_FIELDS = Object.freeze({
+  failureThreshold: [1, 10], errorRateWindow: [10, 100], minimumSamples: [10, 100],
+  cooldownSec: [5, 3600], probeSuccesses: [1, 3],
+});
+
+function validateFailoverPolicy(value = {}) {
+  for (const [key, [min, max]] of Object.entries(FAILOVER_FIELDS)) {
+    if (value[key] !== undefined && (!Number.isSafeInteger(value[key]) || value[key] < min || value[key] > max)) {
+      throw Error('备用线路参数 ' + key + ' 必须是 ' + min + '—' + max + ' 范围内的整数。');
+    }
+  }
+  if (value.errorRateThreshold !== undefined && (typeof value.errorRateThreshold !== 'number'
+    || !Number.isFinite(value.errorRateThreshold) || value.errorRateThreshold < 0.1 || value.errorRateThreshold > 1)) {
+    throw Error('备用线路错误率阈值必须在 10%—100% 范围内。');
+  }
+  if ((value.minimumSamples ?? DEFAULT_FAILOVER.minimumSamples) > (value.errorRateWindow ?? DEFAULT_FAILOVER.errorRateWindow)) {
+    throw Error('最小样本数不能超过错误率统计窗口。');
+  }
+}
 
 function bounded(value, min, max, fallback) {
   return Number.isSafeInteger(value) ? Math.max(min, Math.min(max, value)) : fallback;
@@ -17,10 +40,15 @@ function normalizeFailoverPolicy(input = {}, serviceIds = []) {
   const order = Array.isArray(input.order)
     ? [...new Set(input.order.filter(id => typeof id === 'string' && (!allowed.size || allowed.has(id))))]
     : [];
+  const errorRateWindow = bounded(input.errorRateWindow, 10, 100, DEFAULT_FAILOVER.errorRateWindow);
   return {
     enabled: input.enabled === true,
     order,
-    failureThreshold: bounded(input.failureThreshold, 1, 5, DEFAULT_FAILOVER.failureThreshold),
+    failureThreshold: bounded(input.failureThreshold, 1, 10, DEFAULT_FAILOVER.failureThreshold),
+    errorRateThreshold: typeof input.errorRateThreshold === 'number' && input.errorRateThreshold >= 0.1 && input.errorRateThreshold <= 1
+      ? input.errorRateThreshold : DEFAULT_FAILOVER.errorRateThreshold,
+    errorRateWindow,
+    minimumSamples: bounded(input.minimumSamples, 10, errorRateWindow, Math.min(DEFAULT_FAILOVER.minimumSamples, errorRateWindow)),
     cooldownSec: bounded(input.cooldownSec, 5, 3600, DEFAULT_FAILOVER.cooldownSec),
     probeSuccesses: bounded(input.probeSuccesses, 1, 3, DEFAULT_FAILOVER.probeSuccesses),
   };
@@ -41,7 +69,7 @@ function createFailoverController(policy = {}, { now = () => Date.now() } = {}) 
   const stateFor = id => {
     let state = states.get(id);
     if (!state) {
-      state = { failures: 0, openUntil: 0, probes: 0, probeInFlight: false, generation: 0 };
+      state = { failures: 0, outcomes: [], openUntil: 0, probes: 0, probeInFlight: false, generation: 0 };
       states.set(id, state);
     }
     return state;
@@ -74,8 +102,17 @@ function createFailoverController(policy = {}, { now = () => Date.now() } = {}) 
           if (settled || generation !== state.generation) return null;
           settled = true;
           if (!probe) {
+            if (outcome === 'success' || outcome === 'pre-send-failure' || outcome === 'response-failure') {
+              state.outcomes.push(outcome === 'success');
+              if (state.outcomes.length > normalized.errorRateWindow) state.outcomes.shift();
+            }
             if (outcome === 'success') state.failures = 0;
-            if (outcome === 'pre-send-failure' && ++state.failures >= normalized.failureThreshold) reopen(state);
+            if (outcome === 'pre-send-failure' || outcome === 'response-failure') state.failures++;
+            const enoughSamples = state.outcomes.length >= normalized.minimumSamples;
+            const errorRate = state.outcomes.length
+              ? state.outcomes.filter(success => !success).length / state.outcomes.length : 0;
+            if (state.failures >= normalized.failureThreshold
+              || enoughSamples && errorRate > normalized.errorRateThreshold) reopen(state);
             return null;
           }
           state.probeInFlight = false;
@@ -88,6 +125,7 @@ function createFailoverController(policy = {}, { now = () => Date.now() } = {}) 
           const successes = ++state.probes;
           if (successes < required) return { state: 'half-open', successes, required };
           reset(state, 0);
+          state.outcomes = [];
           return { state: 'closed', successes, required };
         },
       };
@@ -105,7 +143,7 @@ function createFailoverController(policy = {}, { now = () => Date.now() } = {}) 
   };
 }
 
-module.exports = { DEFAULT_FAILOVER, normalizeFailoverPolicy, isFailoverEligibleFailure, createFailoverController };
+module.exports = { DEFAULT_FAILOVER, validateFailoverPolicy, normalizeFailoverPolicy, isFailoverEligibleFailure, createFailoverController };
 
 
 

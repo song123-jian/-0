@@ -368,7 +368,7 @@ test('advisor uses its independently encrypted connection and selected protocol 
   const advisor = await reopened.request('advisor');
   assert.equal(advisor.endpoint, 'https://advisor.example/v1/chat/completions'); assert.equal(advisor.apiKey, 'advisor-secret');
   assert.equal(advisor.model, 'advisor-model'); assert.equal(advisor.reasoning_effort, 'high');
-  assert.equal(advisor.retryLimit, 5); assert.equal(advisor.maxOutputTokens, 0); assert.equal(advisor.toolProtocol, 'json');
+  assert.equal(advisor.retryLimit, 9); assert.equal(advisor.maxOutputTokens, 0); assert.equal(advisor.toolProtocol, 'json');
   assert.equal(advisor.temperature, null, 'Advisor must use provider-default sampling without guessing model capabilities');
   assert.equal((await reopened.request('main')).apiKey, 'main-secret'); assert.equal((await reopened.request('subagent')).apiKey, 'child-secret');
 });
@@ -436,15 +436,23 @@ test('quick greeting, separate effort error and credential-free network timings 
 test('reliability settings save, reopen and reach the request without credential loss', async t => {
   const { service, file } = await fixture(t);
   await service.save({ ...DEFAULT_CONNECTION, model: 'fixture', models: ['fixture'], apiKey: 'fixture-secret', retryLimit: 3,
-    autoReconnect: true, reconnectStrategy: 'fixed', reconnectInitialDelaySec: 2, reconnectMaxDelaySec: 12, initialResponseTimeoutSec: 75, sseIdleTimeoutSec: 321 });
+    autoReconnect: true, reconnectStrategy: 'fixed', reconnectInitialDelaySec: 2, reconnectMaxDelaySec: 12, initialResponseTimeoutSec: 75, responseChunkTimeoutSec: 321, requestTotalTimeoutSec: 450 });
   const reopened = createModelConnection(file, { encryption }), request = await reopened.request();
   assert.equal(request.retryLimit, 3); assert.equal(request.reliability.reconnectStrategy, 'fixed');
   assert.equal(request.reliability.reconnectInitialDelaySec, 2);
-  assert.equal(request.requestTimeouts.initialSseIdleMs, 75000); assert.equal(request.requestTimeouts.sseIdleMs, 321000);
+  assert.deepEqual(request.requestTimeouts, { streamFirstByteMs: 75000, streamIdleMs: 321000, nonStreamTotalMs: 450000 });
   assert.equal(request.apiKey, 'fixture-secret');
   const before = await fs.readFile(file);
-  await assert.rejects(reopened.save({ ...await reopened.get(), retryLimit: 6 }), /范围内的整数/);
+  await assert.rejects(reopened.save({ ...await reopened.get(), retryLimit: 11 }), /范围内的整数/);
   assert.deepEqual(await fs.readFile(file), before);
+});
+
+test('new-format reliability settings save and reopen with six retries', async t => {
+  const { file, service } = await fixture(t);
+  await service.save({ ...DEFAULT_CONNECTION, model: 'fixture', models: ['fixture'], apiKey: 'fixture-secret', retryLimit: 6 });
+  const reopened = createModelConnection(file, { encryption });
+  assert.equal((await reopened.get()).retryLimit, 6);
+  assert.equal((await reopened.request()).retryLimit, 6);
 });
 
 test('legacy retry six loads as five while retaining custom timeouts and encrypted credentials', async t => {
@@ -452,11 +460,13 @@ test('legacy retry six loads as five while retaining custom timeouts and encrypt
   await service.save({ ...DEFAULT_CONNECTION, model: 'fixture', models: ['fixture'], apiKey: 'fixture-secret', sseIdleTimeoutSec: 217 });
   const legacy = JSON.parse(await fs.readFile(file, 'utf8'));
   legacy.config.retryLimit = 6;
-  delete legacy.config.autoReconnect; delete legacy.config.reconnectStrategy;
+  delete legacy.config.autoReconnect; delete legacy.config.reconnectStrategy; delete legacy.config.responseChunkTimeoutSec;
   await fs.writeFile(file, JSON.stringify(legacy));
   const before = await fs.readFile(file), reopened = createModelConnection(file, { encryption }), config = await reopened.get();
   assert.equal(config.retryLimit, 5); assert.equal(config.sseIdleTimeoutSec, 217);
-  assert.equal((await reopened.request()).apiKey, 'fixture-secret');
+  const request = await reopened.request();
+  assert.equal(request.requestTimeouts.streamIdleMs, 217000);
+  assert.equal(request.apiKey, 'fixture-secret');
   assert.deepEqual(await fs.readFile(file), before, 'reading migration must not rewrite the user original');
 });
 

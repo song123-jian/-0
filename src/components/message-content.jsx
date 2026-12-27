@@ -1,13 +1,16 @@
-import React, { createContext, useContext, useEffect, useMemo, useRef, useState } from 'react';
-import { Check, ChevronRight, Clipboard, Code2, FileCode2, FileText, LoaderCircle, Maximize2, MessageSquareText, Pause, ShieldAlert, WrapText, X } from 'lucide-react';
-import { currentPlanStep, formatCompletionTime, formatDuration, hasFinalAnswerBoundary, messageContentParts, messageDisplayEntries, messageElapsedMs, messageProgressLabel, messageProgressState, modelWaitElapsedMs, parseInline, parseMessageBlocks, progressElapsedMs, reviewTranscriptEntry, showTranscriptProgress } from '../lib/message-presentation.js';
-import { AgentApproval, TranscriptOverview, ModelQualityNotice } from './transcript-events.jsx';
+import React, { createContext, useContext, useEffect, useId, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { Check, Clipboard, Code2, FileCode2, FileText, LoaderCircle, Maximize2, MessageSquareText, Pause, ShieldAlert, WrapText, X } from 'lucide-react';
+import { currentPlanStep, formatCompletionTime, formatDuration, hasFinalAnswerBoundary, latestTranscriptPlan, messageDisplayEntries, messageProgressLabel, messageProgressState, modelWaitElapsedMs, parseInline, parseMessageBlocks, progressElapsedMs, reviewTranscriptEntry, showTranscriptProgress, transcriptFinalOffset } from '../lib/message-presentation.js';
+import { AgentApproval } from './transcript-events.jsx';
 import { HighlightedCode } from './highlighted-code.jsx';
-import { ActivityTimeline } from './activity/ActivityTimeline.jsx';
+import { ActivitySummary } from './activity/ActivityTimeline.jsx';
+import { ProcessPanel } from './activity/ProcessPanel.jsx';
 import { messagePathName, parseLocalPaths, sourceLocationLabel } from '../lib/message-paths.js';
-import { deliveryPresentation, formatDeliveryDuration } from '../lib/delivery-report.js';
+import { deliveryPresentation } from '../lib/delivery-report.js';
 import { taskFile } from '../lib/task-results.js';
+import { processSummaryTarget } from '../lib/task-process.js';
 import { DeliveryReport } from './DeliveryReport.jsx';
+import './task-transcript.css';
 
 const DeliveryPathContext = createContext(null);
 
@@ -221,8 +224,56 @@ function ReviewComments({ comments, onPath }) {
   </details>;
 }
 
+const noInlineMessages = [];
+
+function TranscriptPlan({ revision, pending, ref }) {
+  const plan = revision?.plan;
+  if (!plan) return null;
+  const done = plan.filter(step => step.status === 'completed').length;
+  const current = plan.find(step => step.status === 'in_progress');
+  const state = done === plan.length && pending ? ' · 计划步骤已完成，任务尚未交付' : '';
+  return <details className="transcript-plan" ref={ref}>
+    <summary aria-label="查看任务计划">任务计划 {done}/{plan.length}{revision.planRevision > 0 && ` · 第 ${revision.planRevision} 版`}{state}</summary>
+    <ol>{plan.map((step, index) => <li key={index} data-state={step.status}><span>{({ completed: '已完成', in_progress: '进行中', pending: '待处理' })[step.status]}</span>{step.text}</li>)}</ol>
+    {current && pending && <p>当前步骤 {current.text}</p>}
+  </details>;
+}
+
 export function AssistantTranscript({ message, onApplyCode, onPath, onApproval, onOpenFile, onBrowser, onServices, renderResult, question,
-  details, deliveryChange, artifactInvalid, workspaceRoot, onDeliveryFile, auxiliaryNotice }) {
+  details, deliveryChange, artifactInvalid, workspaceRoot, onDeliveryFile, auxiliaryNotice, afterContent,
+  inlineMessages = noInlineMessages, renderInlineMessage }) {
+  const panelId = useId();
+  const summary = useRef(null), source = useRef(null), restore = useRef(null);
+  const planRef = useRef(null), reportRef = useRef(null);
+  const [processView, setProcessView] = useState(null);
+  useLayoutEffect(() => {
+    if (!processView && restore.current) {
+      const { element, viewport, offset } = restore.current;
+      restore.current = null;
+      const target = element.isConnected ? element : summary.current;
+      target?.focus({ preventScroll: true });
+      if (target === element && viewport?.isConnected) {
+        viewport.scrollTop += target.getBoundingClientRect().top - viewport.getBoundingClientRect().top - offset;
+      } else target?.scrollIntoView({ block: 'nearest' });
+    } else if (processView?.focusSummary) {
+      summary.current?.focus({ preventScroll: true });
+      summary.current?.nextElementSibling?.scrollIntoView({ block: 'nearest' });
+    }
+  }, [processView]);
+  function openActivity(element, target) {
+    const viewport = element.closest('.conversation-scroll');
+    source.current = { element, viewport, offset: viewport ? element.getBoundingClientRect().top - viewport.getBoundingClientRect().top : 0 };
+    setProcessView(target ? { mode: 'records', target } : { mode: 'overview', focusSummary: true });
+  }
+  function closeActivity() {
+    restore.current = source.current;
+    source.current = null;
+    setProcessView(null);
+  }
+  function focusSection(element) {
+    element?.focus({ preventScroll: true });
+    element?.scrollIntoView({ block: 'nearest' });
+  }
   const separate = hasFinalAnswerBoundary(message) || Boolean(message.delivery && !message.error && !message.cancelled);
   const { entries, answer, comments } = useMemo(() => {
     const comments = new Map();
@@ -231,15 +282,15 @@ export function AssistantTranscript({ message, onApplyCode, onPath, onApproval, 
       for (const comment of parsed.comments) if (comments.size < 50) comments.set(JSON.stringify(comment), comment);
       return { ...entry, text: parsed.text };
     };
-    const entries = messageDisplayEntries(message).map(entry => entry.type === 'text' && (!separate || !entry.final) ? parse(entry) : entry);
-    const answer = separate ? parse({ type: 'text', text: messageContentParts(message).answer, final: true }).text : '';
+    const entries = messageDisplayEntries(message, inlineMessages).map(entry => entry.type === 'text' && (!separate || !entry.final) ? parse(entry) : entry);
+    const answer = separate ? parse({ type: 'text', text: (message.content || '').slice(transcriptFinalOffset(message, inlineMessages)).trim(), final: true }).text : '';
     return { entries, answer, comments: Array.from(comments.values()) };
-  }, [message.content, message.operations, message.pending, message.finalContentOffset, message.error, message.cancelled, separate]);
+  }, [message.content, message.operations, message.pending, message.finalContentOffset, message.error, message.cancelled, separate, inlineMessages]);
 
   const progress = showTranscriptProgress(message);
   const settled = !message.pending;
   const interrupted = settled && Boolean(message.error || message.cancelled || message.resumable);
-  const duration = settled && formatDeliveryDuration(messageElapsedMs(message));
+  const plan = latestTranscriptPlan(message);
   const evidence = deliveryPresentation(message, deliveryChange, artifactInvalid);
   const knownArtifacts = useMemo(() => new Map((message.delivery?.artifacts || [])
     .map(value => taskFile(workspaceRoot, value.path)).filter(Boolean).map(file => [file.key, file.relative])), [message.delivery, workspaceRoot]);
@@ -255,44 +306,45 @@ export function AssistantTranscript({ message, onApplyCode, onPath, onApproval, 
     knownArtifacts.get(taskFile(workspaceRoot, token.path)?.key) || '') : new Set(), [answer, knownArtifacts, workspaceRoot]);
   const artifacts = evidence && onDeliveryFile && evidence.artifacts.filter(file => !inline.has(file.path));
   const renderText = content => <MessageContent content={content} onPath={onPath} onApplyCode={!message.error && !message.cancelled ? onApplyCode : undefined} />;
-  const renderActivity = entries => <>
-    {progress && !interrupted && <MessageProgress message={message} />}
-    <ModelQualityNotice operations={message.operations} pending={message.pending} />
-    {message.reasoningSummaries?.length > 0 && <details className="message-reasoning-summary">
-      <summary>推理摘要</summary>
-      {message.reasoningSummaries.map(item => <p key={item.id}>{item.text}</p>)}
-    </details>}
-    <ActivityTimeline key={message.id} message={message} entries={entries} onOpenFile={onOpenFile}
-      onBrowser={onBrowser} onServices={onServices} renderResult={!separate ? renderResult : undefined}
-      renderText={entry => entry.text && <MessageContent key={'text-' + entry.start} content={entry.text}
-        onPath={onPath} onApplyCode={entry.final && !message.error ? onApplyCode : undefined} />} />
-    {message.operations?.length > 0 && <TranscriptOverview operations={message.operations} onOpenFile={onOpenFile} />}
-    {details}
-  </>;
-  const activityEntries = separate ? entries.filter(entry => entry.type !== 'text' || !entry.final) : entries;
-  const compactActivity = separate || message.pending || interrupted;
-  const hasActivity = progress || activityEntries.length > 0 || message.reasoningSummaries?.length > 0 || Boolean(details);
-  const measured = Number.isFinite(message.elapsedMs) || Number.isFinite(message.stoppedAfter);
+  const activityEntries = useMemo(() => entries.filter(entry => entry.operation || entry.entries), [entries]);
+  const hasActivity = activityEntries.length > 0 || message.reasoningSummaries?.length > 0 || Boolean(details)
+    || message.operations?.some(item => item.name === 'model_quality_warning');
   return <div className="assistant-transcript">
-    {interrupted && <MessageProgress message={message} />}
+    <div className="transcript-flow">{entries.map(entry => {
+      if (entry.type === 'text') return (!separate || !entry.final) && entry.text && <MessageContent key={'text-' + entry.start}
+        content={entry.text} onPath={onPath} onApplyCode={entry.final && !message.error ? onApplyCode : undefined} />;
+      if (entry.type === 'user') return <React.Fragment key={entry.item.message.id}>{renderInlineMessage?.(entry.item)}</React.Fragment>;
+      const id = (entry.entries || [entry])[0].operation.id;
+      const active = message.pending && message.phase !== 'paused';
+      const target = processSummaryTarget(entry, active);
+      return <ActivitySummary key={id} entry={entry} active={active} controls={panelId} target={target}
+        expanded={processView?.target === target} onOpen={event => {
+          if (processView?.target === target && source.current?.element === event.currentTarget) closeActivity();
+          else openActivity(event.currentTarget, target);
+        }} />;
+    })}</div>
+    {(progress || interrupted || settled && message.finishedAt) && <MessageProgress message={message} />}
     {message.approval && <AgentApproval key={message.approval.id} approval={message.approval} onApproval={onApproval} />}
     {question}
-    {compactActivity ? hasActivity || separate && duration ? <details className={'assistant-activity' + (interrupted ? ' assistant-activity-interrupted' : '')}
-      data-state={interrupted ? 'interrupted' : settled ? 'complete' : 'active'} open>
-      <summary aria-label={duration ? '执行过程，用时 ' + duration : '执行过程'}
-        title={!duration ? undefined : measured ? '本条回复的实际处理时长' : '根据历史操作记录估算'}>
-        <span>{duration ? '用时 ' + duration + (measured ? '' : '（操作记录）') : '执行过程'}</span><ChevronRight size={14} aria-hidden="true" />
-      </summary>
-      <div className="assistant-activity-body">{hasActivity ? renderActivity(activityEntries) : <p>没有其他执行记录。</p>}</div>
-    </details> : null : renderActivity(activityEntries)}
+    <TranscriptPlan revision={plan} pending={message.pending} ref={planRef} />
     {auxiliaryNotice}
     <ReviewComments comments={comments} onPath={onPath} />
     {separate && (message.operations || []).filter(item => item.visualization).map(item => <React.Fragment key={item.id}>{renderResult?.(item)}</React.Fragment>)}
     {evidence ? <DeliveryPathContext.Provider value={artifactPath}>
-      <DeliveryReport answer={separate ? answer : ''} evidence={evidence} renderText={renderText}
+      <div ref={reportRef} tabIndex={-1} className="transcript-report-anchor"><DeliveryReport answer={separate ? answer : ''} evidence={evidence} renderText={renderText}
         artifacts={artifacts?.length > 0 && <ul className="delivery-artifacts" aria-label="本轮交付文件">
           {artifacts.map(file => <li key={file.path}><DeliveryArtifactButton artifact={{ label: messagePathName(file.path), title: file.path, open: () => onDeliveryFile(file.path) }} /></li>)}
-        </ul>} />
+        </ul>} /></div>
     </DeliveryPathContext.Provider> : separate && answer && renderText(answer)}
+    {afterContent}
+    {hasActivity && <ProcessPanel id={panelId} summaryRef={summary} view={processView} message={message} entries={activityEntries}
+      evidence={!artifactInvalid && !deliveryChange?.undone && !deliveryChange?.undoPending && !deliveryChange?.unavailable ? evidence : null}
+      onOpen={openActivity} onClose={closeActivity} onNavigate={setProcessView}
+      onPlan={plan ? () => {
+        if (!planRef.current) return;
+        planRef.current.open = true;
+        focusSection(planRef.current.querySelector('summary'));
+      } : undefined} onReport={evidence ? () => focusSection(reportRef.current) : undefined}
+      details={details} onOpenFile={onOpenFile} onBrowser={onBrowser} onServices={onServices} renderResult={!separate ? renderResult : undefined} />}
   </div>;
 }

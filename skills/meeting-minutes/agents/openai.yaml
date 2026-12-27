@@ -1,0 +1,4 @@
+interface:
+  display_name: "会议纪要与行动项"
+  short_description: "把会议提议与正式决定分开，逐条整理责任人、交付内容和期限"
+  default_prompt: "请使用 $meeting-minutes，从会议记录或转写中整理已决定事项、分歧和待办，给出决定清单与行动表，关键争议附原文定位。"

@@ -1,0 +1,7 @@
+interface:
+  display_name: "行为回归与测试驱动"
+  short_description: "重要可测试行为或已确认缺陷需要先用失败用例固定预期"
+  default_prompt: "请使用 $test-driven-development，重要可测试行为或已确认缺陷需要先用失败用例固定预期，保留能防止复发的测试，记录真实命令与用例，并通过实际程序复核。"
+
+policy:
+  allow_implicit_invocation: true

@@ -6,6 +6,8 @@ import conversationTurns from '../../electron/conversation-turns.cjs';
 import { appearancePresentation } from '../lib/appearance.js';
 import { messageDayMarkers } from '../lib/message-presentation.js';
 import { answerForCopy } from '../lib/delivery-report.js';
+import { transcriptMessageGroups } from '../lib/conversation-steering.js';
+import { conversationDisplayMessages } from '../lib/conversation-workflow.js';
 import { MessageTimeline } from './message-timeline.jsx';
 import { ComposerQuestionDock, createQuestionDrafts } from './input-question.jsx';
 
@@ -30,7 +32,9 @@ export function WorkspaceWindow() {
   }
   const chat=snapshot?.chat,busy=chat?.messages.some(m=>m.pending),archived=Boolean(chat?.archivedAt||snapshot?.project?.archivedAt),preferences=snapshot?.preferences||{};
   useEffect(() => { questionDrafts.prune(chat ? [chat] : []); }, [questionDrafts, chat]);
-  const messageDays = useMemo(() => messageDayMarkers(chat?.messages || []), [chat?.messages]);
+  const displayMessages = useMemo(() => conversationDisplayMessages(chat?.messages || [], chat?.queuedMessages), [chat?.messages, chat?.queuedMessages]);
+  const messageDays = useMemo(() => messageDayMarkers(displayMessages), [displayMessages]);
+  const transcriptGroups = useMemo(() => transcriptMessageGroups(displayMessages), [displayMessages]);
   const compact = new URLSearchParams(location.search).get('compact') === '1';
   useEffect(() => { if (compact && chat?.id && !archived) inputRef.current?.focus(); }, [compact, chat?.id, archived]);
   const { editMessageId, retryMessageId } = turnActions(chat);
@@ -48,7 +52,9 @@ export function WorkspaceWindow() {
     {snapshot&&!snapshot.available&&<div className="detached-empty">此项目或聊天已被删除，请回到主工作台。</div>}
     {snapshot?.available&&snapshot.kind==='project'&&<section className="detached-project"><div className="detached-project-heading"><h1>{snapshot.title}</h1><button type="button" className="primary-button" disabled={archived} onClick={()=>action({type:'new-chat'})}><Plus size={16}/>新建聊天</button></div><p>{snapshot.project.path}</p><div className="history-list">{snapshot.chats.map(c=><button type="button" key={c.id} className="detached-project-chat" onClick={()=>action({type:'open-chat',chatId:c.id})}><MessageSquare size={18}/><span><strong>{c.title}</strong><small>{c.archivedAt?'已归档':c.running?'运行中':c.unreadResult?'有新结果':'本机聊天'}</small></span><ArrowUpRight size={16}/></button>)}</div>{!snapshot.chats.length&&<p>项目中还没有聊天。</p>}</section>}
     {snapshot?.available&&snapshot.kind==='chat'&&<>
-      <MessageTimeline conversationId={chat.id} messages={chat.messages} positions={positions.current}><div className="detached-messages"><div className="message-list">{chat.messages.map((m,index)=><MessageBubble key={m.id} message={m} dayMarker={messageDays[index]} conversationId={chat.id} copied={copied===m.id}
+      <MessageTimeline conversationId={chat.id} messages={displayMessages} positions={positions.current}><div className="detached-messages"><div className="message-list">{transcriptGroups.map(group => {
+        const render = ({ message: m, index, inline }) => <MessageBubble key={m.id} message={m} dayMarker={messageDays[index]} conversationId={chat.id} copied={copied===m.id}
+        inlineMessages={inline} renderInlineMessage={inline?.length ? render : undefined}
         deliveryWorkspace={snapshot.project?.path || snapshot.workspaceRoot} deliveryRevision={snapshot.deliveryRevision}
         onDeliveryFile={!archived ? path => action({ type: 'delivery-result', messageId: m.id, path }) : undefined}
         onCopy={()=>navigator.clipboard.writeText(answerForCopy(m)).then(()=>setCopied(m.id)).catch(e=>setError(e.message))}
@@ -58,12 +64,13 @@ export function WorkspaceWindow() {
         onFork={isForkableAnswer(m) ? () => action({ type: 'fork', messageId: m.id }) : undefined}
         actionsDisabled={busy || archived || waiting}
         onReply={()=>action({type:'reply',messageId:m.id})}
-        onContinue={!m.contextAction && (m.cancelled || m.resumable) && index === chat.messages.length - 1 ? ()=>action({type:'continue',messageId:m.id}) : undefined}
+        onContinue={!m.contextAction && (m.cancelled || m.resumable) && m.id === chat.messages.at(-1)?.id ? ()=>action({type:'continue',messageId:m.id}) : undefined}
         onRetry={m.id === retryMessageId ? () => action({ type: 'retry-message', messageId: m.id, stamp: turnStamp(chat) }) : undefined}
         onApproval={(id,allowed)=>action({type:'approval',approvalId:id,allowed})}
         onMessagePath={(path,reference)=>action({type:'source-reference',messageId:m.id,reference:reference || {path}})}
-        onOpenFile={path=>action({type:'file',path})} onBrowser={()=>action({type:'focus'})} onServices={()=>action({type:'focus'})}/>
-      )}{!chat.messages.length&&<div className="detached-empty"><MessageSquare size={28}/><strong>在这里继续你的工作</strong><p>回复、审批与停止会实时同步到主工作台。</p></div>}</div></div></MessageTimeline>
+        onOpenFile={path=>action({type:'file',path})} onBrowser={()=>action({type:'focus'})} onServices={()=>action({type:'focus'})}/>;
+        return render(group);
+      })}{!chat.messages.length&&<div className="detached-empty"><MessageSquare size={28}/><strong>在这里继续你的工作</strong><p>回复、审批与停止会实时同步到主工作台。</p></div>}</div></div></MessageTimeline>
       <div className="detached-composer"><ComposerQuestionDock conversationId={chat.id} messages={chat.messages} drafts={questionDrafts}
         onAnswer={(requestId, questionId, answers) => window.scodexWindow.action({ type: 'answer-question', requestId, questionId, answers })} />{chat.replyTo && <div className="composer-reply" role="status"><Reply size={15} aria-hidden="true" /><span><strong>回复{chat.replyTo.role === 'user' ? '用户消息' : '助手消息'}</strong><small>{chat.replyTo.excerpt}</small></span><button type="button" className="icon-button small" aria-label="取消回复" title="取消回复" onClick={()=>action({type:'reply',messageId:''})}><X size={14}/></button></div>}<ComposerTextarea ref={inputRef} aria-label="独立窗口输入工作内容" placeholder={archived?'聊天已归档，请先在主工作台恢复':'输入工作内容…'} value={draft} disabled={archived} maxLength={64000}
         onChange={e=>{setDraft(e.target.value);draftRef.current=e.target.value;pendingDraftRef.current=e.target.value;action({type:'draft',text:e.target.value});}}

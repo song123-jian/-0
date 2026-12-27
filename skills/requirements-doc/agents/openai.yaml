@@ -1,0 +1,4 @@
+interface:
+  display_name: "需求规格与验收"
+  short_description: "将目标整理成有稳定编号的需求，逐项对应业务规则和验收场景"
+  default_prompt: "请使用 $requirements-doc，把已确认目标写成可执行、可追溯的需求文档，给出需求、业务规则、验收映射和待确认问题。"

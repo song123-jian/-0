@@ -1,0 +1,4 @@
+interface:
+  display_name: "CAMDS材料表接收方管理"
+  short_description: "核对材料表并向指定企业添加接收方，提交后回读发送状态"
+  default_prompt: "请核对当前 CAMDS 材料数据表并将其发送给指定企业；先确认材料表 ID/版本和企业 ID，再添加接收方并核验提交结果。"

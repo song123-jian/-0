@@ -115,7 +115,7 @@ module.exports = async function checkShell({ cdp, createCdp, clickByText, clickC
     await clickByText(cdp, '.settings-category', '外观');
     await cdp.evaluate("{ const control = document.querySelector('select[aria-label=\"字体大小\"]'); control.value = '16'; control.dispatchEvent(new Event('change', {bubbles:true})); }");
     await waitFor(async () => JSON.parse(await fs.readFile(preferencesFile, 'utf8')).preferences.fontSize === 16, 'restore readable default');
-    for (const label of ['工作台与标签', '存储空间', '键盘快捷键', '模型与连接', '技能', '关于 Scodex', '常规']) {
+    for (const label of ['工作台与标签', '设备存储', '键盘快捷键', '模型与连接', '技能', '关于 Scodex', '常规']) {
       await clickByText(cdp, '.settings-category', label);
       await waitFor(() => cdp.evaluate('document.querySelector(".settings-detail-heading h1")?.textContent === ' + JSON.stringify(label)), 'settings category ' + label);
     }

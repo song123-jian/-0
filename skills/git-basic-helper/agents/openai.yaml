@@ -1,0 +1,4 @@
+interface:
+  display_name: "Git 分支与变更管理"
+  short_description: "确认分支、上游与变更归属，处理提交、同步和局部合并冲突"
+  default_prompt: "请使用 $git-basic-helper，处理分支、提交、同步及局部冲突，报告前后状态、实际引用和未解决冲突。"

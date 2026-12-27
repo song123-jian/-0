@@ -4,7 +4,7 @@
 // is replaced; the desktop controls, IPC, transport, and persisted state are real.
 const assert = require('node:assert/strict');
 const { spawn } = require('node:child_process');
-const { randomUUID } = require('node:crypto');
+const { randomUUID, createHash } = require('node:crypto');
 const { once } = require('node:events');
 const fs = require('node:fs/promises');
 const http = require('node:http');
@@ -16,13 +16,15 @@ const { connect, freePort, wait } = require('./agent-workflow-ui.cjs');
 const { hashFile, identifyPackagedElectron } = require('./packaged-electron-evidence.cjs');
 
 const [exe, output, version, expectedAsar, ...requested] = process.argv.slice(2);
-const cases = ['T01', 'T02', 'T04', 'T07', 'T09', 'T10', 'T13', 'T14', 'T15', 'T11'];
+const cases = ['T01', 'T02', 'T04', 'T07', 'T09', 'T10', 'T13', 'T14', 'T15', 'T11', 'tool-contract', 'switch-backoff', 'RT-DEFAULTS', 'RT-OVERLOAD', 'RT-RESUME', 'RT-BUFFERED'];
 assert.ok(exe && output && version && /^[0-9a-f]{64}$/i.test(expectedAsar || ''),
   'Usage: node reliability-matrix-ui.cjs <EXE> <new report.json> <version> <ASAR SHA256> [case ID ...]');
 assert.ok(new Set(requested).size === requested.length && requested.every(id => cases.includes(id)), 'Select known, unique cases');
-const selected = requested.length ? requested : cases.filter(id => id !== 'T11');
+const selected = requested.length ? requested : cases.filter(id => id !== 'T11' && !id.startsWith('RT-'));
 assert.ok(!selected.includes('T11') || selected.length === 1, 'Run T11 separately; it uses a separate model directory and circuit state');
-const writeFixture = selected.some(id => id === 'T04' || id === 'T13');
+const writeFixture = selected.some(id => ['T04', 'T13', 'switch-backoff', 'RT-RESUME'].includes(id));
+const recommendedFixture = selected.some(id => ['RT-DEFAULTS', 'RT-OVERLOAD', 'RT-RESUME', 'RT-BUFFERED'].includes(id));
+const directoryFixture = selected.some(id => ['T04', 'RT-DEFAULTS'].includes(id));
 const hostT13 = process.env.SCODEX_MATRIX_T13_LOCAL_COMMANDS === '1';
 assert.ok(!hostT13 || (selected.length === 1 && selected[0] === 'T13'), 'Local verification fallback is restricted to the synthetic T13 workspace');
 const executable = path.resolve(exe);
@@ -34,12 +36,22 @@ const composer = '[aria-label="输入工作内容"]';
 const stop = '[aria-label="停止生成"]';
 const route = 'decoder-only';
 const model = 'reliability-matrix';
-const bounds = { retryLimit: 2, reconnectInitialDelaySec: 2, reconnectMaxDelaySec: 5, reconnectStrategy: 'fixed', responseHeaderTimeoutSec: 2 };
+const alternateModel = 'reliability-matrix-alternate';
+const bounds = { retryLimit: 2, reconnectInitialDelaySec: 2, reconnectMaxDelaySec: 5, reconnectStrategy: 'fixed', initialResponseTimeoutSec: 2 };
 const report = { version, executable, expectedAsar: expectedAsar.toLowerCase(), environment: { platform: process.platform, node: process.version },
   provider: 'loopback OpenAI-compatible Chat Completions', configuredRoute: route, cases: [], runtimes: [], serverErrors: [] };
 let app, server, endpoint, root, fixture, profile, workspace, experiment, cutStream, backupServer;
 const verification = ['A', 'B'].map(id => ({ id, file: 'tests/matrix-check-' + id + '.test.cjs', step: '验证隔离测试 ' + id }));
-const testCommand = check => 'node --test ' + check.file;
+const testCommand = check => 'node ' + (check.workspaceRestricted ? '--preserve-symlinks --preserve-symlinks-main ' : '') + '--test ' + check.file;
+const preparation = { path: 'matrix-check-A.txt', content: '测试 A 验收准备完成。\n' };
+const originalSteps = [...verification.map(check => check.step), ...Array.from({ length: 10 }, (_, i) => '核对隔离工作项 ' + (i + 3))];
+const requirement = '先规划生成和回读测试 A 的准备记录、两项定向测试及后续验收，再等待我的确认。';
+const proposal = '## 方案交付\n\n请核对以下实施计划。\n\n## 实施下一步计划\n\n| 步骤 | 内容 |\n| --- | --- |\n'
+  + originalSteps.map((step, index) => '| ' + (index + 1) + ' | ' + step + ' |').join('\n')
+  + '\n\n第 1 步先写入并回读测试 A 的准备记录，再运行测试。';
+const proposalVersion = createHash('sha256').update(proposal).digest('hex');
+const subplan = { steps: [{ text: '局部核对已经通过的测试', status: 'completed' }, { text: '局部续接下一条测试', status: 'in_progress' }] };
+const interruptedDraft = '隔离测试 A 已通过，等待下一步。';
 
 function send(res, content) {
   res.writeHead(200, { 'content-type': 'application/json' });
@@ -60,7 +72,8 @@ function tool(res, id, name, args) {
 
 function verificationResponse(res, turn, entry, messages) {
   const [a, b] = verification;
-  const plan = (before, after) => ({ steps: [{ text: a.step, status: before }, { text: b.step, status: after }] });
+  const plan = (before, after) => ({ steps: originalSteps.map((text, index) => ({ text,
+    status: index === 0 ? before : index === 1 ? after : 'pending' })) });
   const expectTest = check => {
     const result = toolResult(messages, 'test-' + check.id);
     assert.equal(result.ok, true, result.error || result.activity?.output?.slice(-700) || 'Fixture verification command did not run');
@@ -70,22 +83,34 @@ function verificationResponse(res, turn, entry, messages) {
   };
   if (turn.kind === 'verification-before') {
     if (entry.order === 1) return tool(res, 'matrix-plan-start', 'update_plan', plan('in_progress', 'pending'));
-    if (entry.order === 2) return tool(res, 'test-A', 'run_command', { command: testCommand(a), cwd: '.', timeout_ms: 15000 });
+    if (entry.order === 2) return tool(res, 'test-A-prepare', 'write_file', { ...preparation, expected_hash: 'new' });
+    assert.equal(toolResult(messages, 'test-A-prepare').ok, true);
+    if (entry.order === 3) return tool(res, 'test-A-readback', 'read_file', { path: preparation.path });
+    const readback = toolResult(messages, 'test-A-readback');
+    assert.equal(readback.ok, true);
+    assert.equal(readback.hash, createHash('sha256').update(preparation.content).digest('hex'));
+    if (entry.order === 4) return tool(res, 'test-A', 'run_command', { command: testCommand(a), cwd: '.', timeout_ms: 15000 });
     expectTest(a);
-    if (entry.order === 3) return tool(res, 'matrix-plan-step-two', 'update_plan', plan('completed', 'in_progress'));
-    assert.equal(entry.order, 4);
+    if (entry.order === 5) return tool(res, 'matrix-plan-step-two', 'update_plan', plan('completed', 'in_progress'));
+    if (entry.order === 6) return tool(res, 'matrix-local-plan', 'update_plan', subplan);
     res.writeHead(200, { 'content-type': 'text/event-stream' });
-    res.write('data: ' + json({ choices: [{ delta: { content: '隔离测试 A 已通过，等待下一步。' }, finish_reason: null }] }) + '\n\n');
-    cutStream = res;
+    res.write('data: ' + json({ choices: [{ delta: { content: interruptedDraft }, finish_reason: null }] }) + '\n\n');
+    if (entry.order === 7) cutStream = res;
+    else setTimeout(() => res.destroy(), 120);
     return;
   }
-  expectTest(a);
   const retained = messages.filter(message => message.role === 'user' && typeof message.content === 'string')
     .flatMap(message => message.content.split('\n')).find(line => line.startsWith('{"proposalId"'));
+  entry.resumeShape = { checkpoint: Boolean(retained), toolIds: messages.filter(message => message.role === 'tool').map(message => message.tool_call_id) };
   assert.ok(retained, 'The resumed turn must contain the durable plan and test evidence');
-  const { steps, evidence, proposalVersion } = JSON.parse(retained);
-  assert.match(proposalVersion, /^[a-f0-9]{64}$/u);
-  assert.deepEqual(steps.map(({ text, status }) => [text, status]), [[a.step, 'completed'], [b.step, 'in_progress']]);
+  assert.equal(toolResult(messages, 'test-A-prepare').ok, true, 'The completed write result must survive a restart');
+  expectTest(a);
+  const { steps, evidence, proposalVersion: recoveredVersion, proposalText, originalRequirement, current } = JSON.parse(retained);
+  assert.equal(recoveredVersion, proposalVersion);
+  assert.equal(proposalText, proposal);
+  assert.equal(originalRequirement, requirement);
+  assert.deepEqual(steps.map(({ text, status }) => [text, status]), plan('completed', 'in_progress').steps.map(({ text, status }) => [text, status]));
+  assert.deepEqual(current, { proposalVersion, totalSteps: 12, completedSteps: 1, currentStep: 2, planMismatch: true });
   const firstResult = evidence.find(record => record.command === testCommand(a));
   assert.ok(firstResult, 'The first verification was not preserved in the checkpoint');
   assert.deepEqual([firstResult.status, firstResult.exitCode, firstResult.versionStable], ['passed', 0, true]);
@@ -129,6 +154,53 @@ function fileResponse(res, turn, entry, messages) {
   send(res, final);
 }
 
+function toolContractResponse(res, turn, entry, messages) {
+  const missing = 'matrix-tool-missing.txt';
+  const expectFailure = (id, error) => {
+    const result = toolResult(messages, id);
+    assert.equal(result.ok, false);
+    assert.match(result.error, error);
+    return result;
+  };
+  if (entry.order === 1) return tool(res, 'contract-bad-type', 'read_file', { path: [turn.path] });
+  if (entry.order === 2) {
+    expectFailure('contract-bad-type', /参数\.path的类型无效/u);
+    return tool(res, 'contract-first-failure', 'read_file', { path: missing });
+  }
+  if (entry.order === 3) {
+    expectFailure('contract-first-failure', /不存在/u);
+    return tool(res, 'contract-second-failure', 'read_file', { path: missing });
+  }
+  if (entry.order === 4) {
+    expectFailure('contract-second-failure', /不存在/u);
+    return tool(res, 'contract-stopped-route', 'read_file', { path: missing });
+  }
+  if (entry.order === 5) {
+    const stopped = expectFailure('contract-stopped-route', /连续失败两次/u);
+    assert.equal(stopped.failure_route_stopped, true);
+    return tool(res, 'contract-existing-file', 'read_file', { path: turn.path });
+  }
+  assert.equal(entry.order, 6);
+  const readback = toolResult(messages, 'contract-existing-file');
+  assert.equal(readback.ok, true);
+  assert.equal(readback.hash, turn.hash);
+  return send(res, final);
+}
+
+function switchResponse(res, turn, entry, messages) {
+  assert.equal(entry.model, entry.order <= 2 ? model : alternateModel);
+  if (entry.order === 1) return tool(res, 'switch-write', 'write_file', { ...turn.file, expected_hash: 'new' });
+  assert.equal(toolResult(messages, 'switch-write').ok, true, 'The new executor must retain the completed write result');
+  if (entry.order === 2) {
+    res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '5' });
+    return res.end(json({ error: { code: 'rate_limit_exceeded', message: 'switch backoff fixture' } }));
+  }
+  if (entry.order === 3) return tool(res, 'switch-read', 'read_file', { path: turn.file.path });
+  assert.equal(entry.order, 4);
+  assert.equal(toolResult(messages, 'switch-read').hash, createHash('sha256').update(turn.file.content).digest('hex'));
+  return send(res, final);
+}
+
 async function handle(req, res, account = 'standard') {
   const current = experiment;
   try {
@@ -143,7 +215,7 @@ async function handle(req, res, account = 'standard') {
       chunks.push(chunk);
     }
     const { messages, model: wireModel, reasoning_effort } = JSON.parse(Buffer.concat(chunks));
-    assert.equal(wireModel, model);
+    assert.ok(wireModel === model || current.kind === 'switch-backoff' && wireModel === alternateModel, 'Unexpected fixture model');
     assert.ok(messages.some(item => item.role === 'user' && typeof item.content === 'string' && item.content.includes(current.prompt)),
       'The service did not receive the original isolated prompt');
     const order = current.requests.length + 1;
@@ -152,6 +224,8 @@ async function handle(req, res, account = 'standard') {
     if (account !== 'standard') entry.account = account;
     if (current.kind?.startsWith('verification-')) return verificationResponse(res, current, entry, messages);
     if (current.kind === 'files') return fileResponse(res, current, entry, messages);
+    if (current.kind === 'tool-contract') return toolContractResponse(res, current, entry, messages);
+    if (current.kind === 'switch-backoff') return switchResponse(res, current, entry, messages);
     if (current.kind === 'probe-bad-json') {
       entry.action = 'invalid-json-200';
       res.writeHead(200, { 'content-type': 'application/json' });
@@ -181,12 +255,56 @@ async function handle(req, res, account = 'standard') {
       res.once('close', () => { entry.closedAt = Date.now(); });
       return;
     }
+    if (current.kind === 'service-rejection') {
+      if (order > current.rejectCount) { entry.action = 'answer'; return send(res, final); }
+      entry.action = current.variant;
+      const error = { code: 'server_is_overloaded', message: 'fixture upstream is overloaded' };
+      if (current.variant === 'typed-stream') {
+        res.writeHead(200, { 'content-type': 'text/event-stream' });
+        return res.end('data: ' + json({ error }) + '\n\n');
+      }
+      res.writeHead(503, { 'content-type': 'application/json' });
+      return res.end(current.variant === 'untyped-http' ? '{}' : json({ error }));
+    }
+    if (current.kind === 'retry-write' || current.kind === 'retry-write-resume') {
+      const fixtureWrite = { path: 'retry-written.txt', content: '已完成的隔离写入。\n', expected_hash: 'new' };
+      if (current.kind === 'retry-write' && order === 1) {
+        entry.action = 'write-once'; return tool(res, 'recover-write-once', 'write_file', fixtureWrite);
+      }
+      assert.equal(toolResult(messages, 'recover-write-once').ok, true);
+      entry.confirmedWriteInHistory = true;
+      if (current.kind === 'retry-write-resume') {
+        if (order === 1) {
+          entry.action = 'read-confirmed-write';
+          return tool(res, 'recover-read-once', 'read_file', { path: fixtureWrite.path });
+        }
+        assert.equal(order, 2);
+        const read = toolResult(messages, 'recover-read-once');
+        assert.equal(read.ok, true);
+        assert.equal(read.hash, createHash('sha256').update(fixtureWrite.content).digest('hex'));
+        entry.action = 'resume-after-write';
+        return send(res, final);
+      }
+      entry.action = 'untyped-stream-after-write';
+      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.write('data: ' + json({ choices: [{ delta: { content: '写入已完成，等待后续回复。' } }] }) + '\n\n');
+      return res.end('data: ' + json({ error: { message: 'Upstream service temporarily unavailable' } }) + '\n\n');
+    }
+    if (current.kind === 'buffered-timeout') {
+      entry.action = 'buffered-json-never-finishes';
+      res.writeHead(200, { 'content-type': 'application/json' });
+      res.write('{"choices":[');
+      const timer = setInterval(() => res.write(' '), 5000);
+      res.once('close', () => { clearInterval(timer); entry.closedAt = Date.now(); });
+      return;
+    }
     if (current.kind === 'sse') {
       entry.action = 'stream-valid-progress';
       entry.frames = [];
       const controller = new AbortController();
       res.once('close', () => controller.abort());
-      res.writeHead(200, { 'content-type': 'text/event-stream' });
+      res.writeHead(200, { 'content-type': 'text/event-stream' }); res.flushHeaders();
+      if (current.delayBeforeByte) await delay(current.delayBeforeByte, undefined, { signal: controller.signal });
       function frame(delta, finish_reason = null) {
         res.write('data: ' + json({ choices: [{ index: 0, delta, finish_reason }] }) + '\n\n');
       }
@@ -194,11 +312,10 @@ async function handle(req, res, account = 'standard') {
         res.write(': prefill keepalive\n\n');
         await delay(375, undefined, { signal: controller.signal });
       }
-      if (current.stallAfterFirst) {
+      if (current.stallAfterFirst && order === 1) {
         frame({ content: '首段已收到。' });
         entry.frames.push(Date.now());
-        const timer = setInterval(() => res.write(': stalled keepalive\n\n'), 375);
-        res.once('close', () => { clearInterval(timer); entry.closedAt = Date.now(); });
+        res.once('close', () => { entry.closedAt = Date.now(); });
         return;
       }
       for (let index = 0; index < 12; index++) {
@@ -309,11 +426,18 @@ async function close() {
 }
 
 async function installFixture() {
-  const config = { name: '可靠性矩阵回环', baseUrl: endpoint, apiKey: key, model, models: [model], toolProtocol: 'native', apiProtocol: 'chat',
-    reasoningEffort: 'high', autoReconnect: true, retryLimit: 5, reconnectStrategy: 'exponential', reconnectInitialDelaySec: 1, reconnectMaxDelaySec: 1,
-    initialResponseTimeoutSec: selected.includes('T10') ? 5 : 2, sseIdleTimeoutSec: 2, responseChunkTimeoutSec: 3, failoverEnabled: false,
+  const serviceId = 'svc-matrix';
+  const config = { name: '可靠性矩阵回环', baseUrl: endpoint, apiKey: key, model,
+    models: selected.includes('switch-backoff') ? [model, alternateModel] : [model], toolProtocol: 'native', apiProtocol: 'chat',
+    reasoningEffort: 'high', autoReconnect: true, ...(!recommendedFixture && { retryLimit: 5 }), reconnectStrategy: 'exponential', reconnectInitialDelaySec: 1, reconnectMaxDelaySec: 1,
+    ...(selected.includes('T10') ? { initialResponseTimeoutSec: 5, responseChunkTimeoutSec: 60 } : selected.includes('T09') ? { initialResponseTimeoutSec: 2 } : {}),
+    ...(selected.includes('RT-BUFFERED') && { requestTotalTimeoutSec: 60 }), failoverEnabled: false,
     ...Object.fromEntries(MODEL_MODES.map(mode => [modeField(mode.id, 'routeEnabled'), mode.id === 'main'])),
-    modelArchitectures: { main: { type: route, model, baseUrl: endpoint } } };
+    modelArchitectures: { main: { type: route, model, baseUrl: endpoint } },
+    ...(directoryFixture && { revision: (await state()).revision, directory: { services: [{ id: serviceId, name: '断点验收服务', baseUrl: endpoint,
+      models: [model], apiProtocol: 'chat' }], bindings: Object.fromEntries(MODEL_MODES.map(({ id }) => [id, serviceId])),
+      routes: { current: 'main' }, defaultMode: 'main', network: 'direct' },
+      serviceKeys: { [serviceId]: key } }) };
   await evaluate(config => window.scodex.saveModelConnection(config), config);
   const old = await app.page.evaluate('performance.timeOrigin');
   await app.page.command('Page.reload');
@@ -321,28 +445,30 @@ async function installFixture() {
   await ready();
   const loaded = await state();
   assert.equal(loaded.baseUrl.replace(/\/$/, ''), endpoint);
-  assert.equal(loaded.retryLimit, 5);
+  assert.equal(loaded.retryLimit, recommendedFixture ? 9 : 5);
   assert.equal(loaded.modelArchitectures.main.type, route);
+  if (directoryFixture) assert.equal(loaded.directory.bindings.main, serviceId);
 }
 
 async function begin(result, input) {
   const prompt = input.prompt || `只回复本地验收服务提供的正文。场景 ${input.name}。`;
   const turn = experiment = { prompt, requests: [], ...input };
   result.turns.push(turn);
-  await evaluate(() => {
+  await evaluate(recordToolDispatch => {
     window.__matrixUnsubscribe?.();
     const events = window.__matrixEvents = [];
     window.__matrixUnsubscribe = window.scodex.onChatEvent(event => {
-      if ((event.type === 'phase' && event.phase === 'retry') || ['request-metrics', 'complete', 'error', 'cancelled'].includes(event.type)
-          || (event.type === 'operation' && ['reasoning_compat', 'model_failover', 'model_failover_probe'].includes(event.operation?.name))) {
+      if ((event.type === 'phase' && event.phase === 'retry') || ['request-metrics', 'complete', 'error', 'cancelled', 'notice'].includes(event.type)
+          || (event.type === 'operation' && (['reasoning_compat', 'model_failover', 'model_failover_probe', 'task_resume', 'executor_switch'].includes(event.operation?.name)
+            || recordToolDispatch && event.operation?.name === 'read_file'))) {
         const { type, phase, requestId, retryIndex, retryLimit, delayMs, retryAfter, recoveryId, lastKind, status, httpStatus,
-          failureStage, networkErrorCode, durationMs, configuredRoute, executionRoute, reasoningEffort, reasoningAdapted, operation } = event;
+          failureStage, networkErrorCode, retriesStarted, requestResult, serviceErrorCode, recoveryStopReason, durationMs, configuredRoute, executionRoute, reasoningEffort, reasoningAdapted, operation, message } = event;
         events.push({ type, phase, requestId, retryIndex, retryLimit, delayMs, retryAfter, recoveryId, lastKind, status, httpStatus,
-          failureStage, networkErrorCode, durationMs, configuredRoute, executionRoute, reasoningEffort, reasoningAdapted, operation, at: Date.now() });
+          failureStage, networkErrorCode, retriesStarted, requestResult, serviceErrorCode, recoveryStopReason, durationMs, configuredRoute, executionRoute, reasoningEffort, reasoningAdapted, operation, message, at: Date.now() });
       }
     });
     return true;
-  });
+  }, input.kind === 'tool-contract');
   if (input.resume) await click('[aria-label="接续已停止的任务"]');
   else {
     await fill(composer, prompt);
@@ -351,20 +477,20 @@ async function begin(result, input) {
   return turn;
 }
 const getEvents = () => app.page.evaluate('window.__matrixEvents');
-async function finish(turn, type) {
+async function finish(turn, type, timeoutMs = 25000) {
   const terminal = await wait(() => evaluate((stop, final) => {
     const event = window.__matrixEvents?.find(event => ['complete', 'error', 'cancelled'].includes(event.type));
     if (!event || document.querySelector(stop)) return false;
     const reply = [...document.querySelectorAll('.assistant-message')].find(el => el.dataset.messageId === event.requestId);
     if (!reply) return false;
     return { ...event, displayed: reply.querySelector('.message-progress')?.dataset.state ?? null, finalVisible: reply.innerText.includes(final) };
-  }, stop, final), 'Visible terminal turn for ' + turn.name, 25000);
+  }, stop, final), 'Visible terminal turn for ' + turn.name, timeoutMs);
   turn.terminal = terminal;
   turn.events = await getEvents();
   const saved = await wait(async () => {
     const library = JSON.parse(await fs.readFile(path.join(profile, 'conversations.json'), 'utf8'));
     const message = library.conversations.flatMap(chat => chat.messages).find(message => message.id === terminal.requestId);
-    return message?.finishedAt && message;
+    return message?.finishedAt && message.finishedAt !== turn.previousFinishedAt && message;
   }, 'Persisted terminal reply');
   turn.persisted = { id: saved.id, finishedAt: saved.finishedAt, cancelled: Boolean(saved.cancelled), error: saved.error ?? null,
     finalSaved: saved.content?.includes(final) ?? false };
@@ -375,13 +501,19 @@ async function finish(turn, type) {
   assert.ok(turn.events.filter(event => event.type === 'request-metrics').some(event => event.executionRoute === route), 'Ordinary API path must emit real metrics');
   return saved;
 }
-function retries(turn, count, limit, waitMs) {
+function retries(turn, count, limit, waitMs, retryAfter = false) {
   const events = turn.events.filter(event => event.phase === 'retry');
   assert.deepEqual(events.map(event => event.retryIndex), Array.from({ length: count }, (_, i) => i + 1));
   assert.equal(new Set(events.map(event => event.recoveryId)).size, count ? 1 : 0);
-  for (const event of events) assert.deepEqual([event.retryLimit, event.delayMs, event.lastKind], [limit, waitMs, 'rejected']);
+  for (const event of events) {
+    assert.equal(event.retryLimit, limit);
+    assert.ok(['rejected', 'service'].includes(event.lastKind));
+    assert.ok(event.delayMs >= waitMs * (retryAfter ? 1 : 0.9) && event.delayMs <= waitMs * 1.1,
+      `Retry delay ${event.delayMs}ms is outside the configured jitter range around ${waitMs}ms`);
+  }
   for (let i = 1; i < turn.requests.length; i++) {
-    assert.ok(turn.requests[i].at - turn.requests[i - 1].at >= waitMs - 80, 'Actual request interval ignored the configured backoff');
+    const delayMs = events[i - 1].delayMs;
+    assert.ok(turn.requests[i].at - turn.requests[i - 1].at >= delayMs - 80, 'Actual request interval ignored the reported backoff');
   }
 }
 
@@ -391,7 +523,7 @@ async function editAndReopen() {
   await click('.mc button', '更多设置');
   await click('.mc-more button', '请求与配置');
   const controls = { '最大自动重连次数': bounds.retryLimit, '重连间隔策略': bounds.reconnectStrategy,
-    '最大重连等待（秒）': bounds.reconnectMaxDelaySec, '首次重连等待（秒）': bounds.reconnectInitialDelaySec, '等待响应头（秒）': bounds.responseHeaderTimeoutSec };
+    '最大重连等待（秒）': bounds.reconnectMaxDelaySec, '首次重连等待（秒）': bounds.reconnectInitialDelaySec, '流式首字节超时（秒）': bounds.initialResponseTimeoutSec };
   for (const [name, value] of Object.entries(controls)) await fill(`.mc-reliability [aria-label=${json(name)}]`, value);
   await click('.mc button', '保存配置');
   const pick = config => Object.fromEntries(Object.keys(bounds).map(key => [key, config[key]]));
@@ -407,31 +539,54 @@ async function editAndReopen() {
 }
 
 async function verifyInterruptedTests(result) {
-  const prompt = '请运行两个隔离的 Node 测试，先完成测试 A 再测试 B，保留实际通过的测试记录。';
+  await click('[data-chat-id="matrix-plan"]');
+  const prompt = '确认按上述方案实施。';
   const initial = await begin(result, { name: 'T04-before', kind: 'verification-before', prompt });
-  await wait(() => cutStream && evaluate(() => document.querySelector('.message-list')?.innerText.includes('隔离测试 A 已通过，等待下一步。')),
+  await wait(() => cutStream && evaluate(draft => document.querySelector('.message-list')?.innerText.includes(draft), interruptedDraft),
     'First test passed and its progress reached the renderer', 40000);
   cutStream.destroy();
   cutStream = null;
   const interrupted = await finish(initial, 'error');
-  assert.equal(initial.requests.length, 4, 'Unknown delivery must not be retried');
+  assert.equal(initial.requests.length, 12, 'Six tool rounds followed by the interrupted round and five reconnects');
+  assert.deepEqual(initial.events.filter(event => event.phase === 'retry').map(event => event.retryIndex), [1, 2, 3, 4, 5]);
   assert.equal(interrupted.resumable, true);
+  assert.match(interrupted.error, /5\/5/u);
+  assert.ok(interrupted.content.includes(interruptedDraft));
+  assert.deepEqual(interrupted.turnExecution.taskProgress, { proposalVersion, totalSteps: 12, completedSteps: 1, currentStep: 2, planMismatch: true });
   await close();
   await start();
-  const resumed = await begin(result, { name: 'T04-after-restart', kind: 'verification-after', prompt, resume: true });
+  const card = '.assistant-message[data-message-id=' + json(interrupted.id) + ']';
+  const original = await wait(() => evaluate(card => document.querySelector(card + ' .turn-execution')?.textContent, card), 'Reopened original plan summary');
+  assert.match(original, /已完成 1\/12 步 · 继续第 2 步/u);
+  const local = await wait(() => evaluate(card => [...document.querySelectorAll(card + ' .agent-plan > li')].map(item => item.textContent), card).then(items => items.length && items),
+    'Reopened local task plan');
+  assert.equal(local.length, 2);
+  subplan.steps.forEach((step, index) => assert.ok(local[index].includes(step.text)));
+  result.reopenedPlans = { original, local };
+  const resumed = await begin(result, { name: 'T04-after-restart', kind: 'verification-after', prompt, resume: true,
+    previousFinishedAt: interrupted.finishedAt });
   const completed = await finish(resumed, 'complete');
   assert.equal(completed.id, interrupted.id, 'The original reply must be resumed');
   assert.equal(resumed.requests.length, 3);
+  const writes = completed.operations.filter(op => op.name === 'write_file');
+  assert.equal(writes.length, 1, 'The completed write may not be replayed after reopening');
+  assert.equal(writes[0].status, 'succeeded');
+  assert.equal(await fs.readFile(path.join(workspace, preparation.path), 'utf8'), preparation.content);
+  result.preparation = { path: preparation.path, writes: writes.length, readback: true };
   const testOps = completed.operations.filter(op => op.name === 'run_command' && op.status === 'succeeded');
   assert.equal(testOps.length, 2, 'Only the missing test may be run after reopening');
-  result.successfulTestOps = testOps.map(({ id, status, exitCode, detail }) => ({ id, status, exitCode, detail }));
+  assert.deepEqual(testOps.map(op => [op.taskId, op.proposalVersion, op.stepId]), [[interrupted.id, proposalVersion, 'step-1'], [interrupted.id, proposalVersion, 'step-2']]);
+  assert.deepEqual(completed.turnExecution.taskProgress, { proposalVersion, totalSteps: 12, completedSteps: 2, currentStep: 3, planMismatch: false });
+  result.successfulTestOps = testOps.map(({ id, status, exitCode, detail, taskId, proposalVersion, stepId }) => ({ id, status, exitCode, detail, taskId, proposalVersion, stepId }));
+  await click('[data-chat-id="matrix-chat"]');
 }
 
 async function verifyFiles(result) {
+  await click('[data-chat-id="matrix-chat"]');
   for (const kind of ['undo', 'conflict']) {
     const files = { source: 'src/matrix-' + kind + '.js', generated: 'dist/matrix-' + kind + '.js' };
     const source = path.join(workspace, files.source), generated = path.join(workspace, files.generated);
-    const check = { id: 'matrix-files-' + kind, file: 'tests/matrix-files-' + kind + '.test.cjs' };
+    const check = { id: 'matrix-files-' + kind, file: 'tests/matrix-' + kind + '.test.cjs', workspaceRestricted: report.fixtureSandboxMode === 'workspace-write' };
     await fs.writeFile(source, 'module.exports = 1;\n', { flag: 'wx' });
     await fs.writeFile(path.join(workspace, check.file), [
       "const fs = require('node:fs');",
@@ -440,6 +595,7 @@ async function verifyFiles(result) {
       `require('node:test')(${json(check.id)}, () => {`,
       `  assert.equal(fs.readFileSync(path.resolve(__dirname, '..', ${json(files.source)}), 'utf8'), 'module.exports = 2;\\n');`,
       `  assert.equal(fs.readFileSync(path.resolve(__dirname, '..', ${json(files.generated)}), 'utf8'), '// fixture build output\\n');`,
+      '  console.log(JSON.stringify({ entry: ' + json(files.source) + ', version: "1.0.0", status: "passed", checks: { sourceReadback: true, generatedReadback: true } }));',
       '});', '',
     ].join('\n'), { flag: 'wx' });
     const turn = await begin(result, { name: 'T13-' + kind, kind: 'files', paths: files, check,
@@ -451,6 +607,10 @@ async function verifyFiles(result) {
     const card = '.assistant-message[data-message-id=' + json(saved.id) + ']';
     turn.fileSummary = await wait(() => evaluate(card => document.querySelector(card + ' [aria-label="文件分类统计"]')?.textContent, card), 'Actual file classification');
     assert.equal(turn.fileSummary, '源码 1 · 生成物 1');
+    assert.deepEqual(saved.delivery?.checks.reports, { passed: 1, failed: 0, passedChecks: 2 });
+    turn.reportDisplay = await wait(() => evaluate(card => [...document.querySelectorAll(card + ' .delivery-progress li')]
+      .find(node => node.textContent.includes('命令验收报告'))?.textContent, card), 'Visible command verification report');
+    assert.match(turn.reportDisplay, /1 份通过（2 个检查项）/u);
     const details = await evaluate(id => window.scodex.taskChangeDetails(id, 'matrix-chat', { summaryOnly: true }), saved.fileChanges.id);
     turn.categories = details.files.map(({ path, category }) => ({ path, category }));
     assert.equal(details.fileSummary.complete, true);
@@ -479,6 +639,43 @@ async function verifyFiles(result) {
   }
 }
 
+async function verifyToolContract(result) {
+  const file = 'matrix-tool-ready.txt';
+  const content = '隔离工具调用验收资料。\n';
+  await fs.writeFile(path.join(workspace, file), content, { flag: 'wx' });
+  const hash = createHash('sha256').update(content).digest('hex');
+  const turn = await begin(result, { name: 'tool-contract', kind: 'tool-contract', path: file, hash,
+    prompt: '请只读检查当前工作区，读取 matrix-tool-ready.txt 并说明文件内容。' });
+  const saved = await finish(turn, 'complete');
+  const reads = saved.operations.filter(operation => operation.name === 'read_file');
+  assert.equal(turn.requests.length, 6);
+  assert.deepEqual(reads.map(operation => operation.status), ['failed', 'failed', 'failed', 'deferred', 'succeeded']);
+  assert.equal(reads[3].deferredReason, 'failure-route-stopped');
+  const dispatched = new Set(turn.events.filter(event => event.operation?.status === 'running').map(event => event.operation.id));
+  assert.deepEqual(reads.map(operation => dispatched.has(operation.id)), [false, true, true, false, true]);
+  result.tools = reads.map(({ id, status, deferredReason }) => ({ status, dispatched: dispatched.has(id), deferredReason }));
+}
+
+async function verifyBackoffSwitch(result) {
+  const file = { path: 'matrix-switch.txt', content: '已完成一次写入。\n' };
+  const turn = await begin(result, { name: 'switch-backoff', kind: 'switch-backoff', file,
+    prompt: '请在工作区创建 matrix-switch.txt，写入验收内容，然后读取实际文件核对。' });
+  const retry = await wait(async () => (await getEvents()).find(event => event.phase === 'retry'), 'Old model entered backoff');
+  assert.equal(retry.delayMs, 5000);
+  assert.equal(turn.requests.length, 2);
+  await click('[aria-label="模型与执行选项"]');
+  await click('.mc-quick-list button[data-id="' + alternateModel + '"]');
+  await click('[aria-label="让所选模型接续当前任务"]');
+  const completed = await finish(turn, 'complete');
+  await delay(Math.max(0, retry.at + retry.delayMs + 350 - Date.now()));
+  assert.deepEqual(turn.requests.map(request => request.model), [model, model, alternateModel, alternateModel]);
+  const handoffMs = turn.requests[2].at - retry.at;
+  assert.ok(handoffMs < retry.delayMs, 'The new model waited for the old model retry timer');
+  const writes = completed.operations.filter(operation => operation.name === 'write_file');
+  assert.deepEqual(writes.map(operation => operation.status), ['succeeded']);
+  assert.equal(await fs.readFile(path.join(workspace, file.path), 'utf8'), file.content);
+  result.switch = { handoffMs, backoffMs: retry.delayMs, writes: writes.length, oldRetries: 0, readback: true };
+}
 async function verifyEffort(result) {
   const opener = 'summary[aria-label="模型与执行选项"]';
   const slider = '[aria-label="回答深度"]';
@@ -609,7 +806,8 @@ async function verifyFailover(result) {
   const c = srv('svc-c', '验收备用 C', endpoint);
   const b = srv('svc-b', '验收备用 B', base(backupServer.address().port));
   const a = srv('svc-a', '验收主线路 A', base(await freePort()));
-  const failover = { enabled: true, order: [b.id, c.id], failureThreshold: 1, cooldownSec: 15, probeSuccesses: 2 };
+  const failover = { enabled: true, order: [b.id, c.id], failureThreshold: 1, errorRateThreshold: 0.6,
+    errorRateWindow: 20, minimumSamples: 10, cooldownSec: 15, probeSuccesses: 2 };
   const config = await state();
   const bindings = Object.fromEntries(MODEL_MODES.map(({ id }) => [id, a.id]));
   const slotAddresses = Object.fromEntries(MODEL_MODES.map(({ id }) => [modeField(id, 'baseUrl'), a.baseUrl]));
@@ -738,11 +936,123 @@ async function verifyFailover(result) {
   assert.equal(probes(healthy).length, 0, 'No extra probe after the circuit closes');
 }
 
+const recommendedInputs = {
+  '最大自动重连次数': 9, '备用线路连续失败阈值': 9, '流式首字节超时（秒）': 60, '流式静默超时（秒）': 120,
+  '非流式总超时（秒）': 600, '备用线路探测成功次数': 3, '备用线路熔断冷却秒数': 60,
+  '备用线路错误率阈值百分比': 60, '备用线路最小统计样本数': 10,
+};
+async function openReliability() {
+  await click('[aria-label="设置"]');
+  await click('.settings-category', '模型与连接');
+  await click('.mc button', '更多设置');
+  await click('.mc-more button', '请求与配置');
+}
+const selectorForReliability = name => '.mc-reliability [aria-label=' + json(name) + ']';
+async function reliabilityValues() {
+  return wait(() => evaluate(names => {
+    const pairs = names.map(name => [name, document.querySelector('.mc-reliability [aria-label=' + JSON.stringify(name) + ']')]);
+    return pairs.every(([, input]) => input) && Object.fromEntries(pairs.map(([name, input]) => [name, Number(input.value)]));
+  }, Object.keys(recommendedInputs)), 'All nine reliability settings are rendered');
+}
+async function verifyRecommended(result) {
+  await openReliability();
+  const recommended = await reliabilityValues();
+  assert.deepEqual(recommended, recommendedInputs);
+  const edited = Object.fromEntries(Object.keys(recommended).map((name, index) => [name, [10,8,1,0,60,2,30,65,11][index]]));
+  for (const [name, value] of Object.entries(edited)) await fill(selectorForReliability(name), value);
+  assert.deepEqual(await reliabilityValues(), edited);
+  await click('.mc button', '保存配置');
+  const before = await wait(async () => {
+    const config = await state();
+    return config.retryLimit === 10 && config.responseChunkTimeoutSec === 0 && config.directory.failover.minimumSamples === 11 && config;
+  }, 'All reliability settings saved, including a zero idle limit');
+  assert.equal(before.hasCredential, true);
+  await click('[aria-label="返回聊天"]');
+  await close();
+  await start();
+  await openReliability();
+  const reopened = await reliabilityValues();
+  assert.deepEqual(reopened, edited);
+  assert.equal((await state()).hasCredential, true);
+  await click('.mc-reliability button', '恢复可靠性推荐值');
+  await click('.mc button', '保存配置');
+  await wait(async () => {
+    const config = await state();
+    return config.retryLimit === 9 && config.responseChunkTimeoutSec === 120 && config.directory.failover.minimumSamples === 10;
+  }, 'Restored recommended configuration persisted');
+  const restored = await reliabilityValues();
+  assert.deepEqual(restored, recommended);
+  result.settings = { recommended, savedAndReopened: reopened, restored };
+  await click('[aria-label="返回聊天"]');
+}
+async function verifyOverload(result) {
+  const typed = await begin(result, { name: 'RT-stream-overload', kind: 'service-rejection', variant: 'typed-stream', rejectCount: 2 });
+  await finish(typed, 'complete');
+  assert.deepEqual(typed.requests.map(entry => entry.action), ['typed-stream', 'typed-stream', 'answer']);
+  retries(typed, 2, 9, 1000);
+  const exhausted = await begin(result, { name: 'RT-nine-attempts', kind: 'service-rejection', variant: 'typed-http', rejectCount: 10 });
+  await finish(exhausted, 'error');
+  assert.equal(exhausted.requests.length, 10); retries(exhausted, 9, 9, 1000);
+  assert.match(exhausted.persisted.error, /9\/9/u);
+  const status = exhausted.events.filter(event => event.type === 'request-metrics').at(-1);
+  assert.deepEqual([status.retriesStarted, status.recoveryStopReason, status.serviceErrorCode], [9, 'budget-exhausted', 'server_is_overloaded']);
+  const unknown = await begin(result, { name: 'RT-unknown-HTTP', kind: 'service-rejection', variant: 'untyped-http', rejectCount: 1 });
+  await finish(unknown, 'error');
+  assert.equal(unknown.requests.length, 1); retries(unknown, 0, 9, 0);
+  assert.equal(unknown.events.find(event => event.type === 'request-metrics').recoveryStopReason, 'retry-unsafe');
+}
+async function verifyResumeAfterServiceFailure(result) {
+  const prompt = '请在隔离工作区创建文件 retry-written.txt，内容为已完成的隔离写入。创建后核对结果再回复。';
+  const interrupted = await begin(result, { name: 'RT-written-then-unknown', kind: 'retry-write', prompt });
+  const saved = await finish(interrupted, 'error');
+  assert.deepEqual(interrupted.requests.map(entry => entry.action), ['write-once', 'untyped-stream-after-write']);
+  assert.equal(saved.resumable, true); assert.match(saved.content, /写入已完成，等待后续回复/u);
+  assert.match(saved.error, /本轮未自动重发/u);
+  const effects = (saved.operations || []).filter(operation => operation.name === 'write_file' && operation.status === 'succeeded');
+  assert.equal(effects.length, 1);
+  const target = path.join(workspace, 'retry-written.txt');
+  const before = await fs.stat(target);
+  assert.equal(await fs.readFile(target, 'utf8'), '已完成的隔离写入。\n');
+  await close(); await start();
+  const actions = await wait(() => evaluate(() => {
+    const error = [...document.querySelectorAll('.assistant-message')].at(-1)?.querySelector('.message-error');
+    const buttons = [...(error?.querySelectorAll('button') || [])].map(button => button.textContent.trim());
+    return buttons.includes('继续原任务') && buttons;
+  }), 'Persisted failure shows the Continue original task button');
+  assert.deepEqual(actions, ['继续原任务']);
+  const resumed = await begin(result, { name: 'RT-continue-same-task', kind: 'retry-write-resume', prompt, resume: true, previousFinishedAt: saved.finishedAt });
+  const completed = await finish(resumed, 'complete');
+  assert.equal(completed.id, saved.id);
+  assert.deepEqual(resumed.requests.map(entry => [entry.action, entry.confirmedWriteInHistory]), [['read-confirmed-write', true], ['resume-after-write', true]]);
+  assert.equal((completed.operations || []).filter(operation => operation.name === 'write_file' && operation.status === 'succeeded').length, 1);
+  assert.equal(await fs.readFile(target, 'utf8'), '已完成的隔离写入。\n');
+  assert.equal((await fs.stat(target)).mtimeMs, before.mtimeMs);
+  assert.equal(completed.turnExecution.deliveryBasis.verifiedWrites, 1);
+  result.restartAndContinuation = { sameReplyId: completed.id, writes: 1, verifiedWrites: 1, fileUnchanged: true, actions };
+}
+async function verifyBufferedDeadline(result) {
+  const turn = await begin(result, { name: 'RT-non-stream-total', kind: 'buffered-timeout' });
+  await finish(turn, 'error', 75000);
+  assert.equal(turn.requests.length, 1);
+  assert.match(turn.persisted.error, /非流式模型请求达到总时限/u);
+  assert.equal(turn.events.find(event => event.type === 'request-metrics').networkErrorCode, 'MODEL_REQUEST_TOTAL_TIMEOUT');
+  await wait(() => turn.requests[0].closedAt, 'Non-stream total deadline closed the request');
+  const elapsed = turn.requests[0].closedAt - turn.requests[0].at;
+  assert.ok(elapsed >= 58500 && elapsed < 67000, 'Expected a sixty-second total deadline, elapsed ' + elapsed);
+  result.observedMs = elapsed;
+}
+
 async function runCase(result) {
   const { id } = result;
   const initialErrors = report.serverErrors.length;
-  if (id === 'T11') await verifyFailover(result);
+  if (id === 'RT-DEFAULTS') await verifyRecommended(result);
+  else if (id === 'RT-OVERLOAD') await verifyOverload(result);
+  else if (id === 'RT-RESUME') await verifyResumeAfterServiceFailure(result);
+  else if (id === 'RT-BUFFERED') await verifyBufferedDeadline(result);
+  else if (id === 'T11') await verifyFailover(result);
   else if (id === 'T04') await verifyInterruptedTests(result);
+  else if (id === 'tool-contract') await verifyToolContract(result);
+  else if (id === 'switch-backoff') await verifyBackoffSwitch(result);
   else if (id === 'T13') await verifyFiles(result);
   else if (id === 'T14') await verifyEffort(result);
   else if (id === 'T15') await verifyLayout(result);
@@ -767,7 +1077,7 @@ async function runCase(result) {
     await delay(Math.max(0, retry.at + retry.delayMs + 350 - Date.now()));
     turn.observedThrough = Date.now();
     assert.equal(turn.requests.length, 1, 'A stopped turn sent another request');
-    retries(turn, 1, 5, 5000);
+    retries(turn, 1, 5, 5000, true);
   } else if (id === 'T09') {
     result.settings = await editAndReopen();
     const turn = await begin(result, { name: 'T09-budget', rejectCount: 3 });
@@ -781,30 +1091,29 @@ async function runCase(result) {
     await wait(() => header.requests[0]?.closedAt, 'Header timeout closes the socket');
     const elapsed = header.requests[0].closedAt - header.requests[0].at;
     assert.ok(elapsed >= 1500 && elapsed < 5000, `Configured header timeout not observed: ${elapsed} ms`);
-    assert.match(header.persisted.error, /响应头.*超时/);
+    assert.match(header.persisted.error, /等待流式首个数据块超时/);
+    assert.equal(header.events.find(event => event.type === 'request-metrics').networkErrorCode, 'MODEL_FIRST_BYTE_TIMEOUT');
   } else if (id === 'T10') {
     const config = await state();
     assert.equal(config.initialResponseTimeoutSec, 5);
-    assert.equal(config.sseIdleTimeoutSec, 2);
-    result.settings = { initialResponseTimeoutSec: config.initialResponseTimeoutSec, sseIdleTimeoutSec: config.sseIdleTimeoutSec, responseChunkTimeoutSec: config.responseChunkTimeoutSec };
-    const turn = await begin(result, { name: 'T10-prefill-and-progress', kind: 'sse', prefillHeartbeats: 8 });
+    assert.equal(config.responseChunkTimeoutSec, 60);
+    result.settings = { initialResponseTimeoutSec: config.initialResponseTimeoutSec, responseChunkTimeoutSec: config.responseChunkTimeoutSec };
+    const turn = await begin(result, { name: 'T10-prefill-and-progress', kind: 'sse', delayBeforeByte: 3000 });
     await finish(turn, 'complete');
-    assert.equal(turn.requests.length, 1);
-    const frames = turn.requests[0].frames;
-    assert.equal(frames.length, 12);
-    assert.ok(frames[0] - turn.requests[0].at > config.sseIdleTimeoutSec * 1000, 'The first frame must arrive after the later idle budget');
-    assert.ok(frames.at(-1) - frames[0] > config.sseIdleTimeoutSec * 1000);
-    assert.ok(frames.slice(1).every((at, i) => at - frames[i] < config.sseIdleTimeoutSec * 1000));
-    retries(turn, 0, config.retryLimit, 0);
-    const stalled = await begin(result, { name: 'T10-stall-after-first', kind: 'sse', stallAfterFirst: true });
-    const saved = await finish(stalled, 'error');
-    assert.equal(stalled.requests.length, 1, 'Do not resend after effective content');
-    assert.match(stalled.persisted.error, /SSE.*空闲超时/u);
-    assert.ok(saved.content.includes('首段已收到。'));
-    await wait(() => stalled.requests[0].closedAt, 'Later idle timeout closes the stream');
+    assert.equal(turn.requests.length, 1); retries(turn, 0, config.retryLimit, 0);
+    const firstByte = turn.requests[0].frames[0] - turn.requests[0].at;
+    assert.ok(firstByte >= 2800 && firstByte < 5000, 'First data arrives within the configured five seconds');
+    const stalled = await begin(result, { name: 'T10-stall-after-first', kind: 'sse', stallAfterFirst: true, frameGap: 40 });
+    await finish(stalled, 'complete', 75000);
+    assert.equal(stalled.requests.length, 2, 'Retry only the stalled response');
+    const failed = stalled.events.find(event => event.type === 'request-metrics' && event.status === 'failed');
+    assert.deepEqual([failed.networkErrorCode, failed.requestResult], ['MODEL_CHUNK_TIMEOUT', 'incomplete']);
+    assert.equal(stalled.events.filter(event => event.phase === 'retry').length, 1);
+    assert.equal(stalled.events.find(event => event.phase === 'retry').lastKind, 'stream');
+    await wait(() => stalled.requests[0].closedAt, 'Silent stream socket closed');
     const idle = stalled.requests[0].closedAt - stalled.requests[0].frames[0];
-    assert.ok(idle >= 1500 && idle < 4500, `Subsequent idle did not use the 2s setting: ${idle}ms`);
-    retries(stalled, 0, config.retryLimit, 0);
+    assert.ok(idle >= 58500 && idle < 67000, 'Configured stream idle timeout: ' + idle);
+    result.observedMs = { firstByte, idle };
   }
   assert.deepEqual(report.serverErrors.slice(initialErrors), []);
 }
@@ -825,6 +1134,10 @@ async function main() {
       preferences: { contextAccess: 'full', trayEnabled: false, closeConfirmation: 'never', notifyOnIssues: false, notifyOnComplete: false } });
     const chat = (id, title, messages = []) => ({ id, title, projectId: 'matrix', messages, createdAt: now, updatedAt: now });
     const chats = [chat('matrix-chat', '网络矩阵隔离验收')];
+    if (selected.includes('T04')) chats.push(chat('matrix-plan', '十二步任务计划', [
+      { id: 'matrix-requirement', role: 'user', content: requirement, mode: 'plan', createdAt: now },
+      { id: 'matrix-proposal', role: 'assistant', content: proposal, mode: 'plan', createdAt: now, finishedAt: now },
+    ]));
     if (selected.includes('T15')) {
       const messages = Array.from({ length: 28 }, (_, index) => [
         { id: 'hist-u-' + index, role: 'user', content: '隔离历史需求 ' + (index + 1), createdAt: now },

@@ -5,6 +5,7 @@ export const recentTaskStates = [
   ['all', '全部状态'],
   ['running', '运行中'],
   ['attention', '待处理'],
+  ['recoverable', '可继续'],
   ['queued', '排队中'],
   ['replied', '已回复'],
   ['draft', '未发送'],
@@ -22,8 +23,8 @@ export function recentTaskState(chat, request) {
   }
   const answer = messages.findLast(item => item.role === 'assistant' && !item.contextAction);
   if (answer?.error) return { id: 'attention', label: '处理失败' };
-  if (answer?.cancelled) return { id: 'attention', label: '已停止' };
-  if (answer?.resumable || answer?.pending) return { id: 'attention', label: '等待继续' };
+  if (answer?.cancelled) return { id: 'recoverable', label: '已停止，可继续' };
+  if (answer?.resumable || answer?.pending) return { id: 'recoverable', label: '等待继续' };
   if (chat.queuedMessages?.length) {
     return chat.queuePaused ? { id: 'attention', label: '队列已暂停' } : { id: 'queued', label: '排队中' };
   }
@@ -48,7 +49,37 @@ export function recentTaskRows(conversations, { projects, activeProjectId, reque
     if (!match) return [];
     return [{ chat, ...match, status, projectName: projectsById.get(chat.projectId) || '普通对话',
       canManage: canManageRecentTask(chat, archived, request),
-      hasResult: !archived && hasTaskResultEvidence(chat.messages || []) }];
+      hasResult: !archived && !chat.backupImported && hasTaskResultEvidence(chat.messages || []) }];
   }).sort((a, b) => Number(Boolean(b.chat.pinned)) - Number(Boolean(a.chat.pinned))
     || String(b.chat.updatedAt).localeCompare(String(a.chat.updatedAt)));
+}
+
+function countStates(chats, requestsByChat) {
+  const counts = { running: 0, attention: 0, recoverable: 0, queued: 0 };
+  for (const chat of chats) {
+    const state = recentTaskState(chat, requestsByChat.get(chat.id));
+    if (Object.hasOwn(counts, state.id)) counts[state.id]++;
+  }
+  return counts;
+}
+
+export function taskOverviewStats({ conversations = [], requests = [], scheduledState = {} } = {}) {
+  const requestsByChat = new Map(requests.map(request => [request.conversationId, request]));
+  const activeChats = conversations.filter(chat => !chat.archivedAt);
+  const teamChats = activeChats.filter(chat => chat.teamTask);
+  const scheduledTasks = Array.isArray(scheduledState.tasks) ? scheduledState.tasks : [];
+  const scheduledRuns = Array.isArray(scheduledState.runs) ? scheduledState.runs : [];
+  const enabledTasks = scheduledTasks.filter(task => task.enabled);
+  const nextScheduled = enabledTasks.filter(task => Number.isFinite(Date.parse(task.nextRunAt || '')))
+    .sort((a, b) => Date.parse(a.nextRunAt) - Date.parse(b.nextRunAt))[0] || null;
+  return {
+    local: countStates(activeChats, requestsByChat),
+    team: { linked: teamChats.length, ...countStates(teamChats, requestsByChat) },
+    scheduled: {
+      enabled: enabledTasks.length,
+      running: scheduledRuns.filter(run => run.status === 'running').length,
+      failed: scheduledRuns.filter(run => run.status === 'failed').length,
+      nextRunAt: nextScheduled?.nextRunAt || null,
+    },
+  };
 }

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Excel 批处理自动化"
+  short_description: "批量导入、计算与导出工作簿，处理重复执行、坏文件和中断恢复"
+  default_prompt: "请使用 $excel-automation，将重复的导入、整理、计算与导出变成可重跑流程，给出执行入口、结果文件、分项对账和恢复位置。"

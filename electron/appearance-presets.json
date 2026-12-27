@@ -1,4 +1,25 @@
 {
+  "scodex": {
+    "label": "Scodex",
+    "light": {
+      "accentColor": "#147A70",
+      "backgroundColor": "#F8FAFD",
+      "foregroundColor": "#182536",
+      "contrast": 50,
+      "diffAdded": "#237A53",
+      "diffRemoved": "#B63B4A",
+      "opaqueWindows": true
+    },
+    "dark": {
+      "accentColor": "#62CDB9",
+      "backgroundColor": "#111923",
+      "foregroundColor": "#E7EEF6",
+      "contrast": 50,
+      "diffAdded": "#63D39A",
+      "diffRemoved": "#FF7D86",
+      "opaqueWindows": true
+    }
+  },
   "chatgpt": {
     "label": "ChatGPT",
     "light": {

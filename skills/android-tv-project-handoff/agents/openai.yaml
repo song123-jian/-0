@@ -1,0 +1,4 @@
+interface:
+  display_name: "Android TV 项目交接"
+  short_description: "接手 Android TV 项目、复现构建、验证播放并整理交接"
+  default_prompt: "用 $android-tv-project-handoff 检查当前 Android TV 项目，先给出迁移构建与真机补验清单。"

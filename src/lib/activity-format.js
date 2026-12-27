@@ -51,8 +51,13 @@ export function readActivity(operation) {
 
 const groupLabels = {
   command: '运行了命令', search: '搜索了内容', web: '搜索了网页',
-  edit: '已修改文件', plan: '更新了计划', skill: '使用了技能', model: '模型协作', other: '工具操作',
+  edit: '已修改文件', plan: '更新了计划', skill: '技能活动', model: '模型协作', other: '工具操作',
 };
+const lifecycleLabels = {
+  command: { running: '正在运行命令', failed: '命令未成功', cancelled: '命令已停止', interrupted: '命令已中断', deferred: '命令暂未执行' },
+  edit: { running: '正在修改文件', failed: '文件修改未成功', cancelled: '文件修改已停止', interrupted: '文件修改已中断', deferred: '文件修改暂未执行' },
+};
+const headingStatus = ['succeeded', 'running', 'failed', 'cancelled', 'interrupted', 'deferred'];
 
 function category(operation) {
   const name = baseOperationName(operation.name);
@@ -72,7 +77,7 @@ const readPrefixes = { running: '正在', succeeded: '已', failed: '未能', ca
 
 export function groupHeading(entries) {
   const reads = new Map();
-  const kinds = new Set();
+  const kinds = new Map();
   const issues = new Set();
   for (const { operation } of entries) {
     const read = readActivity(operation);
@@ -82,7 +87,9 @@ export function groupHeading(entries) {
       reads.set(key, { subject: read.subject, status: operation.status,
         count: (existing?.count || 0) + Math.max(read.targets.length, 1) });
     } else {
-      kinds.add(category(operation));
+      const kind = category(operation);
+      if (!kinds.has(kind)) kinds.set(kind, new Set());
+      kinds.get(kind).add(operation.status);
     }
     const issue = { failed: '失败', cancelled: '已停止', interrupted: '已中断', deferred: '未执行' }[operation.status];
     if (issue) issues.add(issue);
@@ -93,7 +100,10 @@ export function groupHeading(entries) {
     const verb = readVerbs[subject] || '读取';
     return (readPrefixes[status] || '') + verb + ' ' + count + ' ' + (readUnits[subject] || '项资料');
   });
-  const captions = [...readCaptions, ...types.slice(0, 2).map(kind => groupLabels[kind])];
+  const captions = [...readCaptions, ...types.slice(0, 2).map(kind => {
+    const status = headingStatus.find(value => kinds.get(kind).has(value));
+    return lifecycleLabels[kind]?.[status] || groupLabels[kind];
+  })];
   const caption = captions.join('，');
   return { primary: reads.size ? 'read' : types[0], caption, issues: [...issues].join('、') };
 }

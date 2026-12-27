@@ -1,0 +1,35 @@
+.runtime-environment { margin-bottom: 28px; padding: 22px; border: 1px solid var(--color-border); border-radius: var(--radius-card, 12px); background: var(--color-canvas); color: var(--color-text); }
+.runtime-environment-heading { display: flex; align-items: center; gap: 12px; flex-wrap: wrap; }
+.runtime-environment-symbol { display: grid; place-items: center; width: 44px; height: 44px; flex: 0 0 auto; border-radius: 12px; background: var(--color-accent-soft); color: var(--color-accent); }
+.runtime-environment-heading h2 { margin: 0; font-size: var(--text-heading); }
+.runtime-environment-heading p { margin: 2px 0 0; font-size: var(--text-caption); color: var(--color-text-muted); }
+.runtime-environment-status { margin-left: auto; display: inline-flex; align-items: center; gap: 5px; font-size: var(--text-caption); font-weight: 600; }
+.runtime-environment .is-ready { color: var(--color-success); }
+.runtime-environment .is-warning { color: var(--color-warning); }
+.runtime-environment-actions { display: flex; flex-wrap: wrap; gap: 8px; margin-top: 18px; }
+.runtime-environment-note { font-size: var(--text-caption); color: var(--color-text-muted); line-height: 1.65; margin: 12px 0; }
+.runtime-environment-list { margin-top: 18px; }
+.runtime-environment-item { border-top: 1px solid var(--color-border); }
+.runtime-environment-item summary { display: flex; align-items: center; gap: 11px; min-height: 66px; padding: 12px 0; cursor: pointer; list-style: none; }
+.runtime-environment-item summary::-webkit-details-marker { display: none; }
+.runtime-environment-item summary::after { content: '+'; color: var(--color-text-muted); width: 12px; flex: 0 0 auto; text-align: center; }
+.runtime-environment-item[open] summary::after { content: '−'; }
+.runtime-environment-tool-icon { display: grid; place-items: center; flex: 0 0 32px; color: var(--color-text-muted); }
+.runtime-environment-tool-copy { display: flex; flex-direction: column; flex: 1 1 auto; gap: 2px; min-width: 0; }
+.runtime-environment-tool-copy strong { font-size: var(--text-secondary); font-weight: 600; }
+.runtime-environment-tool-copy strong small { margin-left: 7px; font-size: var(--text-micro); color: var(--color-text-muted); font-weight: 400; }
+.runtime-environment-tool-copy > span { font-size: var(--text-caption); line-height: 1.5; color: var(--color-text-muted); overflow-wrap: anywhere; }
+.runtime-environment-item-state { display: inline-flex; align-items: center; gap: 5px; flex: 0 0 auto; font-size: var(--text-caption); color: var(--color-danger); }
+.runtime-environment-details { padding: 0 0 16px 43px; font-size: var(--text-caption); color: var(--color-text-muted); }
+.runtime-environment-details p { margin: 5px 0 8px; }
+.runtime-environment-details code { display: block; overflow-wrap: anywhere; white-space: pre-wrap; font-family: var(--font-code); font-size: var(--text-caption); padding: 8px; border-radius: 6px; background: var(--color-surface); }
+.runtime-environment-details dl { display: grid; grid-template-columns: auto 1fr; gap: 6px 16px; margin: 12px 0; }
+.runtime-environment-details dd { margin: 0; overflow-wrap: anywhere; }
+.runtime-environment-feedback { margin: 12px 0; font-size: var(--text-caption); line-height: 1.6; }
+.runtime-environment .is-error { color: var(--color-danger); }
+.runtime-environment-progress { display: flex; flex-wrap: wrap; gap: 5px 12px; margin-top: 16px; font-size: var(--text-caption); color: var(--color-text-muted); }
+.runtime-environment-progress progress { width: 100%; height: 6px; accent-color: var(--color-accent); }
+.runtime-environment-log { font-size: var(--text-caption); margin-top: 12px; }
+.runtime-environment-log summary { cursor: pointer; }
+.runtime-environment-log pre { white-space: pre-wrap; overflow-wrap: anywhere; max-height: 280px; overflow: auto; padding: 12px; background: var(--color-surface); border-radius: 8px; font-family: var(--font-code); }
+@media (max-width: 850px) { .runtime-environment { padding: 16px; } .runtime-environment-status { margin-left: 56px; } .runtime-environment-item summary { gap: 6px; flex-wrap: wrap; } .runtime-environment-item-state { margin-left: 38px; } .runtime-environment-tool-copy { flex-basis: calc(100% - 60px); } .runtime-environment-details { padding-left: 0; } }

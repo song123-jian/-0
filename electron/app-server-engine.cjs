@@ -13,6 +13,7 @@ const { readModelContext } = require('./app-server-model-context.cjs');
 const { abortable, stopReason } = require('./model-execution-policy.cjs');
 const { redact } = require('./model-team.cjs');
 const { completedEffectKey, createModelLoopGuard } = require('./model-loop-guard.cjs');
+const { validateToolArguments } = require('./tool-schema.cjs');
 const { trackWriteVerification, IMPLEMENTATION_FOLLOW_UP, EXECUTION_FOLLOW_UP, verificationFollowUp, unverifiedWriteText,
   GOAL_FINISH_TOOL, goalFinishInput } = require('./agent-runtime.cjs');
 const { MAX_CHAT_IMAGES, normalizeChatImages, toolImageForModel, TOOL_IMAGE_EVIDENCE } = require('./chat-images.cjs');
@@ -252,7 +253,10 @@ async function runAppServerSegment({ executable, tempRoot = os.tmpdir(), connect
   const verification = runtime.verification ||= verifyChangedFiles ? trackWriteVerification(workspaceRoot, resumedOperations?.map(operation => operation.name === 'run_command'
     ? { ...operation, command: operation.command || operation.args?.command || operation.detail || '' } : operation), externalVerificationOperations) : null;
   const loopGuard = runtime.loopGuard ||= createModelLoopGuard({ workspaceRoot, resumedOperations });
-  if (resumeCompletedEffects) loopGuard.protectCompletedEffects(authored);
+  if (resumeCompletedEffects) {
+    loopGuard.protectCompletedEffects(authored);
+    loopGuard.protectFailedCalls(authored);
+  }
   loopGuard?.protectSuccessfulEffects();
   const homeRoot = await fs.realpath(tempRoot);
   const home = await fs.mkdtemp(path.join(homeRoot, 'scodex-app-engine-'));
@@ -377,6 +381,7 @@ async function runAppServerSegment({ executable, tempRoot = os.tmpdir(), connect
       toolHandling = handled.promise;
       try {
         const opId = randomUUID(), startedAt = new Date().toISOString();
+        const schemaError = validateToolArguments(tools.find(tool => tool.function?.name === name), args);
         operations++;
         onProgress();
         const call = { id: params.callId, type: 'function', function: { name, arguments: JSON.stringify(args) } };
@@ -389,6 +394,7 @@ async function runAppServerSegment({ executable, tempRoot = os.tmpdir(), connect
         try {
           replay = loopGuard?.replay(name, args);
           if (replay) result = replay;
+          else if (schemaError) result = { ok: false, error: schemaError };
           else {
             result = teamDeferral ? { ok: false, requires_advisor_review: true, reason: teamDeferral }
               : await team?.beforeTool?.(name, args);
@@ -411,7 +417,8 @@ async function runAppServerSegment({ executable, tempRoot = os.tmpdir(), connect
           if (['SCODEX_TOOL_APPROVAL_DENIED', 'IMPLEMENTATION_REVIEW_BLOCKED'].includes(error?.code)) denial = new Error(result.error);
         }
         const { activity, modelImages, ...data } = result || { ok: false, error: '工具未返回有效结果。' };
-        const deferredReason = replay ? 'duplicate' : data.requires_instruction_review ? 'directory-rules' : data.requires_advisor_review ? 'advisor-review' : null;
+        const deferredReason = data.failure_route_stopped ? 'failure-route-stopped' : replay ? 'duplicate'
+          : data.requires_instruction_review ? 'directory-rules' : data.requires_advisor_review ? 'advisor-review' : null;
         const status = data.cancelled === true || scope.aborted && data.ok !== true ? 'cancelled'
           : deferredReason ? 'deferred' : data.ok !== false ? 'succeeded' : 'failed';
         let image;
@@ -538,8 +545,10 @@ async function runAppServerSegment({ executable, tempRoot = os.tmpdir(), connect
         if (activeTurn) activeTurn.compacting = false;
         await publishContext();
       },
-      beforeRequest: async () => { await wait(waitIfPaused()); await control.poll('request'); teamDeferral = ''; control.beginRequest(); },
-      onAccepted: () => control.accepted(), onRequestEnd: () => control.endRequest(),
+      beforeRequest: async options => { await wait(waitIfPaused()); await control.poll('request'); teamDeferral = ''; control.beginRequest(options); },
+      onAccepted: () => control.accepted(), onRejected: () => control.rejected(), onRequestEnd: () => control.endRequest(),
+      hasUnconfirmedSteering: control.hasUnconfirmedSteering,
+      waitForRetry: control.waitForRetry,
       onRetry: discardUnfinished, onDraftDelta: previewProviderDelta, onDraftDiscard: discardProviderDraft,
       onFailure: fault.reject, emit, onProgress, maxRounds, continuousGoal: Boolean(goal), protocolState: runtime.protocolState ||= {} });
     // Work rules come only from Scodex's AGENTS loader, never an ambient CLI home.

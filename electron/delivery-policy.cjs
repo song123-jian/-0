@@ -47,8 +47,13 @@ function normalizeDelivery(value) {
   return { version: 1, kind: value.kind, status: value.status, artifacts, issues: strings(value.issues),
     ...(value.status === 'pending' && Object.hasOwn(DELIVERY_LABELS, value.beforeReview) && { beforeReview: value.beforeReview }),
     checks: { writes: count(checks.writes), verifiedWrites: count(checks.verifiedWrites),
-      ...(checks.fileSummary && { fileSummary: { ...Object.fromEntries(['total', 'source', 'test', 'generated', 'documentation', 'other'].map(key => [key, count(checks.fileSummary[key])])), complete: checks.fileSummary.complete === true } }),
+      ...(checks.fileSummary && { fileSummary: { ...Object.fromEntries(['total', 'source', 'test', 'generated', 'temporary', 'documentation', 'other'].map(key => [key, count(checks.fileSummary[key])])), complete: checks.fileSummary.complete === true } }),
       commands: count(checks.commands), reads: count(checks.reads),
+      ...((count(checks.reports?.passed) || count(checks.reports?.failed)) > 0 && { reports: {
+        passed: count(checks.reports.passed), failed: count(checks.reports.failed), passedChecks: count(checks.reports.passedChecks),
+        ...(count(checks.reports.recovered) > 0 && { recovered: count(checks.reports.recovered) }),
+        ...(count(checks.reports.superseded) > 0 && { superseded: count(checks.reports.superseded) }),
+      } }),
       missing: strings(checks.missing).filter(relativePath), ui: checks.ui === true } };
 }
 

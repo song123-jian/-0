@@ -225,8 +225,8 @@ test('groups use natural language and remember manual choices through progress a
   const command = { operation: operation('run_command', 'cmd', 0, 'running') };
   const entries = [command, read];
   const choices = new Map();
-  assert.equal(groupHeading(entries).caption, '已读取 1 个文件，运行了命令');
-  assert.equal(groupHeading([command, command]).caption, '运行了命令');
+  assert.equal(groupHeading(entries).caption, '已读取 1 个文件，正在运行命令');
+  assert.equal(groupHeading([command, command]).caption, '正在运行命令');
   const state = activityGroupState(entries, true, choices);
   assert.equal(state.open, false);
   assert.equal(activityGroupState(entries, false, choices).open, false);
@@ -242,6 +242,18 @@ test('groups use natural language and remember manual choices through progress a
   assert.equal(activityGroupState(entries, false, choices).open, true);
   assert.equal(activityGroupState([read, command], false, choices).open, false);
   assert.equal(activityGroupState(entries, false, new Map([['row:cmd', true]])).open, true);
+});
+
+test('tool group does not report a Skill-blocked write or deferred command as completed', () => {
+  const entries = [
+    { operation: operation('write_file', 'write', 0, 'failed') },
+    { operation: operation('run_command', 'command', 0, 'deferred') },
+    { operation: operation('skill_open', 'open') },
+  ];
+  const group = groupHeading(entries);
+  assert.equal(group.caption, '命令暂未执行，文件修改未成功');
+  assert.equal(group.issues, '失败、未执行');
+  assert.equal(groupHeading(entries.slice(-1)).caption, '技能活动');
 });
 
 test('activity details stay collapsed in every lifecycle state without losing manual choices or live progress', () => {
@@ -296,7 +308,7 @@ test('a compacted event records the mode and real metrics once at its original p
   const [record] = second.operations;
   assert.equal(record.contentOffset, 3);
   assert.equal(record.title, '上下文已自动压缩');
-  assert.match(record.detail, /2100.*1200/);
+  assert.match(record.detail.replace(/[^\d→]/g, ''), /2100→1200/);
   assert.doesNotMatch(record.detail, /not part/);
   assert.equal(presentation.applyCompactionEvent(message, { ...event, mode: 'manual' }).operations[0].title, '上下文已压缩');
   const failed = presentation.applyCompactionEvent({ ...message, phase: 'compacting' }, { type: 'context-compaction-failed', message: '保留原聊天' });

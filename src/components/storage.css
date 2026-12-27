@@ -29,12 +29,26 @@
 .storage-folder-details span { display: block; overflow-wrap: anywhere; }
 .storage-device .storage-scan-note { margin: 2px 0 0; font-size: calc(14px + var(--font-step)); }
 .storage-device { margin-bottom: 35px; }
+.storage-device .storage-device-management { margin: 0 0 33px; padding: 0; border: 0; border-radius: 0; }
+.storage-device-management .storage-management-row { padding: 13px 0; border-top: 1px solid var(--line, #e9ebed); }
+.storage-folder-usage { margin-top: 20px; }
+.storage-folder-usage h3 { margin: 0; font-size: calc(15px + var(--font-step)); font-weight: 600; }
+.storage-folder-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 10px; }
+.storage-extra-folders { margin: 0; }
+.storage-extra-folders dd { margin: 0; }
+.storage-data-folder dt { min-width: 0; }
 .storage-management { padding: 0 18px; margin-bottom: 16px; border: 1px solid #e6e7e8; border-radius: 17px; }
 .storage-management-row { display: flex; align-items: center; justify-content: space-between; gap: 20px; padding: 14px 0; min-width: 0; }
 .storage-management-row + .storage-management-row { border-top: 1px solid #e9ebed; }
 .storage-management-row > div { min-width: 0; }
 .storage-management-row strong { display: block; font-weight: 550; line-height: 1.6; }
 .storage-management-row p { margin: 1px 0 0; color: var(--storage-muted); }
+.storage-backup-row { align-items: flex-start; }
+.storage-backup-row > div:first-child { flex: 1; }
+.storage-backup-actions { display: flex; flex-wrap: wrap; align-items: center; gap: 9px; }
+.storage-backup-preview { margin: 0 0 15px; padding: 14px; border: 1px solid #d8e3dc; border-radius: 12px; background: #f5faf6; overflow-wrap: anywhere; }
+.storage-backup-preview p { margin: 6px 0 12px; color: var(--storage-muted); line-height: 1.65; }
+.storage-backup-preview .storage-backup-actions { justify-content: flex-end; }
 .storage-files { margin: 24px 0 0; color: var(--storage-muted); font-size: calc(14px + var(--font-step)); }
 .storage-files summary { cursor: pointer; }
 .storage-files p, .storage-record p { overflow-wrap: anywhere; }
@@ -85,6 +99,8 @@
 [data-theme="dark"] .storage-button { background: #303a35; color: #e2e9e5; }
 [data-theme="dark"] .storage-button:hover:not(:disabled) { background: #3d4a43; }
 [data-theme="dark"] .storage-management, [data-theme="dark"] .storage-record, [data-theme="dark"] .storage-agent-form, [data-theme="dark"] .storage-retention { border-color: #3a4640; }
+[data-theme="dark"] .storage-device-management .storage-management-row { border-color: #3a4640; }
 [data-theme="dark"] .storage-alert { background: #402824; color: #ffc5b8; }
 [data-theme="dark"] .storage-feedback { background: #22392e; color: #a3e0bc; }
+[data-theme="dark"] .storage-backup-preview { border-color: #3a4640; background: #1e2923; }
 [data-theme="dark"] .storage-danger, [data-theme="dark"] .storage-error-text { color: #ffa59a; }

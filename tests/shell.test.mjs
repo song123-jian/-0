@@ -14,12 +14,12 @@ test('legacy and malformed preferences get readable safe defaults', () => {
     assert.equal(defaults.railCollapsed, false);
     assert.equal(defaults.browserPanelOpen, false);
     assert.equal(defaults.browserPanelExpanded, false);
-    assert.equal(defaults.fontSize, 14);
+    assert.equal(defaults.fontSize, 16);
     assert.equal(defaults.contextAccess, 'manual');
   }
-  assert.equal(normalizePreferences({ fontSize: 9 }).fontSize, 14);
-  assert.equal(normalizePreferences({ fontSize: '20' }).fontSize, 14);
-  const saved = normalizePreferences({ defaultMode: 'code', fontSize: 20, browserPanelOpen: false });
+  assert.equal(normalizePreferences({ typographyVersion: 2, fontSize: 9 }).fontSize, 16);
+  assert.equal(normalizePreferences({ typographyVersion: 2, fontSize: '20' }).fontSize, 16);
+  const saved = normalizePreferences({ typographyVersion: 2, defaultMode: 'code', fontSize: 20, browserPanelOpen: false });
   assert.equal(saved.defaultMode, 'code');
   assert.equal(saved.fontSize, 20);
   assert.equal(saved.browserPanelOpen, false);
@@ -36,9 +36,9 @@ test('browser accepts web addresses, ports and search while rejecting privileged
   }
 });
 
-test('ChatGPT defaults preserve explicit and legacy palettes and the spelling preference', () => {
+test('Scodex defaults preserve explicit and legacy palettes and the spelling preference', () => {
   const defaults = normalizePreferences();
-  assert.equal(defaults.appearancePreset, 'chatgpt');
+  assert.equal(defaults.appearancePreset, 'scodex');
   assert.equal(defaults.themeMode, 'system');
   assert.equal(defaults.chatSpellCheck, true);
   const legacy = normalizePreferences({
@@ -52,7 +52,7 @@ test('ChatGPT defaults preserve explicit and legacy palettes and the spelling pr
   assert.equal(legacy.themePalettes.dark.foregroundColor, '#ABCDEF');
   assert.equal(legacy.chatSpellCheck, false);
   assert.equal(activeTheme(legacy, 'light').appearancePreset, 'scodex');
-  assert.equal(activeTheme({ ...defaults, separateThemePalettes: true }, 'dark').appearancePreset, 'chatgpt');
+  assert.equal(activeTheme({ ...defaults, separateThemePalettes: true }, 'dark').appearancePreset, 'scodex');
   assert.deepEqual(normalizePreferences(legacy), legacy);
   assert.equal(normalizePreferences({ appearancePreset: 'chatgpt', backgroundColor: '#F0F0F0' }).appearancePreset, 'chatgpt');
 });

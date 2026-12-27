@@ -1,0 +1,4 @@
+interface:
+  display_name: "演示文稿版式打磨"
+  short_description: "按模板统一页边、字体和图形，逐页核对数据保留与版面溢出"
+  default_prompt: "请使用 $ppt-beautify，按现有模板改善幻灯片排版、字体和图形一致性，给出可编辑文件、变动页和检查范围。"

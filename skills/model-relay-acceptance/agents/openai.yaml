@@ -1,0 +1,4 @@
+interface:
+  display_name: "模型接力验收"
+  short_description: "在实际程序中核对模型接手、回交、取消、手动优先与任务连续性"
+  default_prompt: "使用 $model-relay-acceptance 验证本次程序的模型接力，并分别报告真实运行与替代依赖覆盖。"

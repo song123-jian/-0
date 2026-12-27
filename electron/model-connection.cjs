@@ -125,7 +125,7 @@ function normalizeConnection(input = DEFAULT_CONNECTION, { requireModel = true }
     channelOptions[modeField(mode.id, 'apiProtocol')] = connectionProtocol(value, mode.id);
     channelOptions[modeField(mode.id, 'credentialMode')] = source === mode.id ? '' : source;
   }
-  const config = { ...channelOptions, ...normalizeAutoHandoff(value), ...normalizeModelExecution(value), ...reliability, ...extraChannels, ...independentFlags, ...judgeFlags, ...routeFlags, multiModelEnabled, implementationMode, independentPreferenceVersion: 1, retryLimit, maxOutputTokens, contextWindowTokens, subagentContextWindowTokens, advisorContextWindowTokens, reportUsage: value.reportUsage === true, imageModel: modelId(value.imageModel), name, note: clean(value.note, 500), website: value.website ? normalizeAddress(value.website, true) : '', baseUrl, addresses, models, model, reasoningEffort: value.reasoningEffort, toolProtocol: value.toolProtocol, subagentBaseUrl, subagentModels, subagentModel, subagentReasoningEffort: value.subagentReasoningEffort, subagentToolProtocol: value.subagentToolProtocol, subagentAllowEdits: true, advisorEnabled: value.advisorEnabled === true, advisorBaseUrl, advisorModels, advisorModel, advisorReasoningEffort: value.advisorReasoningEffort, advisorToolProtocol: value.advisorToolProtocol };
+  const config = { ...channelOptions, ...normalizeAutoHandoff(value), ...normalizeModelExecution(input), ...reliability, ...extraChannels, ...independentFlags, ...judgeFlags, ...routeFlags, multiModelEnabled, implementationMode, independentPreferenceVersion: 1, retryLimit, maxOutputTokens, contextWindowTokens, subagentContextWindowTokens, advisorContextWindowTokens, reportUsage: value.reportUsage === true, imageModel: modelId(value.imageModel), name, note: clean(value.note, 500), website: value.website ? normalizeAddress(value.website, true) : '', baseUrl, addresses, models, model, reasoningEffort: value.reasoningEffort, toolProtocol: value.toolProtocol, subagentBaseUrl, subagentModels, subagentModel, subagentReasoningEffort: value.subagentReasoningEffort, subagentToolProtocol: value.subagentToolProtocol, subagentAllowEdits: true, advisorEnabled: value.advisorEnabled === true, advisorBaseUrl, advisorModels, advisorModel, advisorReasoningEffort: value.advisorReasoningEffort, advisorToolProtocol: value.advisorToolProtocol };
   if (input.directory) {
     config.directory = normalizeDirectory(input.directory, normalizeAddress, modelId);
     directoryFields(config.directory, config, []);
@@ -172,7 +172,9 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
     if (state) return readRoleProfiles();
     try {
       const saved = JSON.parse(await fs.readFile(file, 'utf8'));
-      state = { serviceKeys: saved.serviceKeys, revision: saved.revision, config: normalizeConnection(migrateLegacyContextWindows(saved.config)), architectureBenchmark: saved.architectureBenchmark, encryptedKey: clean(saved.encryptedKey, 32000), keyOrigin: saved.keyOrigin || '', encryptedSubagentKey: clean(saved.encryptedSubagentKey, 32000), subagentKeyOrigin: saved.subagentKeyOrigin || '', encryptedAdvisorKey: clean(saved.encryptedAdvisorKey, 32000), advisorKeyOrigin: saved.advisorKeyOrigin || '', channelCredentials: Object.fromEntries(EXTRA_MODES.map(mode => [mode, { encryptedKey: clean(saved.channelCredentials?.[mode]?.encryptedKey, 32000), keyOrigin: saved.channelCredentials?.[mode]?.keyOrigin || '', baseUrl: saved.channelCredentials?.[mode]?.baseUrl || '' }])) };
+      const savedConfig = migrateLegacyContextWindows(saved.config);
+      if (savedConfig?.retryLimit === 6 && !Object.hasOwn(savedConfig, 'autoReconnect')) savedConfig.retryLimit = 5;
+      state = { serviceKeys: saved.serviceKeys, revision: saved.revision, config: normalizeConnection(savedConfig), architectureBenchmark: saved.architectureBenchmark, encryptedKey: clean(saved.encryptedKey, 32000), keyOrigin: saved.keyOrigin || '', encryptedSubagentKey: clean(saved.encryptedSubagentKey, 32000), subagentKeyOrigin: saved.subagentKeyOrigin || '', encryptedAdvisorKey: clean(saved.encryptedAdvisorKey, 32000), advisorKeyOrigin: saved.advisorKeyOrigin || '', channelCredentials: Object.fromEntries(EXTRA_MODES.map(mode => [mode, { encryptedKey: clean(saved.channelCredentials?.[mode]?.encryptedKey, 32000), keyOrigin: saved.channelCredentials?.[mode]?.keyOrigin || '', baseUrl: saved.channelCredentials?.[mode]?.baseUrl || '' }])) };
     } catch (error) {
       if (error.code !== 'ENOENT') readError = '模型配置无法读取；原文件已保留，请修正后重启程序。';
       const defaults = normalizeConnection();
@@ -428,7 +430,9 @@ function createModelConnection(file, { encryption, legacyKey, fetchImpl = fetch,
     const imageService = config.directory.services.find(item => item.id === config.directory.imageService);
     const pref = config.directory.preferences[id];
     const pricing = requestedModel && requestedModel === config[modeField(id, 'model')]
-      && Number.isFinite(pref?.inputRate) && Number.isFinite(pref?.outputRate) ? { inputRate: pref.inputRate, outputRate: pref.outputRate } : null;
+      && Number.isFinite(pref?.inputRate) && Number.isFinite(pref?.outputRate) ? {
+        inputRate: pref.inputRate, outputRate: pref.outputRate, cacheReadRate: pref.cacheReadRate, cacheWriteRate: pref.cacheWriteRate,
+      } : null;
     return { reliability: { ...normalizeModelExecution(config), ...normalizeReliability(config) }, capabilities: modeCapabilities(config, id), serviceId: service?.id, compactThreshold: pref?.threshold,
       ...(pricing && { pricing }),
       configRevision: state.revision || 0,

@@ -1,0 +1,7 @@
+interface:
+  display_name: "A5 多目录票据批次"
+  short_description: "预检或批量打印多个目录的 A5 PDF 票据"
+  default_prompt: "Use $ticket-folder-series-print to preflight these ticket folders and print only after I explicitly confirm."
+
+policy:
+  allow_implicit_invocation: true

@@ -68,10 +68,10 @@ const switchChecked = label => ui('document.querySelector(' + quoted(switchSelec
 const storedChats = async () => JSON.parse(await fs.readFile(path.join(profile, 'conversations.json'), 'utf8')).conversations;
 const memoryText = '本地设置恢复验收：保留合成学习记录。';
 const prepRestoredPanels = async () => {
-  await category('存储空间');
+  await category('设备存储');
   await wait(() => ui('Boolean(document.querySelector(".storage-scan-note")) && /[0-9]/.test(document.querySelector("[data-testid=storage-total]")?.textContent)'), 'Storage usage loaded');
   const categories = await ui('Array.from(document.querySelectorAll(".storage-legend [data-category]"), element => element.dataset.category)');
-  for (const expected of ['chats', 'agents', 'archived', 'worktrees', 'other']) assert.ok(categories.includes(expected), expected);
+  for (const expected of ['chatStorage', 'worktrees', 'visualizations', 'other']) assert.ok(categories.includes(expected), expected);
   await ui('[...document.querySelectorAll(".storage-management-row")].find(row => row.textContent.includes("已归档的聊天")).querySelector("button").click()');
   await wait(() => ui('document.querySelectorAll(".storage-record").length === 2'), 'Storage entry opens archived chats');
   report.checks.push({ name: 'storage-usage-and-navigation', status: '成功' });
@@ -279,11 +279,10 @@ async function checkStorageDetails() {
   }));
   const bytes = filesForTree.flat().reduce((sum, value) => sum + value, 0);
   const readUsage = () => ui('window.scodex.storageUsage()');
-  const snapshot = () => ui('([...document.querySelectorAll(".storage-folder-details [data-folder-kind]")].map(row=>({kind:row.dataset.folderKind,path:row.querySelector(".storage-folder-path").textContent,bytes:Number.parseInt(row.querySelector("dd").title,10),visible:row.getClientRects().length>0})))');
+  const snapshot = () => ui('([...document.querySelectorAll(".storage-folder-usage .storage-data-folder")].map(row=>({kind:row.dataset.folderKind || "application",path:row.querySelector(".storage-path").textContent,bytes:Number.parseInt(row.querySelector("[title]")?.title,10),visible:row.getClientRects().length>0})))');
   async function showDetails(expectedWorktreeBytes) {
-    await category('存储空间');
-    await wait(() => ui('Boolean(document.querySelector(".storage-panel[aria-busy=false] .storage-folder-details"))'), 'Actual storage calculation ready');
-    await clickVisible('.storage-folder-details summary');
+    await category('设备存储');
+    await wait(() => ui('Boolean(document.querySelector(".storage-panel[aria-busy=false] .storage-folder-usage"))'), 'Actual storage calculation ready');
     const contents = await snapshot();
     const actual = await readUsage();
     assert.ok(contents.every(row => row.visible));
@@ -332,7 +331,7 @@ async function checkStorageDetails() {
   report.checks.push({ name: 'application-folder-button-opens-verified-native-folder', status: '成功' });
 
   await page.command('Emulation.setDeviceMetricsOverride', { width: 720, height: 660, deviceScaleFactor: 1, mobile: false });
-  const layout = await ui('(()=>{const row=document.querySelector(".storage-data-folder"),details=document.querySelector(".storage-folder-details");return {width:innerWidth,root:document.documentElement.scrollWidth,rows:[row,details].map(el=>({width:el.clientWidth,scroll:el.scrollWidth}))}})()');
+  const layout = await ui('(()=>{const row=document.querySelector(".storage-data-folder"),details=document.querySelector(".storage-folder-usage");return {width:innerWidth,root:document.documentElement.scrollWidth,rows:[row,details].map(el=>({width:el.clientWidth,scroll:el.scrollWidth}))}})()');
   assert.ok(layout.root <= layout.width && layout.rows.every(({width, scroll}) => width > 0 && scroll <= width));
   report.checks.push({ name: 'storage-paths-and-actions-fit-narrow-window', status: '成功', width: layout.width });
   for (const [key, file] of [['executableSha256', executable], ['asarSha256', path.join(path.dirname(executable), 'resources', 'app.asar')]]) {
@@ -364,7 +363,7 @@ async function checkStorageBreakdown() {
   await launch(port);
   async function checkPanel() {
     await openSettings();
-    await category('存储空间');
+    await category('设备存储');
     const detail = '.storage-chat-details';
     await wait(() => ui('Boolean(document.querySelector(".storage-panel[aria-busy=false] .storage-chat-details"))'), 'Chat storage calculated');
     await ui('document.querySelector(' + quoted(detail + ' summary') + ').focus()');

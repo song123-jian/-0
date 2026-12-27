@@ -1,0 +1,4 @@
+interface:
+  display_name: "缺陷复现与移交"
+  short_description: "把偶发问题缩成最短触发路径，记录复现频率和首个异常位置"
+  default_prompt: "请使用 $bug-repro-plan，把偶发故障缩成可重复的最短操作路径，给出最小输入、逐步预期与实际、复现频率和脱敏证据位置。"

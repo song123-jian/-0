@@ -1,0 +1,4 @@
+interface:
+  display_name: "研究报告与内容交付"
+  short_description: "组织从资料检索、事实核对到成稿和导出的多阶段研究或内容工作"
+  default_prompt: "请使用 $complete-workflow，组织从资料检索、事实核对到成稿和导出的多阶段研究或内容工作，核对每项结论的证据及实际导出物。"

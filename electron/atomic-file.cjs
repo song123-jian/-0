@@ -81,8 +81,9 @@ async function replaceWithSharedReader(source, target) {
   });
 }
 
-async function replaceFile(temporary, target) {
+async function replaceFile(temporary, target, beforeReplace) {
   for (let attempt = 0; ; attempt += 1) {
+    if (beforeReplace) await beforeReplace();
     try {
       await fs.rename(temporary, target);
       return;
@@ -90,6 +91,7 @@ async function replaceFile(temporary, target) {
       if (process.platform !== 'win32' || !['EPERM', 'EBUSY'].includes(error.code)) throw error;
       if (attempt === WINDOWS_RETRY_DELAYS.length) {
         if (error.syscall !== 'rename') throw error;
+        if (beforeReplace) await beforeReplace();
         try { await replaceWithSharedReader(temporary, target); return; }
         catch { throw error; }
       }
@@ -98,18 +100,28 @@ async function replaceFile(temporary, target) {
   }
 }
 
-async function atomicWrite(target, data) {
+async function stageAtomicFile(target, write, { verify, beforeReplace, createOnly = false } = {}) {
   await fs.mkdir(path.dirname(target), { recursive: true });
   const temporary = `${target}.scodex-${randomUUID()}.tmp`;
   const handle = await fs.open(temporary, 'wx');
   try {
-    try { await handle.writeFile(data); }
+    try { await write(handle); }
     finally { await handle.close(); }
-    await replaceFile(temporary, target);
-  } catch (error) {
+    if (verify) await verify(temporary);
+    if (createOnly) {
+      if (beforeReplace) await beforeReplace();
+      // Publish the staged file only if the destination still has no entry.
+      await fs.link(temporary, target);
+    } else {
+      await replaceFile(temporary, target, beforeReplace);
+    }
+  } finally {
     await fs.rm(temporary, { force: true }).catch(() => {});
-    throw error;
   }
 }
 
-module.exports = { atomicWrite };
+function atomicWrite(target, data, options) {
+  return stageAtomicFile(target, handle => handle.writeFile(data), options);
+}
+
+module.exports = { atomicWrite, stageAtomicFile };

@@ -11,7 +11,8 @@ function createModelFetch(network, { directFetch = fetch, strategy = () => 'auto
   };
   return async (url, options = {}) => {
     const { onTransportFallback, onTransportAttempt, onSystemResponse, allowTransportFallback = true, fallbackOnGatewayError = true,
-      proxyUrl = '', proxyId = '', serviceId = '', recovery, mayRecover = () => false, onRecoveryPhase, beforeSend, ...input } = options;
+      proxyUrl = '', proxyId = '', serviceId = '', recovery, mayRecover = () => false, onRecoveryPhase, beforeSend,
+      waitForRetry = wait => wait(), ...input } = options;
     const request = { ...input, credentials: 'omit', redirect: 'error', cache: 'no-store' };
     const isolate = isolatedFetch && input.method === 'POST' && (recovery || !allowTransportFallback);
     const send = async transport => {
@@ -32,18 +33,25 @@ function createModelFetch(network, { directFetch = fetch, strategy = () => 'auto
     const fixed = strategy();
     const channels = fixed === 'direct' || fixed === 'system' ? [fixed] : allowTransportFallback ? [first, first === 'system' ? 'direct' : 'system'] : [first];
     const errors = [];
+    let queuedRetry;
     for (const [index, channel] of channels.entries()) {
       const fallback = channels[index + 1];
       request.signal?.throwIfAborted(); onTransportAttempt?.({ transport: channel });
       let response;
-      try { response = await send(channel); }
+      try {
+        recovery?.startRetry(queuedRetry);
+        queuedRetry = undefined;
+        response = await send(channel);
+      }
       catch (error) {
         errors.push(error);
         const failure = networkFailure(error);
         if (request.signal?.aborted || !allowTransportFallback) throw error;
         if (recovery) {
           if (!fallback || !confirmedNotSent(failure?.code) || !mayRecover() || !recovery.claim('pre-send', failure.code)) throw error;
-          await recovery.wait({ signal: request.signal, emit: onRecoveryPhase });
+          const ticket = recovery.snapshot();
+          await waitForRetry(() => recovery.wait({ signal: request.signal, emit: onRecoveryPhase, ticket }));
+          queuedRetry = ticket;
         } else if (!failure?.transient) throw error;
         if (fallback) { onTransportFallback?.({ from: channel, to: fallback, code: failure.code }); continue; }
         throw new Error('系统网络与直连通道均未连接，请检查网络与服务。', { cause: new AggregateError(errors) });

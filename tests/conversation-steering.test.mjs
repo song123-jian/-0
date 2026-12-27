@@ -59,13 +59,17 @@ test('rejected and expired supplements remain readable but do not silently enter
   assert.equal(messages[1].steering.status, 'failed');
 });
 
-test('history normalization keeps accepted supplements and marks interrupted pending submissions unused', () => {
+test('history retains accepted supplements and never replays a submission with unknown delivery', () => {
   const messages = updateSteeringStatus(insert(insert(), second, '稍后补充'), requestId, id, 'accepted');
-  const chat = normalizeLibrary({ conversations: [{ id: 'chat', messages }], activeId: 'chat' }).conversations[0];
+  const saved = normalizeLibrary({ conversations: [{ id: 'chat', messages }], activeId: 'chat' });
+  const chat = saved.conversations[0];
   assert.equal(chat.messages[1].steering.status, 'accepted');
-  assert.equal(chat.messages[2].steering.status, 'expired');
+  assert.equal(chat.messages[2].steering.status, 'unknown');
+  assert.equal(chat.messages[2].content, '稍后补充');
+  assert.match(steeringLabel(chat.messages[2]), /送达未确认.*不会自动重发/);
   assert.equal(chat.messages[3].cancelled, true);
   assert.deepEqual(chat.messages.filter(includesModelHistory).map(m => m.id), ['original-user', id, requestId]);
+  assert.deepEqual(recoverQueuedSteering(saved), saved);
 });
 
 test('malformed persisted receipt metadata never creates a false received badge', () => {

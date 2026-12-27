@@ -19,8 +19,14 @@ function oleHasStream(bytes, name) {
 
 function outputText() {
   let text = '', pendingHigh = '';
+  const markers = [];
   return {
     get full() { return false; },
+    section(locator) { markers.push({ start: text.length, ...locator }); },
+    row(number) {
+      const section = markers.at(-1);
+      (section.rows ||= []).push({ offset: text.length, number });
+    },
     add(value) {
       if (!value) return;
       value = pendingHigh + String(value).replace(/\0/g, ''); pendingHigh = '';
@@ -32,7 +38,10 @@ function outputText() {
     result(format, emptyStatus = 'empty') {
       if (pendingHigh) throw failure('invalid');
       const empty = !text.trim();
-      return { format, text, parsed: !empty || emptyStatus === 'empty', parseStatus: empty ? emptyStatus : 'parsed' };
+      const sections = markers.map((marker, index) => ({ ...marker, end: markers[index + 1]?.start ?? text.length }))
+        .filter(section => section.end > section.start);
+      return { format, text, parsed: !empty || emptyStatus === 'empty', parseStatus: empty ? emptyStatus : 'parsed',
+        ...(sections.length && { sections }) };
     },
   };
 }
@@ -119,6 +128,7 @@ async function docxText(zip, output) {
   parts.sort((a, b) => (a === 'word/document.xml' ? -1 : b === 'word/document.xml' ? 1 : a.localeCompare(b, undefined, { numeric: true })));
   for (const name of parts) {
     if (output.full) break;
+    output.section({ label: name === 'word/document.xml' ? '正文' : name.split('/').at(-1) });
     let inText = false, skipped = 0;
     xmlRead(await zip.read(name), {
       opentag: (node) => {
@@ -156,9 +166,11 @@ async function spreadsheetText(bytes, output) {
   let cells = 0;
   for (const sheet of workbook.worksheets) {
     if (output.full) break;
+    output.section({ label: sheet.name, sheet: sheet.name });
     output.add(`[工作表：${sheet.name}]\n`);
     sheet.eachRow((row) => {
       if (output.full) return;
+      output.row(row.number);
       const values = [];
       row.eachCell({ includeEmpty: true }, (cell) => { if (++cells > 100000) throw failure('resource-limit'); values.push(cellText(cell.value)); });
       output.add(values.join('\t') + '\n');
@@ -182,7 +194,8 @@ async function presentationText(zip, output) {
     if (!target) throw failure('invalid');
     const entry = target.startsWith('/') ? target.slice(1) : path.posix.normalize('ppt/' + target);
     if (!/^ppt\/slides\/[^/]+\.xml$/.test(entry)) throw failure('invalid');
-    output.add(`[幻灯片 ${++index}]\n`);
+    output.section({ label: '幻灯片 ' + ++index, slide: index });
+    output.add(`[幻灯片 ${index}]\n`);
     let inText = false;
     xmlRead(await zip.read(entry), {
       opentag: (node) => { if (node.local === 't') inText = true; if (node.local === 'br') output.add('\n'); },
@@ -218,7 +231,7 @@ async function openDocumentText(zip, format, output) {
   return output.result(format);
 }
 
-async function pdfText(bytes, output) {
+async function pdfText(bytes, output, renderScans) {
   const actualProcess = globalThis.process;
   // PDF.js excludes Electron utility processes from its Node backend detection.
   // A local JS view selects that backend without changing native process properties.
@@ -229,26 +242,43 @@ async function pdfText(bytes, output) {
   }
   let task;
   try {
-  const root = path.dirname(require.resolve('pdfjs-dist/package.json'));
-  const pdfjs = await import(pathToFileURL(path.join(root, 'legacy/build/pdf.mjs')).href);
-  task = pdfjs.getDocument({
-    data: new Uint8Array(bytes), verbosity: 0, isEvalSupported: false, enableXfa: false,
-    disableFontFace: true, useSystemFonts: false, useWorkerFetch: false, useWasm: false,
-    isOffscreenCanvasSupported: false, isImageDecoderSupported: false, maxImageSize: 1,
-    cMapUrl: root.replaceAll('\\', '/') + '/cmaps/', cMapPacked: true,
-    standardFontDataUrl: root.replaceAll('\\', '/') + '/standard_fonts/',
-  });
+    const root = path.dirname(require.resolve('pdfjs-dist/package.json'));
+    const pdfjs = await import(pathToFileURL(path.join(root, 'legacy/build/pdf.mjs')).href);
+    task = pdfjs.getDocument({
+      data: new Uint8Array(bytes), verbosity: 0, isEvalSupported: false, enableXfa: false,
+      disableFontFace: true, useSystemFonts: false, useWorkerFetch: false, useWasm: false,
+      isOffscreenCanvasSupported: false, isImageDecoderSupported: false, maxImageSize: renderScans ? 16_000_000 : 1,
+      cMapUrl: root.replaceAll('\\', '/') + '/cmaps/', cMapPacked: true,
+      standardFontDataUrl: root.replaceAll('\\', '/') + '/standard_fonts/',
+    });
     const document = await task.promise;
     if (document.numPages > 300) throw failure('resource-limit');
+    const scanPages = [];
+    let scannedPages = 0;
     for (let i = 1; i <= document.numPages && !output.full; i++) {
       const page = await document.getPage(i);
       try {
+        output.section({ label: '第 ' + i + ' 页', page: i });
         const content = await page.getTextContent();
         for (const item of content.items) if (typeof item.str === 'string') output.add(item.str + (item.hasEOL ? '\n' : ' '));
         output.add('\n');
+        if (renderScans && !content.items.some(item => item.str?.trim())) {
+          scannedPages++;
+          if (scannedPages <= 6) {
+            try {
+              const size = page.getViewport({ scale: 1 });
+              const viewport = page.getViewport({ scale: Math.min(3, 1900 / Math.max(size.width, size.height)) });
+              const { createCanvas } = require('@napi-rs/canvas');
+              const canvas = createCanvas(Math.ceil(viewport.width), Math.ceil(viewport.height));
+              await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+              const image = canvas.toDataURL('image/jpeg', 85);
+              if (image.length <= 3_000_000) scanPages.push({ page: i, image });
+            } catch { /* Keep successfully parsed pages when a scan cannot be rendered. */ }
+          }
+        }
       } finally { page.cleanup(); }
     }
-    return output.result('pdf', 'scanned');
+    return { ...output.result('pdf', 'scanned'), ...(scannedPages && { scannedPages, scanPages }) };
   } catch (error) {
     if (error.name === 'PasswordException') throw failure('encrypted');
     if (error.parseStatus) throw error;
@@ -300,7 +330,9 @@ async function extractAttachment(item) {
   const bytes = item.data, extension = path.extname(item.name).toLowerCase(), output = outputText();
   let format = '';
   try {
-    if (bytes.subarray(0, 5).toString('ascii') === '%PDF-' || extension === '.pdf') { format = 'pdf'; return await pdfText(bytes, output); }
+    if (bytes.subarray(0, 5).toString('ascii') === '%PDF-' || extension === '.pdf') {
+      format = 'pdf'; return await pdfText(bytes, output, item.renderScans === true);
+    }
     if (bytes.subarray(0, 5).toString('ascii') === '{\\rtf' || extension === '.rtf') {
       format = 'rtf'; if (!bytes.subarray(0, 5).equals(Buffer.from('{\\rtf'))) throw failure('invalid');
       return rtfText(bytes, output);

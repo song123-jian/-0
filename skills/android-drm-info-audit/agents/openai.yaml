@@ -1,0 +1,4 @@
+interface:
+  display_name: "Android 播放许可资料"
+  short_description: "核实播放器许可、设备和离线条件，给出兼容范围及待确认项"
+  default_prompt: "请使用 $android-drm-info-audit，核对自有播放器的版权许可说明、设备兼容与支持范围，列出支持矩阵、证据和待许可方确认的事项。"

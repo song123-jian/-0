@@ -5,6 +5,7 @@ const fs = require('node:fs');
 const { WORLD_ID, domScript } = require('./browser-dom.cjs');
 const { createCdpEventCache, LIMITS: CDP_LIMITS } = require('./browser-cdp-cache.cjs');
 const { createCdpScope } = require('./browser-cdp-scope.cjs');
+const { createBrowserHandoff } = require('./browser-handoff.cjs');
 const { createBrowserActivity } = require('./browser-activity.cjs');
 const { createBrowserContacts, autofillOrigin, contactScript } = require('./browser-contacts.cjs');
 
@@ -103,7 +104,7 @@ function browserPermissionAllowed(preferences, permission, details, fallbackUrl)
   return false;
 }
 
-function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), shell, app, agentUrlAllowed = () => false, connectSupabaseSync }) {
+function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), shell, app, agentUrlAllowed = () => false, connectSupabaseSync, interactionControl }) {
   const cdpEventCache = createCdpEventCache();
   const tabs = [];
   const activity = createBrowserActivity(app.getPath('userData'));
@@ -135,7 +136,10 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
     session.setPermissionCheckHandler(() => false);
     session.on('will-download', (_event, item) => { item.cancel(); const tab = tabs.find((entry) => entry.owner === owner); if (tab) { tab.notice = 'AI 标签页不自动下载文件，请手动处理下载。'; emit(); } });
     session.webRequest.onBeforeRequest({ urls: ['<all_urls>'] }, (details, callback) => {
-      const blocked = !agentUrlAllowed(details.url, owner) || siteRuleFor(getPreferences(), details.url)?.browse === 'block';
+      const match = tabs.find((entry) => entry.view?.webContents.id === details.webContentsId);
+      const privateOwner = ['pausing', 'human'].includes(handoff?.current(match)?.phase);
+      const blocked = (!privateOwner && !agentUrlAllowed(details.url, owner)) || siteRuleFor(getPreferences(), details.url)?.browse === 'block' ||
+        (details.resourceType === 'mainFrame' && handoff?.restrictNavigation(match, details.url));
       if (blocked && details.resourceType === 'mainFrame') { const tab = tabs.find((entry) => entry.view?.webContents.id === details.webContentsId); if (tab) { tab.error = '当前网络或网站规则禁止此页面。'; tab.loading = false; emit(); syncLayout(); } }
       callback({ cancel: blocked });
     });
@@ -194,9 +198,12 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
   downloadSession.setPermissionCheckHandler((contents, permission, requestingOrigin, details) =>
     Boolean(contents && browserPermissionAllowed(getPreferences(), permission, { ...details, requestingUrl: requestingOrigin }, contents.getURL())));
   downloadSession.webRequest.onBeforeRequest({ urls: ['http://*/*', 'https://*/*'] }, (details, callback) => {
-    const blocked = siteRuleFor(getPreferences(), details.url)?.browse === 'block';
+    const tab = tabs.find((entry) => entry.view?.webContents.id === details.webContentsId);
+    const shared = handoff?.current(tab);
+    const blocked = siteRuleFor(getPreferences(), details.url)?.browse === 'block' ||
+      Boolean(shared?.shared && shared.phase === 'ai' && !agentUrlAllowed(details.url, shared.owner)) ||
+      Boolean(details.resourceType === 'mainFrame' && handoff?.restrictNavigation(tab, details.url));
     if (blocked && details.resourceType === 'mainFrame') {
-      const tab = tabs.find((entry) => entry.view?.webContents.id === details.webContentsId);
       if (tab) { tab.error = '此网站已在浏览器权限中禁止访问。'; tab.loading = false; emit(); syncLayout(); }
     }
     callback({ cancel: blocked });
@@ -219,16 +226,25 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
   const snapshot = () => ({
     activeId: activeTab()?.id,
     maxTabs: MAX_TABS,
-    tabs: tabs.filter(visible).map(({ view, id, title, url, loading, error, owner, notice, sqlEditorSignIn, supabaseSyncSetup }) => ({ id, title, url, loading, error, ai: Boolean(owner), notice: notice || '',
+    tabs: tabs.filter(visible).map((tab) => { const { view, id, title, url, loading, error, owner, notice, sqlEditorSignIn, supabaseSyncSetup } = tab;
+      const status = handoff?.current(tab);
+      return ({ id, title, url, loading, error, ai: Boolean(owner), notice: notice || '',
+      ...(status && status.phase !== 'closed' && { handoff: { conversationId: status.owner.split('\0').at(-1), phase: status.phase, reason: status.reason, shared: status.shared } }),
       ...(sqlEditorSignIn && { sqlEditorSignIn: true }),
       ...(supabaseSyncSetup && { supabaseSyncSetup: true, supabaseProjectRef: supabaseProjectRef(url) }),
       canGoBack: view ? view.webContents.navigationHistory.canGoBack() : false,
       canGoForward: view ? view.webContents.navigationHistory.canGoForward() : false,
-    })),
+    }); }),
   });
   const emit = () => {
     if (!disposed && !window.webContents.isDestroyed()) window.webContents.send('browser:state', snapshot());
   };
+  const handoff = interactionControl && createBrowserHandoff({ control: interactionControl,
+    lookup: id => tabs.find(tab => tab.id === id), getActive: activeTab, currentWorkspace: () => activeWorkspaceRoot,
+    urlAllowed: (url, owner) => getPreferences().browserAiEnabled && agentUrlAllowed(url, owner) && siteRuleFor(getPreferences(), url)?.browse !== 'block',
+    resetTab: tab => { tab.generation++; tab.agentSnapshot = null; tab.websiteCatalog = null; detachCdp(tab); },
+    onUpdate: emit,
+  });
   const detach = () => {
     if (attached) {
       window.contentView.removeChildView(attached);
@@ -269,7 +285,9 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
   };
   const navigate = (tab, input, { fromAddress = false } = {}) => {
     const url = normalizeAddress(input);
-    if (tab.owner && !agentUrlAllowed(url, tab.owner)) throw new Error('当前网络策略禁止此网址。');
+    const status = handoff?.current(tab);
+    if (tab.owner && status?.phase !== 'human' && !agentUrlAllowed(url, tab.owner)) throw new Error('当前网络策略禁止此网址。');
+    if (handoff?.restrictNavigation(tab, url)) throw new Error('此标签只授权当前站点。你可以先接管页面。');
     if (siteRuleFor(getPreferences(), url)?.browse === 'block') throw new Error('此网站已在浏览器权限中禁止访问。');
     if (fromAddress && !tab.owner) {
       tab.sqlEditorTarget = sqlEditorTarget(supabasePage(url));
@@ -282,7 +300,11 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
       } });
       tab.view.setBounds({ x: 0, y: 0, width: 1100, height: 760 });
       const contents = tab.view.webContents;
+      contents.on('before-mouse-event', (event) => {
+        if (handoff && !tab.syntheticInput && !handoff.movementAllowed(tab)) event.preventDefault();
+      });
       contents.on('before-input-event', (event, input) => {
+        if (handoff && !tab.syntheticInput && !handoff.movementAllowed(tab)) { event.preventDefault(); return; }
         if (input.type !== 'keyDown' || input.isAutoRepeat || input.isComposing
           || input.modifiers?.includes('altGr')
           || disposed || approvalSuspended || attached !== tab.view || activeTab() !== tab) return;
@@ -301,7 +323,7 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
       });
       // Remote pages have no preload bridge or local file access; device access is opt-in per host.
       contents.setWindowOpenHandler(({ url: target }) => {
-        if (tab.owner) { tab.notice = '网页请求新窗口，已阻止。请单独打开目标网址。'; emit(); return { action: 'deny' }; }
+        if (tab.owner || (handoff && !handoff.movementAllowed(tab))) { tab.notice = '网页请求新窗口，已阻止。请在当前标签导航，或改用已授权的系统浏览器。'; emit(); return { action: 'deny' }; }
         try {
           const url = normalizeAddress(target);
           if (siteRuleFor(getPreferences(), url)?.browse === 'block') throw new Error('此网站已在浏览器权限中禁止访问。');
@@ -317,13 +339,15 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
       const guardNavigation = (event, target) => {
         try {
           const url = normalizeAddress(target);
-          if (tab.owner && !agentUrlAllowed(url, tab.owner)) throw new Error('当前网络策略禁止此网址。');
+          if (tab.owner && handoff?.current(tab)?.phase !== 'human' && !agentUrlAllowed(url, tab.owner)) throw new Error('当前网络策略禁止此网址。');
+          if (handoff?.restrictNavigation(tab, url)) { event.preventDefault(); tab.notice = '请接管后继续跨站导航。'; emit(); return; }
           if (siteRuleFor(getPreferences(), url)?.browse === 'block') throw new Error('此网站已在浏览器权限中禁止访问。');
         } catch (error) { event.preventDefault(); tab.error = error.message; emit(); syncLayout(); }
       };
       contents.on('did-start-navigation', (_event, _url, _inPlace, isMainFrame) => { if (isMainFrame) {
         tab.generation += 1; tab.agentSnapshot = null; tab.websiteCatalog = null;
         if (loginSelection?.tabId === tab.id) loginSelection = null;
+        handoff?.invalidate(tab);
       } });
       contents.on('will-navigate', guardNavigation);
       contents.on('will-redirect', guardNavigation);
@@ -353,6 +377,7 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
         }
       });
       contents.on('render-process-gone', () => {
+        handoff?.close(tab);
         tab.error = '页面进程已停止，请刷新此标签页。'; tab.loading = false; emit(); syncLayout();
       });
     }
@@ -498,10 +523,16 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
     },
     'browser:action': (_event, action) => {
       const tab = tabs.find((item) => item.id === (action?.id || activeId));
+      if (typeof action?.type === 'string' && action.type.startsWith('handoff-')) {
+        if (!handoff || !getPreferences().browserAiEnabled || !tab || !visible(tab)) throw new Error('请启用 AI 网页操作并选择当前标签。');
+        return Promise.resolve(handoff.command(action.type, tab, action.conversationId)).then(() => { emit(); return snapshot(); });
+      }
+      if (tab && handoff && !handoff.movementAllowed(tab) && ['navigate','back','forward','reload','force-reload','capture'].includes(action?.type))
+        throw new Error('请先接管此标签。');
       switch (action?.type) {
         case 'clear-data': {
           detach();
-          for (const entry of tabs) { detachCdp(entry); if (entry.view && !entry.view.webContents.isDestroyed()) entry.view.webContents.close(); }
+          for (const entry of tabs) { handoff?.close(entry); detachCdp(entry); if (entry.view && !entry.view.webContents.isDestroyed()) entry.view.webContents.close(); }
           tabs.length = 0;
           return resetAgents().then(() => downloadSession.clearStorageData()).then(() => downloadSession.clearCache()).then(() => activity.clear('all')).then(() => {
             createTab();
@@ -546,6 +577,7 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
           selectTab(tab.id); break;
         case 'close':
           if (!tab) break;
+          handoff?.close(tab);
           detach();
           const index = tabs.indexOf(tab);
           tabs.splice(index, 1);
@@ -601,10 +633,10 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
     resetAgents().catch(() => {});
     downloadSession?.removeListener('will-download', confirmDownload);
     for (const channel of Object.keys(handles)) ipcMain.removeHandler(channel);
-    for (const tab of tabs) { detachCdp(tab); if (tab.view && !tab.view.webContents.isDestroyed()) tab.view.webContents.close(); }
+      for (const tab of tabs) { handoff?.close(tab); detachCdp(tab); if (tab.view && !tab.view.webContents.isDestroyed()) tab.view.webContents.close(); }
   });
   const agentPage = (owner, id) => {
-    const tab = tabs.find((item) => item.id === id && item.owner === owner);
+    const tab = tabs.find((item) => item.id === id && (item.owner === owner || handoff?.ownedBy(item, owner)));
     if (!tab?.view || tab.view.webContents.isDestroyed()) throw new Error('AI 标签页已关闭，或不属于当前对话。');
     return tab;
   };
@@ -612,7 +644,7 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
   const verifyStamp = (owner, stamp) => {
     const tab = agentPage(owner, stamp.id);
     if (tab.generation !== stamp.generation || tab.view.webContents.getURL() !== stamp.url || tab.loading) throw new Error('审批期间页面已变化，请重新读取后再操作。');
-    if (!agentUrlAllowed(stamp.url) || siteRuleFor(getPreferences(), stamp.url)?.browse === 'block') throw new Error('当前网络或网站规则禁止此页面。');
+    if (!agentUrlAllowed(stamp.url, owner) || siteRuleFor(getPreferences(), stamp.url)?.browse === 'block') throw new Error('当前网络或网站规则禁止此页面。');
     return tab;
   };
   const detachCdp = (tab) => {
@@ -672,12 +704,19 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
     if (signal?.aborted) abort();
   });
   const dom = async (tab, operation, args, signal) => {
-    const result = await bounded(tab.view.webContents.executeJavaScriptInIsolatedWorld(WORLD_ID, [{ code: domScript(operation, args) }]), tab.view.webContents, signal, 10000);
+    signal?.throwIfAborted();
+    const shared = Boolean(handoff?.current(tab)?.shared);
+    const pending = tab.view.webContents.executeJavaScriptInIsolatedWorld(WORLD_ID, [{ code: domScript(operation, { ...args, privateGuard: shared }) }]);
+    // In a tracked view, don't announce human control while a dispatched action is still in Chromium.
+    const result = await (handoff?.current(tab) ? pending : bounded(pending, tab.view.webContents, signal, 10000));
+    signal?.throwIfAborted();
+    if (shared && result?.restricted === true) throw Object.assign(new Error('网页需要你接手处理敏感输入。'), { code: 'INTERACTION_PRIVATE_PAGE' });
     if (typeof result?.__scodexBrowserError === 'string') throw new Error(result.__scodexBrowserError);
     return result;
   };
-  const closeTab = (tab) => {
+  const closeTab = (tab, { deferHandoff = false } = {}) => {
     detach(); detachCdp(tab); const index = tabs.indexOf(tab); if (index < 0) return;
+    if (!deferHandoff) handoff?.close(tab);
     tabs.splice(index, 1);
     if (tab.view && !tab.view.webContents.isDestroyed()) tab.view.webContents.close();
     if (activeId === tab.id) selectTab(tabs[Math.min(index, tabs.length - 1)]?.id);
@@ -696,6 +735,7 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
   const runWebsiteTools = async (owner, stamp, signal, call) => {
     const assertCurrent = () => verifyWebsitePage(owner, stamp);
     const tab = assertCurrent();
+    tab.unrestrictedAutomation = true;
     if (tab.websiteToolsBusy) throw new Error('当前标签正在读取或执行网站工具。');
     tab.websiteToolsBusy = true;
     try {
@@ -710,6 +750,7 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
   };
   const resetAgentsForWorkspace = async (root) => {
     const target = path.resolve(root).toLowerCase();
+    for (const tab of tabs) if (ownerRoot(handoff?.current(tab)?.owner) === target) handoff?.close(tab);
     for (const tab of [...tabs]) if (tab.owner && ownerRoot(tab.owner) === target) closeTab(tab);
     const sessions = [...agentSessions.entries()].filter(([owner]) => ownerRoot(owner) === target);
     for (const [owner] of sessions) agentSessions.delete(owner);
@@ -718,6 +759,9 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
   return {
     resetAgents,
     resetAgentsForWorkspace,
+    handoffAdapter: (task, selected) => handoff?.adapter(task, selected),
+    claimHandoff: (id, task) => handoff?.claim(id, task),
+    notifyHandoff: emit,
     setWorkspaceRoot(root) {
       const next = path.resolve(root).toLowerCase();
       if (activeWorkspaceRoot !== next) { workspaceRevision++; contactSelection = null; loginSelection = null; }
@@ -726,7 +770,7 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
       syncLayout(); emit();
     },
     suspendApproval(value) { approvalSuspended = Boolean(value); if (approvalSuspended) loginSelection = null; syncLayout(); },
-    list: (owner) => snapshot().tabs.filter((item) => tabs.find((tab) => tab.id === item.id)?.owner === owner),
+    list: (owner) => snapshot().tabs.filter((item) => tabs.some(tab => tab.id === item.id && (tab.owner === owner || handoff?.ownedBy(tab, owner)))),
     history: () => activity.history(),
     describe(owner, id) { const tab = agentPage(owner, id); return { stamp: pageStamp(tab), tab: snapshot().tabs.find((item) => item.id === id) }; },
     verify: verifyStamp,
@@ -763,14 +807,20 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
         verifyStamp(owner, stamp);
         const contents = tab.view.webContents;
         contents.focus();
-        contents.sendInputEvent({ type: 'keyDown', keyCode: args.key });
-        contents.sendInputEvent({ type: 'keyUp', keyCode: args.key });
+        tab.syntheticInput = true;
+        try {
+          contents.sendInputEvent({ type: 'keyDown', keyCode: args.key });
+          contents.sendInputEvent({ type: 'keyUp', keyCode: args.key });
+        } finally { tab.syntheticInput = false; }
       }
       return { ...result, tab: this.describe(owner, tab.id).tab, needs_snapshot: true };
     },
     async capture(owner, stamp, signal) {
       const tab = verifyStamp(owner, stamp); const contents = tab.view.webContents;
-      let image = await bounded(contents.capturePage(undefined, { stayHidden: true, stayAwake: true }), contents, signal, 10000);
+      signal?.throwIfAborted();
+      const pending = contents.capturePage(undefined, { stayHidden: true, stayAwake: true });
+      let image = await (handoff?.current(tab) ? pending : bounded(pending, contents, signal, 10000));
+      signal?.throwIfAborted();
       verifyStamp(owner, stamp);
       if (image.isEmpty()) throw new Error('页面尚未产生可用截图，请打开标签页后重试。');
       const original = image.getSize();
@@ -782,7 +832,7 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
       const dataUrl = 'data:image/jpeg;base64,' + bytes.toString('base64');
       return { image: { name: 'webpage.jpg', dataUrl }, preview: preview.length <= 96000 ? { name: 'webpage-preview.jpg', dataUrl: 'data:image/jpeg;base64,' + preview.toString('base64') } : null, original, size: image.getSize() };
     },
-    close(owner, stamp) { const tab = verifyStamp(owner, stamp); closeTab(tab); return { closed: stamp.id }; },
+    close(owner, stamp) { const tab = verifyStamp(owner, stamp); closeTab(tab, { deferHandoff: true }); return { closed: stamp.id }; },
     verifyWebsite: verifyWebsitePage,
     async listWebsiteTools(owner, stamp, signal) {
       const tab = verifyWebsitePage(owner, stamp);
@@ -811,6 +861,7 @@ function installPanelBrowser({ window, ipcMain, getPreferences = () => ({}), she
       if (method.startsWith('WebMCP.')) throw new Error('请通过网站工具入口访问 WebMCP。');
       if (!params || typeof params !== 'object' || Array.isArray(params)) throw new Error('CDP 参数必须是 JSON 对象。');
       if (signal?.aborted) throw new Error('任务已停止。');
+      tab.unrestrictedAutomation = true;
       const { debuggerApi, state } = cdpStateFor(tab);
       const result = await bounded(state.scope.execute(debuggerApi, method, params, sessionId, signal), tab.view.webContents, signal);
       if (signal?.aborted) throw new Error('任务已停止。');

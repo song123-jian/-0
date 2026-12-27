@@ -1,0 +1,4 @@
+interface:
+  display_name: "本地模型桥接验收"
+  short_description: "核验 GLM 等本地模型桥接的真实调用、协议兼容、异常反馈和配置生效情况"
+  default_prompt: "使用 $local-model-bridge-acceptance 核验指定本地模型桥接的实际可用范围，保留原配置并输出脱敏证据。"

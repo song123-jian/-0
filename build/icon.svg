@@ -1,12 +1,9 @@
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <circle cx="128" cy="128" r="120" fill="#2D303B"/>
-  <g fill="none" stroke="#D2E1E2" stroke-width="7" stroke-linecap="round">
-    <ellipse cx="128" cy="128" rx="92" ry="48" transform="rotate(-24 128 128)"/>
-    <ellipse cx="128" cy="128" rx="92" ry="48" transform="rotate(54 128 128)"/>
-    <ellipse cx="128" cy="128" rx="92" ry="48" transform="rotate(122 128 128)"/>
-    <circle cx="119" cy="31" r="9" fill="#2D303B"/>
-    <circle cx="63" cy="166" r="9" fill="#2D303B"/>
-    <circle cx="185" cy="161" r="9" fill="#2D303B"/>
-  </g>
-  <circle cx="128" cy="124" r="6" fill="#D2E1E2"/>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#20464B"/><stop offset="1" stop-color="#0E1B2B"/></linearGradient>
+    <linearGradient id="ink" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#E2FFF4"/><stop offset="1" stop-color="#66DDB8"/></linearGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="52" fill="url(#tile)" stroke="#FFFFFF" stroke-opacity=".11" stroke-width="2"/>
+  <path d="M163 76H112C91 76 78 89 78 106S90 132 109 132H145C165 132 177 144 177 161S163 190 143 190H84" fill="none" stroke="url(#ink)" stroke-width="19" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M191 45L196 59L210 64L196 69L191 83L186 69L172 64L186 59Z" fill="#F5D298"/>
 </svg>

@@ -1,0 +1,4 @@
+interface:
+  display_name: "合同与商务提案"
+  short_description: "把已确认条款写成可审阅草稿，核对交付、验收和付款日期"
+  default_prompt: "请使用 $contract-and-proposal-writer，依据已确认条件起草合同、保密协议、工作说明或提案，给出审阅稿、冲突表和需专业确认的具体条款。"

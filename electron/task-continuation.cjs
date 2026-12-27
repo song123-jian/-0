@@ -23,21 +23,37 @@ function pairedCheckpoint(messages) {
 function createTaskProgress({ taskId, task = '', proposal, source, scope = '' } = {}) {
   const text = typeof proposal?.content === 'string' ? proposal.content : '';
   const section = text.match(/(?:^|\n)#{1,3}\s*实施下一步计划[^\n]*\n([\s\S]*?)(?=\n#{1,2}\s|$)/u)?.[1] || text;
-  const numbered = [...section.matchAll(/^(\d{1,2})\.\s+(?:\*\*)?([^\n]+)/gmu)];
-  const valid = numbered.length > 0 && numbered.length <= 12 && numbered.every((item, index) => Number(item[1]) === index + 1);
+  const tableSteps = section.split(/\r?\n/u).filter(line => line.includes('|')).map(line => {
+    const cells = line.replace(/^\s*\||\|\s*$/gu, '').split('|').map(cell => cell.trim());
+    const match = cells[0]?.match(/^(?:步骤\s*)?(?:第\s*)?(\d{1,2})(?:\s*步)?(?:\s*[.、/／:：—-]\s*(.*))?$/u);
+    const number = Number(match?.[1]);
+    const text = String(match?.[2] || cells[1] || cells[2] || '').replace(/\*\*/gu, '').trim();
+    return match && text ? { number, text } : null;
+  }).filter(Boolean);
+  const numbered = [...section.matchAll(/^(\d{1,2})\.\s+(?:\*\*)?([^\n]+)/gmu)]
+    .map(item => ({ number: Number(item[1]), text: item[2].replace(/\*\*/gu, '').trim() }));
+  const validSteps = steps => steps.length > 0 && steps.length <= 12
+    && steps.every((step, index) => step.number === index + 1 && step.text);
+  const steps = validSteps(tableSteps) ? tableSteps : validSteps(numbered) ? numbered : [];
   return { version: 1, taskId, task, originalRequirement: source?.content || task,
     proposalId: proposal?.id || '', sourceId: source?.id || '', scope,
     proposalText: text, proposalVersion: crypto.createHash('sha256').update(text || task).digest('hex'),
-    steps: valid ? numbered.map((item, index) => ({ id: 'step-' + (index + 1), text: item[2].replace(/\*\*/g, '').trim(), status: 'pending' })) : [],
+    steps: steps.map((step, index) => ({ id: 'step-' + (index + 1), text: step.text, status: 'pending' })),
     executionPlan: [], planMismatch: false };
 }
 
 function updateTaskProgress(previous, plan) {
   if (!previous || !Array.isArray(plan) || !plan.length || plan.length > 12
     || plan.some(step => typeof step?.text !== 'string' || !['pending', 'in_progress', 'completed'].includes(step.status))) return previous;
-  const executionPlan = plan.map(step => ({ text: step.text.slice(0, 300), status: step.status }));
-  const original = previous.steps.length ? previous.steps : executionPlan.map((step, index) => ({ ...step, id: 'step-' + (index + 1) }));
+  const original = previous.steps.length ? previous.steps : plan.map((step, index) => ({ ...step, id: 'step-' + (index + 1) }));
   const title = text => text.trim().replace(/\s+/gu, ' ');
+  const executionPlan = plan.map((step, index) => {
+    const matchingSteps = original.filter(item => title(item.text) === title(step.text));
+    const identified = typeof step.id === 'string' ? original.find(item => item.id === step.id) : null;
+    const matched = identified || (matchingSteps.length === 1 ? matchingSteps[0] : null);
+    return { id: matched?.id || (typeof step.id === 'string' ? step.id : 'unmapped-' + (index + 1)),
+      text: step.text.slice(0, 300), status: step.status };
+  });
   const titles = original.map(step => title(step.text));
   const repeatedTitles = titles.filter((value, index) => titles.indexOf(value) !== index);
   const planMismatch = original.length !== executionPlan.length || original.some((step, index) => {
@@ -110,6 +126,8 @@ function restoreContinuationMessages(systemPrompt, checkpoint, operations = []) 
     proposalId: progress.proposalId, proposalVersion: progress.proposalVersion, scope: progress.scope,
     originalRequirement: progress.originalRequirement, proposalText: progress.proposalText, steps: progress.steps,
     current: taskProgressSummary(progress), operations: checkpoint.operationResults || [], evidence: checkpoint.verificationEvidence || [],
+    omittedEvidence: Number.isSafeInteger(checkpoint.verificationEvidenceOmitted) && checkpoint.verificationEvidenceOmitted > 0
+      ? checkpoint.verificationEvidenceOmitted : 0,
   }) : '';
   messages.push({ role: 'user', content: instruction + unknownOutcomeInstruction + interruptedCommand + retained + fileVersionEvidence });
   return messages;

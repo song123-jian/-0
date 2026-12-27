@@ -1,0 +1,4 @@
+interface:
+  display_name: "任务拆解与依赖"
+  short_description: "按可交付结果拆分工作，标出依赖、并行边界及每项验收条件"
+  default_prompt: "请使用 $task-breakdown，把确定的实施目标拆成可独立验收的任务，给出带编号的任务清单和最早可执行项。"

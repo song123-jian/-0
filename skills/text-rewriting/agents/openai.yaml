@@ -1,0 +1,4 @@
+interface:
+  display_name: "保真改写与润色"
+  short_description: "按读者与语气改写文字，保留数字、否定条件、义务和原意"
+  default_prompt: "请使用 $text-rewriting，按指定读者、语气或长度改写现有文字，优先给出成稿。"

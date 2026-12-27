@@ -6,10 +6,12 @@ import { clipboardFiles } from '../lib/clipboard-files.js';
 import { DevServicesPanel } from './dev-services-panel.jsx';
 import { MessageFilesPanel } from './message-files-panel.jsx';
 import { TaskResultsPanel } from './task-results.jsx';
+import { WorkspaceHome } from './workspace-home.jsx';
 import { BrowserScreenshotEditor } from './browser-screenshot-editor.jsx';
 import { BrowserContactPicker } from './browser-contact-settings.jsx';
 import { BrowserLoginPicker } from './browser-login-settings.jsx';
 import { ComposerTextarea } from './composer-textarea.jsx';
+import './interaction-controls.css';
 
 const errorText = (error) => String(error?.message || error || '操作失败').replace(/^Error invoking remote method '[^']+': /, '');
 
@@ -218,7 +220,7 @@ export function EnvironmentOutput({ run }) {
   </section>;
 }
 
-export function BrowserPanel({ requestedTool, summaryPage, taskResults, environmentRun, panelWidth = 400, onWidthChange, onWidthCommit, open, expanded, suspended = false, desktopMenuOpen = false, preferences, workspaceRoot, model = 'grok-4.7', reasoningOptions = [], defaultReasoningEffort = 'max', contextAccess, onContextPermission, onOpenFile, onReveal, onToggle, onExpand, onView, onTerminal, onError, onAiOpen, screenshotDraft, onAttachScreenshot, onSupabaseConnected }) {
+export function BrowserPanel({ requestedTool, summaryPage, taskResults, workspaceHome, environmentRun, panelWidth = 400, onWidthChange, onWidthCommit, open, expanded, suspended = false, desktopMenuOpen = false, preferences, workspaceRoot, conversationId, model = 'grok-4.7', reasoningOptions = [], defaultReasoningEffort = 'max', contextAccess, onContextPermission, onOpenFile, onReveal, onToggle, onExpand, onView, onTerminal, onError, onAiOpen, screenshotDraft, onAttachScreenshot, onSupabaseConnected }) {
   const [state, setState] = useState({ tabs: [], activeId: null });
   const [contactScope, setContactScope] = useState(null);
   const [loginScope, setLoginScope] = useState(null);
@@ -252,6 +254,10 @@ export function BrowserPanel({ requestedTool, summaryPage, taskResults, environm
   const resultsTabRef = useRef(null);
   const focusedResultsRequest = useRef(null);
   const tab = state.tabs.find((item) => item.id === state.activeId);
+  const control = tab?.handoff;
+  const actionsForThisChat = control?.conversationId === conversationId;
+  const assignable = tab?.url && !tab.ai && !tab.loading && !tab.error && !tab.supabaseSyncSetup && !tab.sqlEditorSignIn && !control;
+  const handoff = type => action(type, { id: tab.id, conversationId });
   const connectSupabase = async () => {
     setSupabaseConnecting(true);
     setSupabaseError(null);
@@ -318,7 +324,7 @@ export function BrowserPanel({ requestedTool, summaryPage, taskResults, environm
     window.addEventListener('resize', layout);
     layout();
     return () => { cancelAnimationFrame(frame); observer.disconnect(); window.removeEventListener('resize', layout); };
-  }, [open, expanded, suspended, desktopMenuOpen, menuOpen, capture, actionError, activeTool?.id, tab?.id, tab?.url, tab?.error, tab?.sqlEditorSignIn, tab?.supabaseSyncSetup, supabaseError]);
+  }, [open, expanded, suspended, desktopMenuOpen, menuOpen, capture, actionError, activeTool?.id, tab?.id, tab?.url, tab?.error, tab?.sqlEditorSignIn, tab?.supabaseSyncSetup, control?.phase, supabaseError]);
   const canCapture = tab?.url && !tab.ai && !tab.loading && !tab.error && !captureWorking && !suspended;
   const canAttach = contextAccess !== 'chat-only' && Boolean(screenshotDraft?.chatId);
   const screenshotActions = preferences?.browserScreenshotAction === 'attach' ? ['attach', 'annotate'] : ['annotate', 'attach'];
@@ -489,7 +495,18 @@ export function BrowserPanel({ requestedTool, summaryPage, taskResults, environm
       </div>}</div>
       <button type="button" className="icon-button" aria-label="标签页选项" aria-expanded={menuOpen} onClick={() => setMenuOpen(!menuOpen)}><Ellipsis size={18} /></button>
     </form>}
-    {!activeTool && tab?.ai && <div className="browser-ai-status"><Globe size={15} /><span>AI 独立会话 · 操作前逐次审批</span></div>}
+    {!activeTool && (control || assignable && preferences?.browserAiEnabled && contextAccess !== 'chat-only') && <div className="interaction-control-bar" data-interaction-phase={control?.phase || 'available'}>
+      <span role="status">{control?.phase === 'ready' ? '已选此页，发送任务后交给 AI'
+        : control?.phase === 'pausing' ? '正在停止 AI 的网页操作…'
+        : control?.phase === 'human' ? (control.reason === 'sign-in' || control.reason === 'private-input' ? '由你操作 · AI 暂停观察，请在网页内完成验证' : '由你操作 · AI 暂停观察')
+        : control?.phase === 'checking' ? '正在核对原页面…'
+        : control?.phase === 'ai' ? 'AI 正在操作此页' : '只分享当前标签给此聊天'}</span>
+      {!control && conversationId && <button type="button" className="secondary-button" disabled={suspended} onClick={() => handoff('handoff-offer')}>交给 AI</button>}
+      {actionsForThisChat && control?.phase === 'ready' && <button type="button" className="text-tool" onClick={() => handoff('handoff-clear')}>取消分享</button>}
+      {actionsForThisChat && control?.phase === 'ai' && <button type="button" className="secondary-button" onClick={() => handoff('handoff-take')}>我来接管</button>}
+      {actionsForThisChat && control?.phase === 'human' && <button type="button" className="secondary-button" disabled={tab.loading || suspended} onClick={() => handoff('handoff-resume')}>继续原任务</button>}
+    </div>}
+    {!activeTool && tab?.ai && !control && <div className="browser-ai-status"><Globe size={15} /><span>AI 独立会话</span></div>}
     {!activeTool && tab?.supabaseSyncSetup && <div className="browser-ai-notice browser-login-return">
       <span role="status">{tab.supabaseProjectRef ? '确认后读取此项目的公钥并启用云同步。' : '请在 Supabase 完成注册或登录，再打开要同步的项目。'}</span>
       <button className="secondary-button" type="button" disabled={suspended || supabaseConnecting || tab.loading || Boolean(tab.error) || !tab.supabaseProjectRef} onClick={connectSupabase}>
@@ -526,18 +543,8 @@ export function BrowserPanel({ requestedTool, summaryPage, taskResults, environm
           : menuOpen && choosingContact ? <BrowserContactPicker tabId={tab.id} url={tab.url} onDone={() => { if (contactContext.current === contactScope) { setContactScope(null); setMenuOpen(false); } }} onCancel={() => setContactScope(null)} />
           : menuOpen ? <div className="browser-options"><h2>标签页选项</h2><button className="secondary-button" onClick={() => { action('new'); setMenuOpen(false); }} disabled={state.tabs.length >= 10}><Plus size={17} />新建标签页</button>{screenshotActions.map(mode => <button key={mode} className="secondary-button" data-screenshot-action={mode} disabled={!canCapture || (mode === 'attach' && !canAttach)} onClick={() => capturePage(mode)}><Camera size={17} />{mode === 'annotate' ? '批注截图' : '截图并加入聊天草稿'}</button>)}<button className="secondary-button" disabled={!tab?.url || tab.ai || tab.loading || !!tab.error} onClick={() => setContactScope(contactPageScope)}><ContactRound size={17} />填写联系信息</button><button className="secondary-button" disabled={!tab?.url || tab.ai || tab.loading || !!tab.error || suspended} onClick={() => setLoginScope(contactPageScope)}><KeyRound size={17} />填写登录信息</button><button className="secondary-button" onClick={() => { setMenuOpen(false); onTerminal?.(); }}><ExternalLink size={17} />在独立窗口打开终端</button><button className="secondary-button" onClick={() => { setMenuOpen(false); onToggle(); }}><PanelRightOpen size={17} />隐藏工作台，保留页面</button><button className="text-tool" onClick={() => setMenuOpen(false)}>返回页面</button></div>
           : actionError || tab?.error ? <div className="browser-page-error" role="alert"><Globe size={32} /><h2>页面暂时无法打开</h2><p>{actionError || tab.error}</p><button className="secondary-button" onClick={() => { setActionError(''); action('reload'); }} disabled={!tab?.url}><RotateCw size={16} />重试当前页面</button><button className="text-tool" onClick={() => action('new')}>打开新标签页</button></div>
-          : !tab?.url ? <div className="browser-newtab">
-            <div className="browser-newtab-heading"><Globe size={17} /><h2>工具</h2></div><div className="browser-tool-list">
-              <button onClick={() => switchTool('files')}><FolderOpen size={19} /><span>文件</span><ChevronRight size={16} /></button>
-              <button onClick={() => switchTool('chat')}><MessageSquare size={19} /><span>侧边聊天</span><ChevronRight size={16} /></button>
-              <button onClick={() => switchTool('terminal')}><Terminal size={19} /><span>终端</span><span className="tool-badge">PowerShell</span></button>
-              <button onClick={() => switchTool('services')}><Terminal size={19} /><span>运行与预览</span><ChevronRight size={16} /></button>
-            </div><h2 className="browser-recommend-title">推荐</h2><div className="browser-recommendations">
-              {(uniqueHistory.length ? uniqueHistory.slice(0, 3).map((item) => ({ title: item.title || item.url, url: item.url })) : [
-                { title: 'GitHub', url: 'https://github.com' }, { title: 'Stack Overflow', url: 'https://stackoverflow.com' }, { title: 'npm', url: 'https://www.npmjs.com' },
-              ]).map((item, index) => <button key={item.url} title={item.url} onClick={() => { setAddress(item.url); action('navigate', { url: item.url }); }}><span className={'recommend-icon ' + ['skill-recommend', 'sheet-recommend', 'image-recommend'][index]}><Globe size={22} /></span><span>{item.title}</span></button>)}
-            </div>
-          </div> : <div className="browser-loading">{tab.loading && <><LoaderCircle size={20} className="spin" /><span>正在加载网页…</span></>}</div>}
+          : !tab?.url && workspaceHome ? <WorkspaceHome home={{ ...workspaceHome, disabled: workspaceHome.disabled || suspended }} results={taskResults}
+            active={open && !suspended} onNavigate={url => action('navigate', { url })} onTool={switchTool} /> : <div className="browser-loading">{tab.loading && <><LoaderCircle size={20} className="spin" /><span>正在加载网页…</span></>}</div>}
       </>}
     </div>
   </aside>;

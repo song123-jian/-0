@@ -1,0 +1,4 @@
+interface:
+  default_prompt: "请使用 $screenshot-regression-check，对可比较的页面截图定位可见变化与回归，给出成对证据、位置、影响及复验条件。"
+  short_description: "在同一视口与数据下比较截图，区分预期变化、回归和环境差异"
+  display_name: "截图差异与回归"

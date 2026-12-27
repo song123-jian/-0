@@ -210,7 +210,7 @@ async function stopDelegatedParent() {
 async function verifyStandalone() {
   const openAgents = async () => {
     await cdp.evaluate(`if(!document.querySelector('.settings-category'))document.querySelector('[aria-label="设置"]').click()`);
-    await wait(() => cdp.evaluate(`(()=>{const e=[...document.querySelectorAll('.settings-category')].find(i=>i.textContent.trim()==='存储空间');if(!e)return false;e.click();return true})()`), 'Storage settings category');
+    await wait(() => cdp.evaluate(`(()=>{const e=[...document.querySelectorAll('.settings-category')].find(i=>i.textContent.trim()==='设备存储');if(!e)return false;e.click();return true})()`), 'Storage settings category');
     await wait(() => cdp.evaluate(`(()=>{const r=[...document.querySelectorAll('.storage-management-row')].find(e=>e.querySelector('strong')?.textContent==='子智能体');if(!r)return false;r.querySelector('button').click();return true})()`), 'Standalone agents settings');
     await wait(() => cdp.evaluate(`document.querySelector('[aria-label="子任务关联聊天"]')?.value===${json(parentChatId)}`), 'Fixture parent selected');
   };

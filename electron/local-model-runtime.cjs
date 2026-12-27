@@ -40,26 +40,38 @@ async function loopbackPort() {
   return port;
 }
 
+function fetchLocalModel(url, { method, headers, body, signal }) {
+  signal?.throwIfAborted();
+  return new Promise((resolve, reject) => {
+    const req = requestLoopback(url, { method, headers, signal, agent: false }, res => {
+      const status = res.statusCode;
+      if (status >= 300 && status < 400) {
+        res.destroy(); reject(Error('随附本机模型不允许重新跳转。')); return;
+      }
+      try {
+        const empty = status === 204 || status === 205;
+        if (empty) { res.on('error', () => {}); res.resume(); }
+        resolve(new Response(empty ? null : Readable.toWeb(res), { status, headers: res.headers }));
+      } catch (error) { res.destroy(); reject(error); }
+    });
+    req.once('error', error => reject(signal?.aborted ? signal.reason : error));
+    req.end(body);
+  });
+}
+
 // Use the workbench watchdog as the only body deadline for the pinned, authenticated loopback route.
 function createLocalModelFetch(endpoint, stillOwned) {
-  return privateModelFetch(endpoint, stillOwned, (url, { method, headers, body, signal }) => {
-    signal?.throwIfAborted();
-    return new Promise((resolve, reject) => {
-      const req = requestLoopback(url, { method, headers, signal, agent: false }, res => {
-        const status = res.statusCode;
-        if (status >= 300 && status < 400) {
-          res.destroy(); reject(Error('随附本机模型不允许重新跳转。')); return;
-        }
-        try {
-          const empty = status === 204 || status === 205;
-          if (empty) { res.on('error', () => {}); res.resume(); }
-          resolve(new Response(empty ? null : Readable.toWeb(res), { status, headers: res.headers }));
-        } catch (error) { res.destroy(); reject(error); }
-      });
-      req.once('error', error => reject(signal?.aborted ? signal.reason : error));
-      req.end(body);
-    });
-  });
+  return privateModelFetch(endpoint, stillOwned, fetchLocalModel);
+}
+
+function createLocalKnowledgeFetch(port, modelRoute, stillOwned) {
+  if (!Number.isInteger(port) || port < 1 || port > 65535 || !['/v1/embeddings', '/v1/rerank'].includes(modelRoute)) {
+    throw Error('本地知识模型路由无效。');
+  }
+  return async (route, options) => {
+    if (!stillOwned() || !['/health', '/v1/models', modelRoute].includes(route)) throw Error('本地知识模型连接已失效。');
+    return fetchLocalModel('http://127.0.0.1:' + port + route, options);
+  };
 }
 
 function createLocalModelRuntime(runtimeDirectory, roots) {
@@ -186,4 +198,4 @@ function createLocalModelRuntime(runtimeDirectory, roots) {
   };
 }
 
-module.exports = { createLocalModelRuntime, createLocalModelFetch, selectLocalModelContext, LOCAL_MODEL: MODEL };
+module.exports = { createLocalModelRuntime, createLocalModelFetch, createLocalKnowledgeFetch, selectLocalModelContext, loopbackPort, LOCAL_MODEL: MODEL };

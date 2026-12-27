@@ -2,6 +2,7 @@ import React from 'react';
 import { callFailureLabels, recoveryDetails } from '../../lib/model-diagnostics.js';
 import { protocols, ROUTE_REASON_NAMES, TASK_NAMES } from '../../lib/model-center.js';
 import setup from '../../../electron/role-collaboration.cjs';
+import contextBudget from '../../../electron/context-budget.cjs';
 import { roleCountLabel } from './RoleSelection.jsx';
 
 const reasons = { ...ROUTE_REASON_NAMES, 'resume-pinned': '沿用已绑定的续接路线',
@@ -9,7 +10,7 @@ const reasons = { ...ROUTE_REASON_NAMES, 'resume-pinned': '沿用已绑定的续
 const statusLabels = { running: '进行中', succeeded: '已完成', failed: '未完成', cancelled: '已停止' };
 
 const effortLabels = { none: '关闭', minimal: '最低', low: '轻度', medium: '中', high: '高', xhigh: '极高', max: 'Max', ultra: 'Ultra' };
-const contextLabels = { compacting: '正在压缩', compacted: '已压缩', failed: '压缩未完成', blocked: '超过窗口，未发送主请求' };
+const contextLabels = { compacting: '正在压缩', compacted: '已压缩', failed: '压缩未完成', blocked: '超出输入预算，主请求未发送' };
 
 const collaborationLabels = { planned: '等待开始', running: '进行中', succeeded: '已完成', failed: '未完成', cancelled: '已停止', skipped: '已跳过', interrupted: '已中断' };
 const collaborationDetails = { unavailable: '参与模型与目前路线不匹配或不可用', empty: '没有可发送的文字或未收到有效内容',
@@ -20,6 +21,7 @@ const permissionLabels = { 'read-only': '只读', 'workspace-write': '项目内�
 const approvalLabels = { never: '无需逐项确认', 'on-request': '按需确认', 'on-failure': '失败后确认', untrusted: '仅信任操作直接执行' };
 const deliveryLabels = { ready: '交付使用', partial: '部分交付', pending: '尚未完成交付', incomplete: '尚未完成交付' };
 const ruleStatusLabels = { loaded: '已加载规则', empty: '未发现有效规则', 'chat-only': '本轮未加载（仅对话权限）', failed: '规则加载失败', skipped: '本轮跳过规则加载' };
+const stepStatusLabels = { completed: '已记录完成', in_progress: '进行中', pending: '待实施' };
 
 export function TurnExecution({ record, context, serviceName, openUsage, stopAuxiliary }) {
   const { route, scope, elapsedMs, status, changes, contextStatus, usage, collaboration, roleCollaboration, policy, deliveryBasis } = record;
@@ -53,24 +55,32 @@ export function TurnExecution({ record, context, serviceName, openUsage, stopAux
         {route.effortReason === 'rejected' && ' · 已按明确拒绝调整一次'}
         {route.effortReason === 'capability' && ' · 已按协议或能力调整'}</dd></div>}
       {(Number.isFinite(context?.sentTokens) || contextStatus) && <div><dt>上下文</dt><dd>{contextLabels[contextStatus] || '已估算'}
-        {Number.isFinite(context?.sentTokens) && ` · 输入估算 ${context.sentTokens.toLocaleString()} token`}
-        {Number.isFinite(context?.windowTokens) && ` · 窗口 ${context.windowTokens.toLocaleString()}`}</dd></div>}
+        {Number.isFinite(context?.sentTokens) && ` · 输入估算 ${contextBudget.inputBudgetLabel(context)}`}
+        {context?.overByTokens > 0 && ` · ${contextBudget.inputBudgetOverage(context)}`}
+        {Number.isFinite(context?.reservedOutputTokens) && ` · 输出预留 ${contextBudget.formatTokens(context.reservedOutputTokens)}`}
+        {Number.isFinite(context?.windowTokens) && ` · 配置窗口 ${contextBudget.formatTokens(context.windowTokens)}`}</dd></div>}
       {usage?.requests > 0 && <div><dt>调用</dt><dd>{Object.entries(usage.groups).filter(([, group]) => group.requests > 0)
         .map(([kind, group]) => `${groupLabels[kind]} ${group.requests} 次`).join(' · ')}
         {usage.retries > 0 && ` · 含重试 ${usage.retries} 次`}{usage.transportSwitches > 0 && ` · 传输切换 ${usage.transportSwitches} 次`}</dd></div>}
-      {context && <div><dt>当前上下文估算</dt><dd>{Number.isFinite(context.sentTokens) ? `${context.sentTokens.toLocaleString()} token` : '未知'}
-        {Number.isFinite(context.capacityTokens) && ` / 窗口 ${context.capacityTokens.toLocaleString()}`}
-        {Number.isFinite(context.messageTokens) && ` · 消息 ${context.messageTokens.toLocaleString()}`}
-        {Number.isFinite(context.toolTokens) && ` · 工具 ${context.toolTokens.toLocaleString()}`}</dd></div>}
       {usage?.requests > 0 && <div><dt>本轮累计服务回报</dt><dd>{usage.reported ? `输入 ${usage.inputTokens.toLocaleString()} · 输出 ${usage.outputTokens.toLocaleString()} token` : '用量未知'}
         {usage.requests > usage.reported && ` · ${usage.requests - usage.reported} 次缺少回报`}
-        {Number.isFinite(usage.cachedInputTokens) && usage.cachedInputTokens > 0 && ` · 缓存命中 ${usage.cachedInputTokens.toLocaleString()} token`}</dd></div>}
+        {usage.cachedInputTokens > 0 && ` · 缓存读取 ${usage.cachedInputTokens.toLocaleString()} token`}
+        {usage.cacheMeasuredInputTokens > 0 && ` · 缓存读取占比 ${(usage.cachedInputTokens / usage.cacheMeasuredInputTokens * 100).toFixed(1)}%`}
+        {usage.cacheWriteInputTokens > 0 && ` · 缓存写入 ${usage.cacheWriteInputTokens.toLocaleString()} token`}</dd></div>}
+      {usage?.inputComparisons > 0 && <div><dt>输入用量对照</dt><dd>{usage.inputComparisons} 次有配对数据 · 估算 {usage.estimatedComparedInputTokens.toLocaleString()} · 服务回报 {usage.reportedComparedInputTokens.toLocaleString()} token</dd></div>}
       {usage?.requests > 0 && <div><dt>费用估算</dt><dd>{usage.estimated ? `¥${usage.estimatedCost.toFixed(4)} · 按调用时单价估算 ${usage.estimated} 次` : '未知'}</dd></div>}
       {failure && <div><dt>失败位置</dt><dd>{callFailureLabels[failure.failureStage]}{failure.httpStatus && ` · HTTP ${failure.httpStatus}`}
         {Number.isFinite(failure.retryAfter) && ` · 建议等待 ${failure.retryAfter} 秒`}{recoveryDetails(failure) && ` · ${recoveryDetails(failure)}`}</dd></div>}
       {Number.isFinite(usage?.firstTextMs) && <div><dt>请求首字</dt><dd>{(usage.firstTextMs / 1000).toFixed(2)} 秒</dd></div>}
       {Number.isFinite(elapsedMs) && <div><dt>总耗时</dt><dd>{(elapsedMs / 1000).toFixed(2)} 秒</dd></div>}
     </dl>
+    {record.taskRecord?.plan.steps.length > 0 && <details className="turn-execution-rules">
+      <summary>任务步骤与验收记录</summary>
+      <ol>{record.taskRecord.plan.steps.map(step => <li key={step.id}>
+        <span>{step.text} · {stepStatusLabels[step.status]}</span>
+        <small>{record.taskRecord.verification.filter(item => item.stepId === step.id && item.status === 'passed').length} 条通过的定向验证</small>
+      </li>)}</ol>
+    </details>}
     {policy?.rules.length > 0 && <details className="turn-execution-rules">
       <summary>已加载的 AGENTS.md</summary>
       <ul>{policy.rules.map(rule => <li key={rule.path}><span>{rule.path}</span><small>SHA-256 {rule.hash}</small></li>)}</ul>
@@ -94,6 +104,6 @@ export function TurnExecution({ record, context, serviceName, openUsage, stopAux
     </section>}
     {stopAuxiliary && (roleCollaboration?.pending || collaboration?.status === 'running') &&
       <button className="text-tool" type="button" onClick={stopAuxiliary}>停止辅助角色</button>}
-    {usage?.requests > 0 && openUsage && <button className="text-tool" type="button" onClick={openUsage}>查看本轮用量</button>}
+    {usage?.requests > 0 && openUsage && !context?.overBudget && <button className="text-tool" type="button" onClick={openUsage}>查看本轮用量</button>}
   </details>;
 }

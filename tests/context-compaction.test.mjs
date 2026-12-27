@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { setImmediate as nextBoundary } from 'node:timers/promises';
 import compaction from '../electron/context-compaction.cjs';
 import compression from '../electron/context-compression.cjs';
 import runtime from '../electron/agent-runtime.cjs';
@@ -42,11 +43,14 @@ test('automatic compaction starts at 90 percent and accepts a one-million-token 
   assert.equal(compression.normalizeCapacity(1_000_000), 1_000_000);
 });
 
-test('one-million-token contexts keep the compaction summary output request bounded', async () => {
-  const calls = [];
-  await compaction.summarizeHistory(history, { capacityTokens: 1_000_000, emit: () => {}, summarize: async request => { calls.push(request); return summary; } });
-  assert.ok(calls.length > 0);
-  assert.ok(calls.every(request => request.maxOutputTokens <= 8192));
+test('one-million-token contexts send multiple bounded automatic summary batches', async () => {
+  const calls = [], progress = [];
+  const large = [...history, { role: 'assistant', content: '旧。'.repeat(27_000) }];
+  await compaction.summarizeHistory(large, { capacityTokens: 1_000_000, emit: event => progress.push(event), summarize: async request => { calls.push(request); return summary; } });
+  assert.ok(calls.length > 2);
+  assert.ok(calls.every(request => request.maxOutputTokens <= 1024 && request.capacityTokens === 24_000));
+  assert.ok(calls.every(request => compression.estimateContextInput(request.messages) + request.maxOutputTokens <= 24_000));
+  assert.deepEqual(progress.map(event => [event.completed, event.totalBatches]), calls.map((_, index) => [index, calls.length]));
 });
 
 test('gateway timeout recovery uses small summary requests even on a one-million-token route', async () => {
@@ -68,18 +72,17 @@ test('editing or branching the covered history invalidates a stale summary; appe
   assert.equal(compaction.restoreCheckpoint([...history, latest], [...ids, 'new-turn'], result.checkpoint).covered, 6);
 });
 
-test('unknown capacity makes no proactive summary request, while explicit compaction still works', async () => {
+test('unknown capacity makes no proactive summary request and still reuses an existing summary', async () => {
   let calls = 0;
   const summarize = async () => { calls++; return summary; };
   const auto = await compaction.prepareContext(options({ capacityTokens: 0, summarize }));
   assert.equal(auto.compacted, false); assert.equal(calls, 0);
   assert.deepEqual(auto.messages, options().messages);
-  const manual = await compaction.prepareContext(options({ capacityTokens: 0, compactOnly: true, summarize }));
-  assert.equal(manual.compacted, true); assert.ok(calls > 0);
-  calls = 0;
-  const reused = await compaction.prepareContext(options({ capacityTokens: 0, compactOnly: true, checkpoint: manual.checkpoint, summarize }));
+  const saved = await compaction.prepareContext(options());
+  const reused = await compaction.prepareContext(options({ capacityTokens: 0, checkpoint: saved.checkpoint, summarize }));
   assert.equal(reused.compacted, false); assert.equal(calls, 0);
-  const short = await compaction.prepareContext({ ...options({ compactOnly: true, summarize }), messages: [latest], historyStart: 0, historyIds: ['short'] });
+  assert.deepEqual(reused.messages, saved.messages);
+  const short = await compaction.prepareContext(options({ summarize, messages: [latest], historyStart: 0, historyIds: ['short'] }));
   assert.equal(short.compacted, false); assert.equal(calls, 0);
 });
 
@@ -92,12 +95,14 @@ test('failed or cancelled summary never replaces source or an existing valid che
   const failureEvent = events.find(event => event.type === 'context-compaction-failed');
   assert.equal(failureEvent.httpStatus, 503);
   assert.ok(!JSON.stringify(failureEvent).includes('fixture provider private detail'));
-  await assert.rejects(compaction.prepareContext({ ...input, compactOnly: true }), /HTTP 503/);
-  const manual = await compaction.prepareContext(options({ compactOnly: true }));
-  const extendedHistory = [...history, latest, { role: 'assistant', content: '新的有效结果。'.repeat(200) }];
-  const extended = { ...input, messages: [...extendedHistory, latest], historyStart: 0, historyIds: [...ids, 'new-user', 'new-assistant'], checkpoint: manual.checkpoint, compactOnly: true };
-  await assert.rejects(compaction.prepareContext(extended), /HTTP 503/);
-  assert.equal(compaction.restoreCheckpoint(extendedHistory, extended.historyIds, manual.checkpoint).covered, 8);
+  const saved = await compaction.prepareContext(options());
+  const extendedHistory = [...history, latest, { role: 'assistant', content: '新的有效结果。'.repeat(1100) }];
+  const extended = { ...input, messages: [...extendedHistory, latest], historyStart: 0, historyIds: [...ids, 'new-user', 'new-assistant'], checkpoint: saved.checkpoint,
+    policy: { capacity: 6000, usable: 6000, threshold: 4000, scope: 'total', maxInputTokens: 6000 } };
+  const retry = await compaction.prepareContext(extended);
+  assert.equal(retry.failed, true);
+  assert.deepEqual(retry.checkpoint, saved.checkpoint);
+  assert.equal(compaction.restoreCheckpoint(extendedHistory, extended.historyIds, retry.checkpoint).covered, 6);
   const controller = new AbortController(); controller.abort();
   await assert.rejects(compaction.prepareContext({ ...input, signal: controller.signal }), /任务已停止/);
 });
@@ -112,7 +117,9 @@ test('automatic summary timeout preserves history and aborts only the summary re
   assert.deepEqual(result.messages, input.messages);
   assert.equal(taskController.signal.aborted, false);
   assert.equal(summarySignal.aborted, true);
-  assert.ok(events.some(event => event.type === 'context-compaction-failed'));
+  assert.equal(events.find(event => event.type === 'context-compaction-failed')?.reason, 'timeout');
+  await new Promise(resolve => setTimeout(resolve, 40));
+  assert.ok(!events.some(event => event.type === 'context-compacted'));
 });
 
 test('large history is summarized in bounded chunks with previous summary carried forward and image parts intact', async () => {
@@ -214,7 +221,10 @@ test('Sol budgets the full wire request and compacts imported or resumed history
     assert.equal(result.text, '完成。');
     assert.equal(toolsCalled, 0);
     assert.equal(calls.filter(call => !call.compact).length, 1);
-    assert.equal(calls[0].compact, tokens >= 829_500, String(tokens));
+    if (isResume) {
+      assert.ok(calls.find(call => !call.compact).input < tokens, 'safe excerpt of the million-token saved context');
+      assert.ok(events.some(event => event.type === 'context-compacting' && event.background));
+    } else assert.equal(calls[0].compact, tokens >= 829_500, String(tokens));
     if (tokens < 829_500) assert.equal(calls[0].input, tokens);
     const checkpoint = events.find(event => event.checkpoint)?.checkpoint;
     if (tokens >= 829_500 && !isResume) {
@@ -223,6 +233,52 @@ test('Sol budgets the full wire request and compacts imported or resumed history
     }
     assert.equal(fixed[3].content.length, tokens - overhead);
   }
+});
+
+test('same-request service usage triggers bounded historical compaction and binds a reusable checkpoint', async () => {
+  const sol = { ...connection, model: 'gpt-6.2-sol', contextWindowTokens: 0, maxOutputTokens: 128_000 };
+  const system = { role: 'system', content: '保留系统约束' };
+  const previous = [{ role: 'user', content: '历史中的原任务' },
+    { role: 'assistant', content: 'LAZY-OLD-EVIDENCE\n' + '史'.repeat(510_000) }];
+  const attachments = { role: 'user', content: '当前文档资料 ATTACHED-TEXT' };
+  const messages = [system, ...previous, attachments, latest];
+  const historyIds = ['verified-old-user', 'verified-old-answer'];
+  const shared = { connection: sol, resolveContextPolicy, contextCycle: { pending: '0' }, preserveTailMessages: 2 };
+  const calls = [], events = [];
+  await standalone.runStandaloneTask({ ...shared, messages, contextHistory: { messages, historyStart: 1, historyIds },
+    emit: event => events.push(event), fetchImpl: async (_, init) => {
+      const body = JSON.parse(init.body);
+      const estimated = compression.estimateContextInput(body.messages);
+      if (body.messages[0].content === compaction.SUMMARY_PROMPT) {
+        calls.push('summary');
+        assert.ok(body.max_tokens <= 1024 && estimated + body.max_tokens <= 24_000);
+        assert.ok(!JSON.stringify(body.messages).includes('ATTACHED-TEXT'));
+        return modelReply(summary);
+      }
+      calls.push('task');
+      assert.ok(estimated < 829_500);
+      assert.deepEqual(body.messages.slice(-2), [attachments, latest]);
+      return Response.json({ choices: [{ message: { role: 'assistant', content: '已完成第一轮。' }, finish_reason: 'stop' }],
+        usage: { prompt_tokens: 833_040, completion_tokens: 12, total_tokens: 833_052 } });
+    } });
+  assert.equal(calls.shift(), 'task');
+  assert.ok(calls.length > 20 && calls.every(call => call === 'summary'));
+  const event = events.find(item => item.type === 'context-compacted');
+  assert.ok(event.afterTokens < event.beforeTokens);
+  assert.equal(event.checkpoint.sourceHash, compaction.historyHash(previous));
+  const checkpoint = JSON.parse(JSON.stringify(event.checkpoint));
+  let followUpRequests = 0;
+  await standalone.runStandaloneTask({ ...shared, messages, contextHistory: { messages, historyStart: 1, historyIds, checkpoint },
+    fetchImpl: async (_, init) => {
+      followUpRequests++;
+      const body = JSON.parse(init.body);
+      assert.match(body.messages[1].content, /此前对话的压缩摘要/);
+      assert.ok(body.messages[1].content.includes(summary));
+      assert.ok(compression.estimateContextInput(body.messages) < 2500);
+      assert.deepEqual(body.messages.slice(-2), [attachments, latest]);
+      return modelReply('接续成功。');
+    } });
+  assert.equal(followUpRequests, 1);
 });
 
 test('Sol retries once with the reported input limit and preserves disk-checkpoint inputs on another rejection', async () => {
@@ -319,11 +375,126 @@ test('a protected overrun emits a current budget without reporting a model reque
   assert.equal(stored.conversations[0].messages[0].contextUsage.overBudget, true);
 });
 
-test('Sol fails closed on summary failure or an oversized protected request with a lower user limit', async () => {
+test('a 169-token overrun uses a safe sampling view while a separate summary runs', { timeout: 25000 }, async () => {
+  const sol = { ...connection, model: 'gpt-6.2-sol', contextWindowTokens: 1_050_000, maxOutputTokens: 128_000, toolProtocol: 'native' };
+  const fileRead = (id, content, ok = true, name = 'read_file') => [
+    { role: 'assistant', tool_calls: [{ id, type: 'function', function: { name, arguments: JSON.stringify({ path: id + '.txt' }) } }] },
+    { role: 'tool', tool_call_id: id,
+      content: JSON.stringify({ ok, path: id + '.txt', hash: 'a'.repeat(64), start_line: 1, content }) },
+  ];
+  const sys = { role: 'system', content: '当前系统约束。' };
+  const task = { role: 'user', content: '本轮任务和补充资料必须原样保留。' };
+  const old = fileRead('old-read', 'OLD_RAW_FILE\n\n最终核对位置 D:/fixture/a.txt\n');
+  const failedRead = fileRead('failed-read', '读取失败，需要核实。', false);
+  const write = fileRead('write-result', '写入已核实，保留实际结果。', true, 'write_file');
+  const recent = fileRead('recent-read', '最近结果原样保留。');
+  const messages = [sys, task, ...old, ...failedRead, ...write, ...recent];
+  const tools = ['read_file', 'write_file'].map(name => ({ type: 'function', function: { name, parameters: { type: 'object' } } }));
+  const extra = 829_669 - compression.estimateContextInput(messages, tools);
+  const oldBody = JSON.parse(old[1].content);
+  old[1].content = JSON.stringify({ ...oldBody, content: oldBody.content + '史'.repeat(extra) });
+  assert.equal(compression.estimateContextInput(messages, tools), 829_669);
+  for (const outcome of ['summary', 'progress-timeout', 'truncated', 'turn-finished']) {
+    const original = structuredClone(messages);
+    const calls = [], events = [], snapshots = [];
+    const mainStarted = Promise.withResolvers(), summaryEnded = Promise.withResolvers();
+    let summarySignal, requestsBeforeMainReply = 0;
+    const result = await standalone.runStandaloneTask({ connection: sol, messages, tools, resolveContextPolicy,
+      contextCycle: { pending: '0' }, preserveTailMessages: 0, executeTool: () => assert.fail('must not replay old tools'),
+      summaryTimeouts: { progress: 35 },
+      onContext: (items, state) => snapshots.push({ items, state }), emit: event => {
+        events.push(event);
+        if (event.type === 'context-compaction-failed' || event.type === 'request-metrics' && event.requestKind === 'compact' && outcome === 'summary') summaryEnded.resolve();
+      }, fetchImpl: async (_, init) => {
+        const request = JSON.parse(init.body);
+        const estimated = compression.estimateContextInput(request.messages, request.tools);
+        const wire = JSON.stringify(request.messages);
+        if (request.messages[0].content === compaction.SUMMARY_PROMPT) {
+          calls.push('summary');
+          assert.ok(estimated + request.max_tokens <= 24_000);
+          assert.ok(wire.includes('old-read.txt'));
+          assert.ok(!wire.includes('史'.repeat(3000)));
+          assert.ok(!wire.includes(task.content));
+          assert.ok(!wire.includes('write-result.txt') && !wire.includes('recent-read.txt') && !wire.includes('failed-read.txt'));
+          summarySignal = init.signal;
+          await mainStarted.promise;
+          if (outcome === 'summary') return modelReply(summary);
+          if (outcome === 'truncated') return Response.json({ choices: [{ message: { content: '截断的内容' }, finish_reason: 'length' }] });
+          return new Response(new ReadableStream({ start(controller) {
+            controller.enqueue(Buffer.from('data: ' + JSON.stringify({ choices: [{ delta: { content: '摘要正文已开始' } }] }) + '\n\n'));
+          } }), { headers: { 'content-type': 'text/event-stream' } });
+        }
+        calls.push('main');
+        assert.ok(estimated <= 829_500);
+        assert.deepEqual(request.messages[0], sys);
+        assert.ok(request.messages.some(item => item.role === 'user' && item.content === task.content));
+        assert.deepEqual(request.messages.slice(-6), [...failedRead, ...write, ...recent]);
+        const [call, response] = request.messages.slice(-8, -6);
+        assert.deepEqual(call, old[0]);
+        assert.equal(response.tool_call_id, old[1].tool_call_id);
+        const excerpt = JSON.parse(response.content);
+        assert.equal(excerpt.hash, oldBody.hash);
+        assert.equal(excerpt.path, oldBody.path);
+        assert.equal(excerpt.context_excerpt, true);
+        assert.ok(excerpt.content.includes('D:/fixture/a.txt'));
+        assert.ok(!wire.includes(summary));
+        mainStarted.resolve();
+        if (outcome !== 'turn-finished') await summaryEnded.promise;
+        await nextBoundary();
+        requestsBeforeMainReply = calls.filter(call => call === 'main').length;
+        return modelReply('完成。');
+      } });
+    assert.equal(result.text, '完成。');
+    assert.equal(requestsBeforeMainReply, 1);
+    assert.deepEqual(calls.sort(), ['main', 'summary']);
+    const ready = events.find(event => event.type === 'context-budget');
+    const metrics = events.find(event => event.type === 'request-metrics' && event.requestKind === 'model');
+    assert.equal(ready.callId, metrics.callId);
+    assert.deepEqual(ready.contextCompression, metrics.contextCompression);
+    assert.equal(ready.contextCompression.overBudget, false);
+    assert.equal(ready.contextCompression.compressedUnits, 1);
+    const finished = events.filter(event => ['context-compacted', 'context-compaction-failed', 'context-compaction-deferred'].includes(event.type));
+    assert.equal(finished.length, 1);
+    assert.equal(finished[0].background, true);
+    if (outcome === 'summary') {
+      assert.equal(finished[0].type, 'context-compacted');
+      assert.ok(finished[0].beforeInputTokens >= 829_669);
+      assert.ok(finished[0].afterInputTokens < ready.contextCompression.sentTokens);
+      assert.ok(snapshots.at(-1).state.replacement);
+    } else {
+      assert.equal(finished[0].type, outcome === 'turn-finished' ? 'context-compaction-deferred' : 'context-compaction-failed');
+      assert.ok(!snapshots.at(-1).state.replacement);
+      if (outcome === 'progress-timeout') assert.equal(finished[0].timeoutStage, 'progress');
+      if (outcome === 'progress-timeout' || outcome === 'turn-finished') assert.equal(summarySignal.aborted, true);
+    }
+    assert.equal(compaction.historyHash(snapshots.at(-1).items.slice(0, original.length)), compaction.historyHash(original));
+    assert.equal(compaction.historyHash(messages), compaction.historyHash(original));
+  }
+});
+
+test('an exact protected overrun uses one input receipt and never sends a provider request', async () => {
+  const sol = { ...connection, model: 'gpt-6.2-sol', contextWindowTokens: 1_050_000, maxOutputTokens: 128_000 };
+  const messages = [{ role: 'system', content: '系统约束。' }, { role: 'user', content: '保留正文' }];
+  messages[1].content += '文'.repeat(829_669 - compression.estimateContextInput(messages));
+  const events = [];
+  await assert.rejects(standalone.runStandaloneTask({ connection: sol, messages, preserveTailMessages: 1, resolveContextPolicy,
+    contextCycle: { pending: '0' }, emit: event => events.push(event), fetchImpl: () => assert.fail('must not send') }),
+  error => error.code === 'CONTEXT_INPUT_BUDGET' && error.resumable && /829,669 \/ 829,500 tokens，超出 169 tokens/.test(error.message)
+    && !/957,669|957,500/.test(error.message));
+  const blocked = events.filter(event => event.type === 'context-budget');
+  assert.equal(blocked.length, 1);
+  assert.equal(blocked[0].requestResult, 'not-sent');
+  assert.equal(blocked[0].contextCompression.overByTokens, 169);
+  assert.equal(blocked[0].contextCompression.reservedOutputTokens, 128_000);
+  assert.equal(blocked[0].contextCompression.windowTokens, 1_050_000);
+  assert.equal(events.filter(event => ['request-metrics', 'context-compacting'].includes(event.type)).length, 0);
+});
+
+test('Sol fails closed on oversized protected input with or without a failed older summary', async () => {
   const sol = { ...connection, model: 'gpt-6.2-sol', contextWindowTokens: 12_000, maxOutputTokens: 160_000 };
   const old = { role: 'assistant', content: '史'.repeat(13_000) };
   for (const [messages, expectedSummaryCalls] of [
-    [[options().messages[0], old, latest], 1],
+    [[options().messages[0], old, { ...latest, content: '保'.repeat(13_000) }], 1],
     [[options().messages[0], { ...latest, content: '保'.repeat(13_000) }], 0],
   ]) {
     let calls = 0;
@@ -421,12 +592,13 @@ test('summary requests cannot silently crop source to fit a too-small model wind
   assert.equal(calls, 0);
 });
 
-test('manual compaction restores recent attached image and text together on the next turn', async () => {
+test('automatic compaction restores recent attached image and text together on the next turn', async () => {
   const image = { type: 'image_url', image_url: { url: 'data:image/png;base64,AAEC' } };
   const evidence = { role: 'user', content: [{ type: 'text', text: '核对附件代号 ATTACHMENT-42' }, image] };
   const input = [...history, evidence, { role: 'assistant', content: '已收到附件。' }];
   const inputIds = [...ids, 'image-user', 'image-answer'];
-  const result = await compaction.prepareContext(options({ messages: input, historyStart: 0, historyIds: inputIds, capacityTokens: 12000, compactOnly: true }));
+  const result = await compaction.prepareContext(options({ messages: input, historyStart: 0, historyIds: inputIds, capacityTokens: 12000,
+    policy: { capacity: 12000, usable: 12000, threshold: 100, scope: 'total', maxInputTokens: 12000 } }));
   assert.equal(result.compacted, true);
   assert.ok(result.messages.includes(evidence));
   assert.ok(compaction.restoreCheckpoint(input, inputIds, result.checkpoint).messages.includes(evidence));
@@ -687,7 +859,7 @@ test('oversized protected request still fails before sampling without altering t
   let calls = 0;
   await assert.rejects(standalone.runStandaloneTask({ connection, messages: [options().messages[0], protectedInput],
     resolveContextPolicy, preserveTailMessages: 1, contextCycle: { pending: '0', initialTokens: 259_000 },
-    fetchImpl: async () => { calls++; return modelReply(summary); } }), /保留系统指令、当前需求和完整工具调用配对后仍超过/);
+    fetchImpl: async () => { calls++; return modelReply(summary); } }), /保留系统指令、当前需求和受保护的工具调用记录后，剩余内容仍超过输入预算/);
   assert.equal(calls, 0);
   assert.equal(protectedInput.content.length, 259_000);
 });

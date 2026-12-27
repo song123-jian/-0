@@ -79,6 +79,48 @@ test('resumed GUI logs use the actual test command and ignore unrelated successf
   assert.equal(trackWriteVerification(undefined, logs).missing(), '');
 });
 
+test('verification commands cover only matching writes and only after the latest write', () => {
+  const logs = [
+    { status: 'succeeded', name: 'edit_file', path: 'app.cjs', endedAt: '2026-12-05T01:00:00Z' },
+    { status: 'succeeded', name: 'edit_file', path: 'worker.cjs', endedAt: '2026-12-05T01:00:01Z' },
+    { status: 'succeeded', name: 'run_command', detail: 'node --test tests/unrelated.test.mjs', exitCode: 0, endedAt: '2026-12-05T01:00:02Z' },
+  ];
+  const tracker = trackWriteVerification(undefined, [], () => logs);
+  assert.equal(tracker.missing(), 'app.cjs、worker.cjs');
+  logs.push({ status: 'succeeded', name: 'run_command', detail: 'node --test tests/worker.test.mjs', exitCode: 0, endedAt: '2026-12-05T01:00:03Z' });
+  assert.equal(tracker.missing(), 'app.cjs');
+  logs.push({ status: 'succeeded', name: 'edit_file', path: 'app.cjs', endedAt: '2026-12-05T01:00:04Z' });
+  assert.equal(tracker.missing(), 'app.cjs');
+  logs.push({ status: 'succeeded', name: 'run_command', detail: 'node --check app.cjs', exitCode: 0, endedAt: '2026-12-05T01:00:05Z' });
+  assert.equal(tracker.missing(), '');
+});
+
+test('compound validation commands use only complete, matching structured file evidence', () => {
+  const root = 'C:\\qa\\workspace';
+  const command = 'python source\\business_document_qa.py && node report-summary.cjs';
+  const hash = 'a'.repeat(64);
+  const endedAt = '2026-12-26T12:00:02.000Z';
+  const make = (report, extra = {}) => trackWriteVerification(root, [
+    { name: 'write_file', path: 'source/business_document_qa.py', hash, status: 'succeeded', endedAt: '2026-12-26T12:00:01.000Z' },
+    { name: 'run_command', detail: command, exitCode: 0, status: 'succeeded', endedAt,
+      output: JSON.stringify({ entry: 'source/business_document_qa.py', version: '2.0', status: 'passed',
+        checks: { contracts: true, totals: true }, sha256: hash, ...report }), ...extra },
+  ]);
+
+  assert.equal(make({}).missing(), '');
+  const failed = make({ status: 'failed', checks: { contracts: true, totals: false } });
+  assert.equal(failed.missing(), 'source\\business_document_qa.py');
+  assert.equal(failed.attempted(), true);
+  const wrongHash = make({ sha256: 'b'.repeat(64) });
+  assert.equal(wrongHash.missing(), 'source\\business_document_qa.py');
+  const missingHash = make({ sha256: '' });
+  assert.equal(missingHash.missing(), 'source\\business_document_qa.py');
+  assert.equal(make({ entry: 'source/other_qa.py' }).missing(), 'source\\business_document_qa.py');
+  assert.equal(make({ exit_code: 1 }).missing(), 'source\\business_document_qa.py');
+  const truncated = make({}, { truncated: true });
+  assert.equal(truncated.missing(), 'source\\business_document_qa.py');
+});
+
 test('completed tool calls execute without waiting for a gateway to close its stream', async () => {
   let cancelled = false, requests = 0; const events = [];
   const response = new Response(new ReadableStream({ start(controller) {
@@ -246,6 +288,30 @@ test('streaming emits its first text immediately and batches subsequent fragment
   assert.equal(result.text.length, 300); assert.ok(deltas.length < 10);
 });
 
+test('an idle stream preserves visible text without a partial-text observer', async () => {
+  const events = [];
+  let requests = 0;
+  const recovery = createModelRecovery({ retryLimit: 2, sleep: async () => assert.fail('Visible idle stream must not back off') });
+  await assert.rejects(runModelTask({ connection: { ...connection, retryLimit: 2, recovery },
+    messages: [{ role: 'user', content: '继续读取文件并保留已收到的正文' }], emit: event => events.push(event),
+    requestTimeouts: { initialSseIdleMs: 2000, sseIdleMs: 25 },
+    fetchImpl: async () => {
+      requests++;
+      if (requests > 1) return stream([delta({ content: '不应发生自动重试' }), delta({}, 'stop')]);
+      return new Response(new ReadableStream({ start(controller) {
+        controller.enqueue(Buffer.from('data: ' + JSON.stringify(delta({ content: '已显示的部分正文' })) + '\n\n'));
+      } }), { headers: { 'content-type': 'text/event-stream' } });
+    },
+  }), { resumable: true, message: /SSE.*空闲超时/u });
+  assert.equal(requests, 1);
+  assert.ok(events.some(event => event.type === 'delta' && event.text.includes('已显示的部分正文')));
+  assert.ok(!events.some(event => event.type === 'replace-content'));
+  const records = events.filter(event => event.type === 'request-metrics');
+  assert.equal(records.length, 1);
+  assert.equal(records[0].retryIndex, 0);
+  assert.equal(records[0].recoveryStopReason, 'retry-unsafe');
+});
+
 test('SSE parser preserves UTF8 split across bytes and assembles fragmented tools', async () => {
   const fragments = [];
   const value = await readCompletion(stream([
@@ -306,13 +372,32 @@ test('unsupported tool and malformed arguments are reported as failed without ex
   }
 });
 
-test('consecutive identical failures do not impose an automatic stop; command failure keeps real output', async () => {
+test('two identical failures stop that route and a changed tool input can continue', async () => {
   const events = []; let requests = 0;
-  const result = await runModelTask({ connection, messages: [], tools, emit: (e) => events.push(e),
-    executeTool: async () => ({ ok: false, error: '失败', output: '实际 stderr', activity: { output: '实际 stderr' } }),
-    fetchImpl: async () => { requests++; return requests <= 3 ? toolReply() : stream([delta({ content: '已根据实际错误继续处理。' }), delta({}, 'stop')]); } });
-  assert.equal(requests, 4); assert.match(result.text, /继续处理/);
-  assert.match(events.filter((e) => e.type === 'operation').at(-1).operation.output, /实际 stderr\n失败/);
+  const writeTool = { type: 'function', function: { name: 'write_file', parameters: { type: 'object' } } };
+  const badArgs = { path: 'failure.txt', content: 'attempt' };
+  const alternativeArgs = { path: 'alternative.txt', content: 'different route' };
+  const executed = [];
+  const result = await runModelTask({ connection, messages: [], tools: [...tools, writeTool], emit: event => events.push(event),
+    executeTool: async (_name, args) => {
+      executed.push(args);
+      return args.path === badArgs.path ? { ok: false, error: '失败', output: '实际 stderr', activity: { output: '实际 stderr' } }
+        : { ok: true, output: '新路径成功' };
+    },
+    fetchImpl: async () => {
+      requests++;
+      if (requests === 1 || requests === 2 || requests === 3) return toolReply('write_file', JSON.stringify(badArgs));
+      if (requests === 4) return toolReply('write_file', JSON.stringify(alternativeArgs));
+      return stream([delta({ content: '已根据实际错误切换参数继续处理。' }), delta({}, 'stop')]);
+    } });
+  assert.equal(requests, 5);
+  assert.deepEqual(executed, [badArgs, badArgs, alternativeArgs]);
+  assert.match(result.text, /切换参数继续处理/);
+  const operations = events.filter(event => event.type === 'operation').map(event => event.operation).filter(operation => operation.status !== 'running');
+  assert.deepEqual(operations.map(operation => operation.status), ['failed', 'failed', 'deferred', 'succeeded']);
+  assert.equal(operations[2].deferredReason, 'failure-route-stopped');
+  assert.equal(operations[2].replayed, true);
+  assert.match(operations[0].output, /实际 stderr\n失败/);
 });
 
 test('responses larger than four megabytes are accepted when the stream is complete', async () => {
@@ -578,6 +663,30 @@ test('executor handoff waits for the whole returned tool batch', async () => {
     },
   });
   assert.equal(completed, 2); assert.equal(switched, true);
+});
+
+test('a manual executor switch interrupts reconnect backoff and rejects the old retry', async () => {
+  const recovery = createModelRecovery({ retryLimit: 5, reconnectInitialDelaySec: 30 });
+  let executionListener, switchRequested = false, switched = false;
+  const requests = [];
+  const result = await runModelTask({ connection: { ...connection, model: 'first', retryLimit: 5, recovery }, messages: [],
+    takeExecution: () => {
+      if (!switchRequested || switched) return null;
+      switched = true;
+      return { connection: { ...connection, model: 'replacement', retryLimit: 5, recovery } };
+    },
+    subscribeExecution: callback => { executionListener = callback; return () => { executionListener = null; }; },
+    emit: event => { if (event.type === 'phase' && event.phase === 'retry') { switchRequested = true; executionListener?.(); } },
+    fetchImpl: async (_url, init) => {
+      const model = JSON.parse(init.body).model;
+      requests.push(model);
+      if (model === 'first') throw Object.assign(Error('fixture unavailable'), { code: 'ECONNREFUSED' });
+      return stream([delta({ content: '切换后由新模型完成。' }), delta({}, 'stop')]);
+    },
+  });
+  assert.equal(result.text, '切换后由新模型完成。');
+  assert.deepEqual(requests, ['first', 'replacement']);
+  assert.equal(recovery.snapshot().retryIndex, 1);
 });
 
 test('desktop screenshots are forwarded to the model as actual image evidence', async () => {

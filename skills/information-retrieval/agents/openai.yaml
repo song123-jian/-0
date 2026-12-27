@@ -1,0 +1,4 @@
+interface:
+  display_name: "可追溯信息检索"
+  short_description: "核实原始来源、时间和适用范围，为每项关键判断提供具体出处"
+  default_prompt: "请使用 $information-retrieval，围绕具体事实问题检索、比对并标注证据，给出简明结论、可定位章节或链接、核实日期与缺口。"

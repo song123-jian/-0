@@ -2,12 +2,13 @@
   "defaults": {
     "themeMode": "system",
     "themeStyle": "standard",
-    "appearancePreset": "chatgpt",
+    "appearanceVersion": 2,
+    "appearancePreset": "scodex",
     "appearancePresetColors": null,
     "appearancePresetFonts": null,
     "windowBackdrop": "theme",
     "reduceMotion": "system",
-    "accentColor": "#176C5B",
+    "accentColor": "#147A70",
     "backgroundColor": null,
     "foregroundColor": null,
     "separateThemePalettes": false,
@@ -53,9 +54,9 @@
     "fontVariant": "default",
     "contentFontFamily": "inherit",
     "contentFontVariant": "default",
-    "fontSize": 14,
-    "chatInputFontSize": 13,
-    "chatOutputFontSize": 14,
+    "fontSize": 16,
+    "chatInputFontSize": 16,
+    "chatOutputFontSize": 16,
     "chatSpellCheck": true,
     "codeTheme": "default",
     "codeFontFamily": "default",
@@ -69,7 +70,7 @@
     "contrast": 50
   },
   "fontStacks": {
-    "ui": "-apple-system-body, ui-sans-serif, -apple-system, system-ui, \"Segoe UI\", Helvetica, \"Apple Color Emoji\", Arial, sans-serif, \"Segoe UI Emoji\", \"Segoe UI Symbol\"",
+    "ui": "-apple-system-body, ui-sans-serif, -apple-system, system-ui, \"Segoe UI Variable Text\", \"Segoe UI\", \"Microsoft YaHei UI\", \"Microsoft YaHei\", Helvetica, \"Apple Color Emoji\", Arial, sans-serif, \"Segoe UI Emoji\", \"Segoe UI Symbol\"",
     "code": "ui-monospace, \"SFMono-Regular\", \"SF Mono\", Menlo, Consolas, \"Liberation Mono\", monospace"
   },
   "fontVariants": {

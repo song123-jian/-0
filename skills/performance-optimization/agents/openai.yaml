@@ -1,0 +1,4 @@
+interface:
+  display_name: "实测性能优化"
+  short_description: "用可比较的样本定位瓶颈，复核耗时、尾部延迟和正确性变化"
+  default_prompt: "请使用 $performance-optimization，定位延迟、内存、吞吐或资源瓶颈并复验收益，给出基线、改后值、统计窗口和回退条件。"

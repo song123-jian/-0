@@ -2,6 +2,7 @@ const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
 const { MAX_CHAT_ATTACHMENT_BYTES } = require('./chat-attachments.cjs');
+const { MAX_CHAT_VIDEO_BYTES } = require('./chat-video-format.cjs');
 const within = (root, target) => { const relative = path.relative(root, target); return !relative || (!path.isAbsolute(relative) && relative !== '..' && !relative.startsWith('..' + path.sep)); };
 const TEXT = new Set(['.md', '.txt', '.json', '.toml', '.yaml', '.yml', '.js', '.jsx', '.ts', '.tsx', '.cjs', '.mjs', '.css', '.html', '.xml', '.csv', '.log', '.ps1', '.py', '.go', '.rs', '.sql']);
 const MAX_REFERENCE_BYTES = 2 * 1024 * 1024;
@@ -102,6 +103,31 @@ function createMessageFiles({ authorize, openDirectory, revealFile, openFile, no
           throw Error('文件在读取时已变化，请重新添加。');
         }
         return { path: target, content: bytes.subarray(0, offset) };
+      } finally { await handle.close(); }
+    },
+    async readMediaSource(value, scope, assertCurrent) {
+      assertCurrent();
+      const { target, info } = await checked(value, scope);
+      if (!info.isFile()) throw Error('请选择文件。');
+      if (!/\.(?:mp4|webm)$/iu.test(target)) throw Error('项目视频资料只支持 MP4 或 WebM。');
+      if (info.size > MAX_CHAT_VIDEO_BYTES) throw Error('单个视频不能超过 512 MB。');
+      assertCurrent();
+      const handle = await fs.open(target, 'r');
+      try {
+        const current = await handle.stat();
+        if (!current.isFile() || current.dev !== info.dev || current.ino !== info.ino || current.size !== info.size
+          || await fs.realpath(target) !== target) throw Error('文件在读取前已变化，请重新添加。');
+        const digest = crypto.createHash('sha256');
+        for await (const chunk of handle.createReadStream({ autoClose: false, highWaterMark: 1024 * 1024 })) {
+          assertCurrent();
+          digest.update(chunk);
+        }
+        assertCurrent();
+        const latest = await handle.stat();
+        if (['dev', 'ino', 'size', 'mtimeMs'].some(key => latest[key] !== current[key])) {
+          throw Error('文件在读取时已变化，请重新添加。');
+        }
+        return { path: target, size: latest.size, mtimeMs: latest.mtimeMs, hash: digest.digest('hex') };
       } finally { await handle.close(); }
     },
     clear() { grants.clear(); },

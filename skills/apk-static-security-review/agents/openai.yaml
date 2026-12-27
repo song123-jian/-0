@@ -1,0 +1,4 @@
+interface:
+  display_name: "Android 发布资料审阅"
+  short_description: "审阅自有 Android 应用的隐私、构建和合规验收资料"
+  default_prompt: "请使用 $apk-static-security-review，审阅自有 Android 应用的隐私、构建和合规验收资料，交付资料覆盖表、差异及负责人待办。"

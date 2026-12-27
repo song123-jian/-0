@@ -11,7 +11,7 @@ const READ_TOOLS = new Set([
 ]);
 const NON_MUTATING_OPERATIONS = new Set([
   'confirm_implementation', '识别项目源码', 'architecture_route', 'model_adapter', 'network_transport', 'context_compression',
-  'skill_applied', 'skill_verified', 'skill_read_instruction',
+  'skill_applied', 'skill_verified', 'skill_read_instruction', 'skill_verification_pending',
   'network_retry', 'model_failover', 'model_failover_probe', 'response_continue', 'context_compaction', 'task_resume', 'candidate_scores_reused', 'model_quality_warning',
   'executor_switch', 'skill_use', 'connection_probe', 'ownership_review', 'independent_synthesis',
 ]);

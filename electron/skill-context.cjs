@@ -3,6 +3,8 @@ const path = require('node:path');
 const crypto = require('node:crypto');
 const { sensitive } = require('./agent-tools.cjs');
 const { assertDiscoveredSkill } = require('./scoped-skill-sources.cjs');
+const { readPackageMetadata } = require('./skill-package.cjs');
+const { skillProofVersion } = require('./skill-checks.cjs');
 
 const MAX_ENTRIES = 100;
 const changed = () => new Error('所选技能已停用、卸载或更改，请重新选择技能。');
@@ -24,11 +26,11 @@ const DEFINITIONS = [
   }, ['path']),
 ];
 
-function relativePath(value = '.') {
+function relativePath(value = '.', allowParents = false) {
   if (typeof value !== 'string' || !value.trim() || value.length > 1024 || /[\x00-\x1f\x7f:]/.test(value)
       || path.isAbsolute(value) || path.win32.isAbsolute(value)) throw new Error('技能资料必须使用包内相对路径。');
   const parts = value.split(/[\\/]/).filter((part) => part && part !== '.');
-  if (parts.includes('..')) throw new Error('技能资料不能越出所选技能包。');
+  if (!allowParents && parts.includes('..')) throw new Error('技能资料不能越出所选技能包。');
   const relative = parts.join(path.sep);
   if (sensitive(relative) || parts.some((part) => ['.git', 'node_modules', '.cache'].includes(part.toLowerCase()))) {
     throw new Error('技能资料不读取凭据或受保护目录。');
@@ -104,27 +106,37 @@ async function createSkillContext({ skillId = '', suppliedContent = '', getSkill
     await assertDiscoveredSkill(skill);
     const target = await safePath(skill.absolutePath);
     const text = await readText(target);
+    const metadata = await readPackageMetadata(target);
+    if (metadata.issue || skill.metadataHash !== undefined && metadata.hash !== skill.metadataHash) throw changed();
     await assertDiscoveredSkill(skill);
     await guard();
     if (!(await getSkills()).some(item => item.id === skill.id && item.absolutePath === skill.absolutePath && !item.unavailableReason
       && !item.metadataIssue && (item.metadataHash || '') === (skill.metadataHash || ''))) throw changed();
     if (signal?.aborted || contextSignal?.aborted) throw new Error('任务已停止。');
     if (!canUseSkill(getPreferences(), skill)) throw changed();
-    return { id: skillId, name: skill.name, displayName: skill.displayName, description: skill.description, originScope: skill.originScope, target, root: path.dirname(target), ...text };
+    return { id: skillId, name: skill.name, displayName: skill.displayName, description: skill.description, originScope: skill.originScope, target, root: path.dirname(target),
+      resourceRoot: skill.originScope === 'bundled' && skill.resourceRoot ? skill.resourceRoot : path.dirname(target), ...text,
+      metadataHash: metadata.hash, skillChecks: metadata.checks, proofVersion: skillProofVersion(text.hash, metadata.hash, metadata.checks) };
   }
   const selected = await live();
   async function check(contextSignal) {
     const current = await live(contextSignal);
-    if (key(current.target) !== key(selected.target) || current.hash !== selected.hash) throw changed();
+    if (key(current.resourceRoot) !== key(selected.resourceRoot) || key(current.target) !== key(selected.target) || current.hash !== selected.hash || current.metadataHash !== selected.metadataHash) throw changed();
   }
   return {
     id: selected.id, name: selected.name, originScope: selected.originScope, content: selected.content, hash: selected.hash,
+    skillChecks: selected.skillChecks, proofVersion: selected.proofVersion, assertCurrent: check,
     definitions: DEFINITIONS,
     async execute(name, args, context = {}) {
       validate(name, args);
       await check(context.signal);
-      const relative = relativePath(args.path);
-      const target = path.join(selected.root, relative);
+      const shared = selected.originScope === 'bundled' && key(selected.resourceRoot) !== key(selected.root);
+      const relative = relativePath(args.path, shared);
+      const target = path.resolve(selected.root, relative);
+      // Only indexed application bundles can reference their packaged sibling resources.
+      const boundary = path.relative(selected.resourceRoot, target);
+      if (boundary === '..' || boundary.startsWith('..' + path.sep) || path.isAbsolute(boundary)) throw new Error('技能资料不能越出所选技能包。');
+      relativePath(boundary || '.');
       await safePath(target);
       await authorize('file-read', { path: target, ...(name === 'skill_read' && key(target) === key(selected.target) && { skillInstruction: true }) }, context);
       await check(context.signal);

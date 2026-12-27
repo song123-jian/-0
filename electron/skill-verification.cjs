@@ -2,7 +2,7 @@
 
 const { createHash } = require('node:crypto');
 const path = require('node:path');
-const { isVerificationCommand } = require('./agent-runtime.cjs');
+const { independentVerificationCommand, matchesVerificationDirectory } = require('./skill-checks.cjs');
 
 const hash = value => createHash('sha256').update(value).digest('hex');
 const canonicalCommand = command => command.trim().replace(/\s+/gu, ' ').replace(/(^| )\.[\\/]/gu, '$1');
@@ -18,7 +18,7 @@ function actualAssertions(result) {
   return Number.isSafeInteger(assertions) && assertions > 0 ? { assertions, outputHash: hash(output) } : null;
 }
 
-function createSkillVerification(getLoadedSkill) {
+function createSkillVerification(getLoadedSkill, { workspaceRoot } = {}) {
   const checks = new Map();
   let generation = 0;
   function invalidate() {
@@ -31,13 +31,14 @@ function createSkillVerification(getLoadedSkill) {
     if (attributed && !skill) throw new Error('请用本轮已读取的精确技能标识关联验证，或不填技能标识。');
     const command = typeof args.command === 'string' ? args.command.trim() : '';
     // A compound shell expression could mask the failed check's exit code.
-    const verifiable = isVerificationCommand(command) && !/[;&|<>\r\n\x60$]/u.test(command)
-      && !/(?:^|\s)(?:-e|-p|-c|--eval|--print)(?:\s|=|$)/u.test(command);
+    const verifiable = independentVerificationCommand(command);
     if (!verifiable) {
       if (skill) throw new Error('技能经验只接受可独立核对退出码的验证命令，请单独运行验证。');
       invalidate();
       return null;
     }
+    const declared = skill?.skillChecks?.verification;
+    if (declared && command !== declared.command) return null;
     const current = generation;
     return (result) => {
       if (current !== generation) return;
@@ -47,7 +48,8 @@ function createSkillVerification(getLoadedSkill) {
         return;
       }
       const evidence = actualAssertions(result);
-      if (!verified || !evidence) {
+      if (!verified || !evidence || declared && (evidence.assertions < declared.minAssertions
+        || !matchesVerificationDirectory(workspaceRoot, result.activity?.path || '', declared))) {
         for (const [key, previous] of checks) if (previous?.skillId === skill.skillId) checks.delete(key);
         return;
       }

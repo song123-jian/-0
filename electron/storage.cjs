@@ -1,9 +1,8 @@
 const fs = require('node:fs/promises');
 const path = require('node:path');
 const crypto = require('node:crypto');
-const { gunzip } = require('node:zlib');
-const { promisify } = require('node:util');
-const gunzipAsync = promisify(gunzip);
+const { readConversationJson } = require('./conversation-json.cjs');
+const { BACKUP_ARCHIVE_FILE } = require('./conversation-backup-archive.cjs');
 
 function createJsonStore(file, initial) {
   let queue = Promise.resolve();
@@ -85,7 +84,8 @@ async function storageUsage(root, options = {}) {
       try { children = await fs.readdir(target); } catch { warnings.push(`无法扫描 ${path.basename(target)}。`); return; }
       for (const name of children) {
         const nextCategory = depth === 0 && folder === application
-          ? (name === 'worktrees' ? 'worktrees' : name === 'agent-runs.json' ? 'agents' : 'other')
+          ? (name === 'worktrees' ? 'worktrees' : name === 'agent-runs.json' ? 'agents'
+            : [BACKUP_ARCHIVE_FILE, BACKUP_ARCHIVE_FILE + '-journal', BACKUP_ARCHIVE_FILE + '-wal', BACKUP_ARCHIVE_FILE + '-shm'].includes(name) ? 'archived' : 'other')
           : category;
         await visit(path.join(target, name), nextCategory, depth + 1, folder);
         if (entries > 150_000 || Date.now() > deadline) break;
@@ -95,22 +95,21 @@ async function storageUsage(root, options = {}) {
       const isChatFile = conversationKeys.has(visitKey);
       if (isChatFile) {
         try {
-          const bytes = await fs.readFile(target);
           const compressed = visitKey.endsWith('.gz');
-          const content = (compressed ? await gunzipAsync(bytes) : bytes).toString('utf8');
-          const data = JSON.parse(content);
-          if (!Array.isArray(data.conversations)) throw new Error('Invalid library');
           // For gzip files, preserve the physical byte total while allocating it by logical content.
-          let assigned = 0;
+          let assigned = 0, logicalBytes = 0;
           const categories = { chats: 0, archived: 0 };
-          for (const chat of data.conversations) {
-            const serializedBytes = Buffer.byteLength(JSON.stringify(chat));
-            const chartBytes = visualizationBytes(chat);
-            categories[chat?.archivedAt ? 'archived' : 'chats'] += serializedBytes - chartBytes;
-            assigned += serializedBytes;
-          }
-          fileBytes = bytes.length;
-          const logicalTotal = Math.max(Buffer.byteLength(content), assigned, 1);
+          const data = await readConversationJson(target, { compressed,
+            onBytes(chunk) { logicalBytes += chunk.length; },
+            onConversation(chat) {
+              const serializedBytes = Buffer.byteLength(JSON.stringify(chat));
+              const chartBytes = visualizationBytes(chat);
+              categories[chat?.archivedAt ? 'archived' : 'chats'] += serializedBytes - chartBytes;
+              assigned += serializedBytes;
+            },
+          });
+          if (!Array.isArray(data.conversations)) throw new Error('Invalid library');
+          const logicalTotal = Math.max(logicalBytes, assigned, 1);
           const physicalAssigned = compressed
             ? Math.min(fileBytes, Math.round(fileBytes * assigned / logicalTotal))
             : Math.min(fileBytes, assigned);

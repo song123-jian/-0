@@ -48,6 +48,38 @@ test('usage ledger persists bounded metadata only, with unknown usage kept disti
   assert.doesNotMatch(await fs.readFile(file, 'utf8'), /private|secret|PRIVATE_UPSTREAM/);
 });
 
+test('a blocked input budget is durable and excluded from actual request and cache statistics', async t => {
+  const { randomUUID } = require('node:crypto');
+  const { createUsageLedger } = require('../electron/model-usage.cjs');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-blocked-budget-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'usage.json'), ledger = createUsageLedger(file);
+  const turnId = randomUUID(), callId = randomUUID();
+  const blocked = { type: 'context-budget', turnId, callId, model: 'gpt-6.2-sol', serviceId: 'svc-fixture',
+    requestResult: 'not-sent', requestKind: 'model', kind: 'primary', prompt: 'fixture-private',
+    contextCompression: { sentTokens: 829_669, capacityTokens: 829_500, windowTokens: 1_050_000, overBudget: true,
+      overByTokens: 169, autoCompactTokens: 829_500, reservedOutputTokens: 128_000 } };
+  await ledger.record(blocked);
+  assert.equal(await ledger.record(blocked), false);
+  await ledger.record({ turnId, callId: randomUUID(), kind: 'compact', status: 'succeeded', model: 'gpt-6.2-sol', serviceId: 'svc-fixture',
+    usage: { inputTokens: 200, outputTokens: 10, cachedInputTokens: 20 } });
+  const result = await createUsageLedger(file).get({ turnId, all: true });
+  assert.equal(result.requests, 1);
+  assert.equal(result.cache.requests, 1);
+  assert.equal(result.totalTokens, 210);
+  assert.equal(result.records.length, 1);
+  const [row] = result.blockedContexts;
+  assert.equal(result.blockedContexts.length, 1);
+  assert.equal(row.status, 'blocked');
+  assert.equal(row.callId, callId);
+  assert.equal(row.requestResult, 'not-sent');
+  assert.equal(row.usage, null);
+  for (const key of ['sentTokens', 'capacityTokens', 'windowTokens', 'overByTokens', 'autoCompactTokens', 'reservedOutputTokens']) {
+    assert.equal(row.budget[key], blocked.contextCompression[key]);
+  }
+  assert.doesNotMatch(await fs.readFile(file, 'utf8'), /fixture-private/);
+});
+
 test('usage ledger persists independent proposal and review stages', async t => {
   const { createUsageLedger } = require('../electron/model-usage.cjs');
   const root = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-debate-usage-')); t.after(() => fs.rm(root, { recursive: true, force: true }));
@@ -112,6 +144,37 @@ test('native compaction reports one stable call with provider usage and no encry
   assert.equal(events[0].usage.totalTokens, 21);
   assert.match(events[0].callId, /^[0-9a-f-]{36}$/u);
   assert.doesNotMatch(JSON.stringify(events), /fixture-private|test-only|127.0.0.1/);
+});
+
+test('cache read and creation use their own prices and missing usage remains unpriced after reopen', async t => {
+  const { randomUUID } = require('node:crypto');
+  const { createUsageLedger, createTurnUsage } = require('../electron/model-usage.cjs');
+  const root = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-cache-prices-'));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const file = path.join(root, 'usage.json');
+  const ledger = createUsageLedger(file);
+  const aggregate = createTurnUsage();
+  const pricing = { inputRate: 2, outputRate: 4, cacheReadRate: 0.5, cacheWriteRate: 3 };
+  const priced = {
+    turnId: randomUUID(), callId: randomUUID(), kind: 'primary', status: 'succeeded', pricing,
+    usage: { inputTokens: 10000, outputTokens: 1000, cachedInputTokens: 4000, cacheWriteInputTokens: 2000 },
+    contextCompression: { sentTokens: 12000 },
+  };
+  for (const row of [priced, { ...priced, callId: randomUUID(), usage: { inputTokens: 1000, outputTokens: 50 } },
+    { ...priced, callId: randomUUID(), usage: null }]) {
+    aggregate.add(row);
+    await ledger.record(row);
+  }
+  const summary = aggregate.snapshot();
+  assert.equal(summary.cachedInputTokens, 4000);
+  assert.equal(summary.cacheWriteInputTokens, 2000);
+  assert.equal(summary.inputComparisons, 2);
+  assert.equal(summary.estimated, 1);
+  assert.equal(summary.estimatedCost, 0.02);
+  const reopened = await createUsageLedger(file).get({ turnId: priced.turnId, all: true });
+  assert.equal(reopened.unknownUsage, 1);
+  assert.equal(reopened.records.filter(row => Number.isFinite(row.estimatedCost)).length, 1);
+  assert.equal(reopened.records.find(row => row.callId === priced.callId).estimatedCost, 0.02);
 });
 
 test('interruption diagnostics survive disk and turn normalization without raw error data', async t => {

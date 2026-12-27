@@ -3,6 +3,7 @@ import routing from '../../electron/architecture-routing.cjs';
 import directoryModel from '../../electron/model-directory.cjs';
 import capabilities from '../../electron/model-capabilities.cjs';
 import execution from '../../electron/model-execution-policy.cjs';
+import failoverPolicy from '../../electron/failover-policy.cjs';
 import quick from '../../electron/quick-collaboration.cjs';
 import continuationPolicy from '../../electron/chat-continuation.cjs';
 import chatPolicy from '../../electron/chat-task-intent.cjs';
@@ -12,7 +13,8 @@ export const { quickCollaborationTargets, QUICK_INPUT_CHARS, QUICK_OUTPUT_TOKENS
 
 export const { MODEL_MODES: modes, modeField, labelForMode, credentialField, DELEGATE_ROLES } = definitions;
 export const { connectionCapability, compatibleEffort, protocolAllowsEffort, EFFORT_ORDER } = capabilities;
-export const { EXECUTION_FIELDS, RELIABILITY_DEFAULTS, validateModelExecution } = execution;
+export const { EXECUTION_FIELDS, RELIABILITY_DEFAULTS, validateModelExecution, validExecutionValue } = execution;
+export const { DEFAULT_FAILOVER } = failoverPolicy;
 export const { serviceFor } = directoryModel;
 export const { ROUTE_REASON_NAMES, TASK_NAMES } = routing;
 export const routeNames = { ...routing.ARCHITECTURE_NAMES, current: '默认' };
@@ -150,12 +152,20 @@ function portable(config) {
   }
   return data;
 }
-export const exportSettings = config => JSON.stringify({ format: 'scodex-models-v1', settings: portable(config) }, null, 2);
+export const exportSettings = config => JSON.stringify({ format: 'scodex-models-v1', reliabilityVersion: 2, settings: portable(config) }, null, 2);
 export function importSettings(text, original) {
   const parsed = JSON.parse(text);
   if (parsed?.format !== 'scodex-models-v1') throw Error('请选择 Scodex 的模型配置文件。');
   const legacy = { ...execution.normalizeModelExecution(), ...execution.normalizeReliability(), ...parsed.settings };
-  // v1 exports predate the five-reconnect cap; explicit current drafts still reject six.
+  if (parsed.reliabilityVersion === undefined) {
+    // Interpret the old timeout fields in the new three-clock model.
+    const interpreted = execution.normalizeModelExecution(parsed.settings);
+    for (const key of ['initialResponseTimeoutSec', 'responseChunkTimeoutSec', 'requestTotalTimeoutSec']) {
+      if (parsed.settings?.[key] === undefined || Number.isSafeInteger(parsed.settings[key]) && parsed.settings[key] >= (key === 'requestTotalTimeoutSec' ? 0 : 1)
+        && parsed.settings[key] <= 86400) legacy[key] = interpreted[key];
+    }
+  }
+  // Keep the historical migration for exports from before the autoReconnect flag.
   if (legacy.retryLimit === 6 && !Object.hasOwn(parsed.settings || {}, 'autoReconnect')) legacy.retryLimit = 5;
   validateModelExecution(legacy);
   const data = portable(legacy);
@@ -166,7 +176,8 @@ export function importSettings(text, original) {
 export function restoreParameters(config) {
   const next = { ...config, ...execution.normalizeModelExecution(), ...execution.normalizeReliability(), maxOutputTokens: 0, reportUsage: false,
     autoHandoffEnabled: false, architectureRoutingEnabled: false, multiModelEnabled: false, implementationMode: '',
-    directory: { ...config.directory, routes: {}, network: 'auto', preferences: {} } };
+    directory: { ...config.directory, routes: {}, network: 'auto', preferences: {},
+      failover: { ...DEFAULT_FAILOVER, order: config.directory.failover?.order || [] } } };
   for (const { id } of modes) {
     next[modeField(id, 'reasoningEffort')] = '';
     next[modeField(id, 'toolProtocol')] = id === 'main' ? 'auto' : '';

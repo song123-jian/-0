@@ -168,7 +168,7 @@ async function main() {
     await clickSelector('[aria-label="移除地址 ' + endpoint + '/alternate"]'); await click('管理与测速'); check('HTTP failure/recovery, cross-origin key isolation, address add/remove and measured GET latency');
     await clickSelector('[aria-label="工作台首页"]'); await input('textarea[aria-label="输入工作内容"]', '主模型路由验收'); await clickSelector('[aria-label="发送消息"]');
     await waitFor(() => cdp.evaluate('document.body.innerText.includes("主模型测试通过")'), 'Main response'); assert.equal(posts[0].model, 'main-verification'); assert.equal(posts[0].reasoning_effort, 'high'); check('Actual main chat UI sends configured model/high effort and receives streaming reply');
-    await clickSelector('[aria-label="设置"]'); await click('存储空间', '.settings-category'); await waitFor(() => cdp.evaluate('document.querySelector(".storage-panel")?.getAttribute("aria-busy")==="false"'), 'Storage ready');
+    await clickSelector('[aria-label="设置"]'); await click('设备存储', '.settings-category'); await waitFor(() => cdp.evaluate('document.querySelector(".storage-panel")?.getAttribute("aria-busy")==="false"'), 'Storage ready');
     await cdp.evaluate('(() => { const row=[...document.querySelectorAll(".storage-management-row")].find(item=>item.querySelector("strong")?.textContent==="子智能体"); row.querySelector("button").click(); })()');
     await input('[aria-label="子智能体任务"]', '子模型路由验收'); await click('运行子智能体');
     await waitFor(() => cdp.evaluate('window.scodex.listAgents().then(tasks=>tasks.some(task=>task.status==="complete" && task.result==="子模型测试通过"))'), 'Child result'); assert.equal(posts[1].model, 'child-verification'); assert.equal(posts[1].reasoning_effort, 'minimal');

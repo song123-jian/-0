@@ -1,0 +1,4 @@
+interface:
+  display_name: "Image2 指定服务制图"
+  short_description: "用户明确指定 image2 或 datasea.fun 服务时准备或生成图像"
+  default_prompt: "请使用 $image2，用户明确指定 image2 或 datasea.fun 服务时准备或生成图像，逐张解码并核对尺寸、路径与用户要求。"

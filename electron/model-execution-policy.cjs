@@ -1,33 +1,39 @@
+const { validateFailoverPolicy } = require('./failover-policy.cjs');
+
 const EXECUTION_FIELDS = Object.freeze({
-  responseHeaderTimeoutSec: { min: 1, max: 86400, default: 300 },
-  responseChunkTimeoutSec: { min: 1, max: 86400, default: 900 },
-  // Keep the legacy idle-window default. A stream heartbeat is not model progress, so the watchdog still distinguishes SSE-idle from chunk gaps.
-  sseIdleTimeoutSec: { min: 1, max: 86400, default: 300 },
-  initialResponseTimeoutSec: { min: 1, max: 86400, default: 300 },
+  // Keep obsolete fields readable in stored settings and version-1 imports.
+  responseHeaderTimeoutSec: { min: 1, max: 86400, default: 60 },
+  sseIdleTimeoutSec: { min: 1, max: 86400, default: 120 },
+  initialResponseTimeoutSec: { min: 1, max: 120, default: 60 },
+  responseChunkTimeoutSec: { min: 60, max: 600, default: 120, allowZero: true },
   reconnectInitialDelaySec: { min: 1, max: 300, default: 1 },
   reconnectMaxDelaySec: { min: 1, max: 3600, default: 30 },
-  requestTotalTimeoutSec: { min: 0, max: 86400, default: 0 },
+  requestTotalTimeoutSec: { min: 60, max: 1200, default: 600 },
   subagentStallTimeoutSec: { min: 1, max: 86400, default: 600 },
   sameTaskAttempts: { min: 1, max: 10, default: 10 },
   subagentMaxConcurrent: { min: 1, max: 6, default: 2 },
 });
 
-const RELIABILITY_DEFAULTS = Object.freeze({ retryLimit: 5, autoReconnect: true, failoverEnabled: false, reconnectStrategy: 'exponential' });
+const RELIABILITY_DEFAULTS = Object.freeze({ retryLimit: 9, autoReconnect: true, failoverEnabled: false, reconnectStrategy: 'exponential' });
 
 // Loading old settings is additive and never rewrites credentials or explicit timeouts.
 function normalizeReliability(value = {}) {
   return { ...RELIABILITY_DEFAULTS,
-    retryLimit: Number.isSafeInteger(value.retryLimit) ? Math.max(0, Math.min(5, value.retryLimit)) : 5,
+    retryLimit: Number.isSafeInteger(value.retryLimit) ? Math.max(0, Math.min(10, value.retryLimit)) : RELIABILITY_DEFAULTS.retryLimit,
     failoverEnabled: value.failoverEnabled === true,
     autoReconnect: typeof value.autoReconnect === 'boolean' ? value.autoReconnect : true,
     reconnectStrategy: ['exponential', 'fixed'].includes(value.reconnectStrategy) ? value.reconnectStrategy : 'exponential' };
 }
 
+function validExecutionValue(field, value) {
+  return Number.isSafeInteger(value) && (field.allowZero && value === 0 || value >= field.min && value <= field.max);
+}
+
 // Explicit saves/imports must not silently normalize an invalid draft.
 function validateModelExecution(value = {}) {
-  for (const [key, field] of Object.entries({ ...EXECUTION_FIELDS, retryLimit: { min: 0, max: 5 } })) {
-    if (value[key] !== undefined && (!Number.isSafeInteger(value[key]) || value[key] < field.min || value[key] > field.max)) {
-      throw Error('参数 ' + key + ' 必须是 ' + field.min + '—' + field.max + ' 范围内的整数。');
+  for (const [key, field] of Object.entries({ ...EXECUTION_FIELDS, retryLimit: { min: 0, max: 10 } })) {
+    if (value[key] !== undefined && !validExecutionValue(field, value[key])) {
+      throw Error('参数 ' + key + ' 必须是 ' + field.min + '—' + field.max + ' 范围内的整数' + (field.allowZero ? '，或填 0 禁用。' : '。'));
     }
   }
   if (value.failoverEnabled !== undefined && typeof value.failoverEnabled !== 'boolean') throw Error('备用线路参数必须是布尔值。');
@@ -36,31 +42,42 @@ function validateModelExecution(value = {}) {
   const initial = value.reconnectInitialDelaySec ?? EXECUTION_FIELDS.reconnectInitialDelaySec.default;
   const maximum = value.reconnectMaxDelaySec ?? EXECUTION_FIELDS.reconnectMaxDelaySec.default;
   if (maximum < initial) throw Error('最大重连等待不能小于首次重连等待。');
+  if (value.directory?.failover != null) validateFailoverPolicy(value.directory.failover);
   return value;
 }
 
 const MODEL_TIMEOUT_LABELS = Object.freeze({
   MODEL_HEADERS_TIMEOUT: '等待响应头超时',
+  MODEL_FIRST_BYTE_TIMEOUT: '流式首字节超时',
   MODEL_CHUNK_TIMEOUT: '响应数据块间隔超时',
   MODEL_SSE_IDLE: 'SSE 流空闲超时',
-  MODEL_REQUEST_TOTAL_TIMEOUT: 'HTTP 请求总时限',
+  MODEL_REQUEST_TOTAL_TIMEOUT: '非流式请求总时限',
   MODEL_SUBAGENT_STALL: '子任务停滞保护',
+  CONTEXT_SUMMARY_HEADERS_TIMEOUT: '摘要响应头超时',
+  CONTEXT_SUMMARY_FIRST_TEXT_TIMEOUT: '摘要正文首段超时',
+  CONTEXT_SUMMARY_PROGRESS_TIMEOUT: '摘要正文停滞',
+  CONTEXT_SUMMARY_BATCH_TIMEOUT: '单批摘要达到总时限',
+  CONTEXT_SUMMARY_TOTAL_TIMEOUT: '整次摘要达到总时限',
 });
 
 function executionValue(key, value) {
   const field = EXECUTION_FIELDS[key];
+  if (field.allowZero && value === 0) return 0;
+  if (key === 'requestTotalTimeoutSec' && value === 0) return field.default;
   return Number.isSafeInteger(value) ? Math.max(field.min, Math.min(field.max, value)) : field.default;
 }
 
 function normalizeModelExecution(value = {}) {
-  return Object.fromEntries(Object.keys(EXECUTION_FIELDS).map(key => [key, executionValue(key, value[key])]));
+  const normalized = Object.fromEntries(Object.keys(EXECUTION_FIELDS).map(key => [key, executionValue(key, value[key])]));
+  if (value.initialResponseTimeoutSec === undefined) normalized.initialResponseTimeoutSec = executionValue('initialResponseTimeoutSec', value.responseHeaderTimeoutSec);
+  if (value.responseChunkTimeoutSec === undefined) normalized.responseChunkTimeoutSec = executionValue('responseChunkTimeoutSec', value.sseIdleTimeoutSec);
+  return normalized;
 }
 
 function modelRequestTimeouts(value = {}) {
-  return { initialSseIdleMs: executionValue('initialResponseTimeoutSec', value.initialResponseTimeoutSec) * 1000, headersMs: executionValue('responseHeaderTimeoutSec', value.responseHeaderTimeoutSec) * 1000,
-    chunkMs: executionValue('responseChunkTimeoutSec', value.responseChunkTimeoutSec) * 1000,
-    sseIdleMs: executionValue('sseIdleTimeoutSec', value.sseIdleTimeoutSec) * 1000,
-    totalMs: executionValue('requestTotalTimeoutSec', value.requestTotalTimeoutSec) * 1000 };
+  return { streamFirstByteMs: executionValue('initialResponseTimeoutSec', value.initialResponseTimeoutSec ?? value.responseHeaderTimeoutSec) * 1000,
+    streamIdleMs: executionValue('responseChunkTimeoutSec', value.responseChunkTimeoutSec ?? value.sseIdleTimeoutSec) * 1000,
+    nonStreamTotalMs: executionValue('requestTotalTimeoutSec', value.requestTotalTimeoutSec) * 1000 };
 }
 
 function stopReason(signal) {
@@ -99,6 +116,49 @@ function createModelWatchdog(parent) {
 }
 
 const modelTimeout = (code, message) => Object.assign(new Error(message), { code, timeout: true, retryable: true });
+
+function createModelRequestDeadlines(watch, timeouts, { streaming, now = () => performance.now() }) {
+  const firstByte = modelTimeout('MODEL_FIRST_BYTE_TIMEOUT', '等待流式首个数据块超时。');
+  const headers = modelTimeout('MODEL_HEADERS_TIMEOUT', '等待模型响应头超时。');
+  const chunk = modelTimeout('MODEL_CHUNK_TIMEOUT', '等待模型流式数据块超时。');
+  const sse = modelTimeout('MODEL_SSE_IDLE', '等待模型 SSE 流空闲超时。');
+  const total = modelTimeout('MODEL_REQUEST_TOTAL_TIMEOUT', '非流式模型请求达到总时限。');
+  let start, receivesStream = streaming;
+
+  function armTotal(remaining = timeouts.nonStreamTotalMs) {
+    if (!Number.isFinite(remaining) || remaining <= 0 && !timeouts.nonStreamTotalMs) return;
+    watch.arm('total', Math.max(1, remaining), total);
+  }
+  function begin() {
+    start = now();
+    receivesStream = streaming;
+    watch.arm('headers', timeouts.headersMs, headers);
+    if (streaming) watch.arm('first-byte', timeouts.streamFirstByteMs, firstByte);
+    if (timeouts.totalMs !== undefined) watch.arm('total', timeouts.totalMs, total);
+    else if (!streaming) armTotal();
+  }
+  return {
+    begin,
+    suspend() { for (const key of ['headers', 'first-byte', 'chunk', 'sse', 'total']) watch.clear(key); },
+    onHeaders(isStreaming) {
+      watch.clear('headers');
+      receivesStream = streaming && isStreaming;
+      if (streaming && !receivesStream) {
+        watch.clear('first-byte');
+        if (timeouts.totalMs === undefined) armTotal(timeouts.nonStreamTotalMs - (now() - start));
+      }
+      if (timeouts.chunkMs !== undefined) watch.arm('chunk', timeouts.chunkMs, chunk);
+      if (receivesStream) watch.arm('sse', timeouts.initialSseIdleMs, sse);
+    },
+    onChunk() {
+      watch.clear('first-byte');
+      watch.arm('chunk', timeouts.chunkMs ?? (receivesStream ? timeouts.streamIdleMs : undefined), chunk);
+    },
+    onProgress() {
+      if (receivesStream) watch.arm('sse', timeouts.sseIdleMs, sse);
+    },
+  };
+}
 
 const PRIORITY_ADVANCE_MS = 60_000;
 
@@ -146,4 +206,4 @@ function createModelWorkPool(initialLimit, { maxWaiting = Infinity, now = () => 
   };
 }
 
-module.exports = { RELIABILITY_DEFAULTS, normalizeReliability, validateModelExecution, EXECUTION_FIELDS, MODEL_TIMEOUT_LABELS, executionValue, normalizeModelExecution, modelRequestTimeouts, stopReason, abortable, createModelWatchdog, modelTimeout, createModelWorkPool };
+module.exports = { RELIABILITY_DEFAULTS, normalizeReliability, validateModelExecution, validExecutionValue, EXECUTION_FIELDS, MODEL_TIMEOUT_LABELS, executionValue, normalizeModelExecution, modelRequestTimeouts, createModelRequestDeadlines, stopReason, abortable, createModelWatchdog, modelTimeout, createModelWorkPool };

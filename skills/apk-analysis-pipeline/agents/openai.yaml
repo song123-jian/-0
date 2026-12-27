@@ -1,0 +1,4 @@
+interface:
+  display_name: "APK 交付清单复核"
+  short_description: "对照已授权交付清单，核实各渠道 APK 的版本、来源与文件指纹"
+  default_prompt: "请使用 $apk-analysis-pipeline，整理自有 APK 的版本、来源和交付一致性证据，逐件列出匹配、缺项或有差异的结果。"

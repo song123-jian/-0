@@ -1,0 +1,4 @@
+interface:
+  display_name: "进度跟踪与交接"
+  short_description: "依据实际交付和验证证据更新任务，标明阻塞影响和解除条件"
+  default_prompt: "请使用 $task-tracking，根据新证据更新已存在的任务状态、依赖和阻塞，给出状态差异、证据和下一动作。"

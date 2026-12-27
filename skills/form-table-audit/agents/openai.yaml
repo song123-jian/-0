@@ -1,0 +1,4 @@
+interface:
+  default_prompt: "请使用 $form-table-audit，评审录入、校验、查阅与批量操作的可用性，按阻塞程度给出字段或列、操作、实际反馈和修正判据。"
+  short_description: "走查表单校验、键盘顺序、跨页选中与批量操作的实际作用范围"
+  display_name: "表单与数据表审查"

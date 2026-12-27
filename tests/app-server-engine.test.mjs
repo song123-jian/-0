@@ -118,6 +118,51 @@ test('real App Server calls the registered business tool once and passes its res
   assert.match(gateway.requests[1].body.messages.at(-1).content, /file-marker/);
 });
 
+test('App Server validates tool arguments before dispatch and lets the model correct the call', { timeout: 25_000 }, async t => {
+  const gateway = await fixture(t, (res, _body, index) => {
+    if (index === 1) return finishCall(res, 'invalid_call', 'read_file', { path: 'sample.txt', extra: true });
+    if (index === 2) return finishCall(res, 'valid_call', 'read_file', { path: 'sample.txt' });
+    return finishText(res, '读取完成');
+  });
+  const calls = [], operations = [];
+  const result = await getEngine()(gateway.options(2, { tools: [readTool], emit: event => {
+    if (event.type === 'operation') operations.push(event.operation);
+  }, executeTool: async (name, args) => { calls.push({ name, args }); return { ok: true, text: 'file-marker' }; } }));
+  assert.equal(result.text, '读取完成');
+  assert.deepEqual(calls, [{ name: 'read_file', args: { path: 'sample.txt' } }]);
+  assert.deepEqual(operations.map(operation => operation.status), ['failed', 'running', 'succeeded']);
+  assert.match(operations[0].output, /extra.*不是已定义的参数/u);
+  assert.match(gateway.requests[1].body.messages.at(-1).content, /extra.*不是已定义的参数/u);
+  assert.equal(gateway.requests.length, 3);
+});
+
+test('App Server stops a repeated failed tool route, persists its reason, and permits changed arguments', { timeout: 25_000 }, async t => {
+  const writeTool = { type: 'function', function: { name: 'write_file', description: 'Write the fixture',
+    parameters: { type: 'object', properties: { path: { type: 'string' }, content: { type: 'string' } },
+      required: ['path', 'content'], additionalProperties: false } } };
+  const failedArgs = { path: 'failure.txt', content: 'attempt' };
+  const alternativeArgs = { path: 'alternative.txt', content: 'different route' };
+  const gateway = await fixture(t, (res, _body, index) => {
+    if (index <= 3) return finishCall(res, 'failed-' + index, 'write_file', failedArgs);
+    if (index === 4) return finishCall(res, 'alternative-route', 'write_file', alternativeArgs);
+    return finishText(res, '已根据失败信息切换输入完成。');
+  });
+  const executed = [], operations = [];
+  const result = await getEngine()(gateway.options(2, { tools: [writeTool], emit: event => {
+    if (event.type === 'operation') operations.push(event.operation);
+  }, executeTool: async (_name, args) => {
+    executed.push(args);
+    return args.path === failedArgs.path ? { ok: false, error: 'fixture write failed' } : { ok: true, text: 'alternative write succeeded' };
+  } }));
+  assert.equal(result.text, '已根据失败信息切换输入完成。');
+  assert.equal(gateway.requests.length, 5);
+  assert.deepEqual(executed, [failedArgs, failedArgs, alternativeArgs]);
+  const completed = operations.filter(operation => operation.status !== 'running');
+  assert.deepEqual(completed.map(operation => operation.status), ['failed', 'failed', 'deferred', 'succeeded']);
+  assert.equal(completed[2].deferredReason, 'failure-route-stopped');
+  assert.match(JSON.parse(gateway.requests[3].body.messages.at(-1).content).error, /连续失败两次/u);
+});
+
 test('the bundled App Server round-trips authored attachment text and earlier and current images to the bound route', { timeout: 25_000 }, async t => {
   const { png } = require('./image-fixtures.cjs');
   const image = shade => ({ type: 'image_url', image_url: { url: `data:image/png;base64,${png(2, 2, () => [...shade, 255]).toString('base64')}` } });
@@ -234,14 +279,14 @@ async function implementationFixture(t) {
       await fs.rm(workspaceRoot, { recursive: true, maxRetries: 3, retryDelay: 200 });
     }
   });
-  await fs.writeFile(path.join(workspaceRoot, 'verify.cjs'), 'const fs=require("node:fs");require("node:assert/strict").equal(require("./result.cjs"),5);fs.appendFileSync("runs.txt","5\\n");', { flag: 'wx' });
+  await fs.writeFile(path.join(workspaceRoot, 'result.test.cjs'), 'const fs=require("node:fs");require("node:assert/strict").equal(require("./result.cjs"),5);fs.appendFileSync("runs.txt","5\\n");', { flag: 'wx' });
   const { createAgentTools } = require('../electron/agent-tools.cjs');
   const toolbox = createAgentTools({ workspaceRoot });
   return { workspaceRoot, requireToolAction: true, verifyChangedFiles: true, tools: toolbox.definitions, executeTool: toolbox.execute };
 }
 
 const writeResult = { path: 'result.cjs', content: 'module.exports = 2 + 3;\n', expected_hash: 'new' };
-const verifyResult = { command: 'node verify.cjs', cwd: '.', timeout_ms: 15_000 };
+const verifyResult = { command: 'node result.test.cjs', cwd: '.', timeout_ms: 15_000 };
 function finishCall(res, id, name, args) {
   startStream(res);
   emitChoice(res, { tool_calls: [{ ...call(name), id, function: { name, arguments: JSON.stringify(args) } }] }, 'tool_calls');
@@ -784,7 +829,9 @@ test('real App Server steering lets the running command finish but skips the sta
   const { createSteeringQueue } = require('../electron/steering-queue.cjs');
   const options = await implementationFixture(t), queue = createSteeringQueue();
   await fs.writeFile(path.join(options.workspaceRoot, 'result.cjs'), writeResult.content, { flag: 'wx' });
-  let running = 0;
+  await fs.writeFile(path.join(options.workspaceRoot, 'corrected.test.cjs'),
+    'const fs=require("node:fs");const assert=require("node:assert/strict");assert.equal(fs.readFileSync("corrected.txt","utf8"),"corrected\\n");assert.equal(fs.existsSync(process.argv[2]),false);', { flag: 'wx' });
+  let running = 0, steeringSent = false;
   const gateway = await fixture(t, (res, body, index) => {
     if (index === 1) {
       startStream(res); emitChoice(res, { tool_calls: [
@@ -798,17 +845,26 @@ test('real App Server steering lets the running command finish but skips the sta
       assert.match(JSON.stringify(body.messages), /Use corrected.txt instead/);
       return finishCall(res, 'corrected_write', 'write_file', { path: 'corrected.txt', content: 'corrected\n', expected_hash: 'new' });
     }
-    if (index === 3) return finishCall(res, 'corrected_read', 'read_file', { path: 'corrected.txt' });
+    if (index === 3) return finishCall(res, 'corrected_verify', 'run_command', { command: 'node corrected.test.cjs obsolete.txt', cwd: '.', timeout_ms: 15_000 });
     return finishText(res, 'Corrected file verified.');
   });
+  const operations = [];
   const result = await getEngine()(gateway.options(2, { ...options, takeSteering: () => queue.drain(), subscribeSteering: listener => queue.subscribe(listener),
+    emit: event => { if (event.type === 'operation') operations.push(event.operation); },
     executeTool: async (name, args, context) => {
       running++; assert.equal(running, 1, 'Host tools must never overlap');
-      try { const result = await options.executeTool(name, args, context); if (name === 'run_command') queue.enqueue({ id: 'during-command', text: 'Use corrected.txt instead; do not write obsolete.txt.' }); return result; }
+      try {
+        const result = await options.executeTool(name, args, context);
+        if (name === 'run_command' && !steeringSent) {
+          steeringSent = true;
+          queue.enqueue({ id: 'during-command', text: 'Use corrected.txt instead; do not write obsolete.txt.' });
+        }
+        return result;
+      }
       finally { running--; }
     },
   }));
-  assert.equal(result.text, 'Corrected file verified.');
+  assert.equal(result.text, 'Corrected file verified.', JSON.stringify(operations.filter(operation => operation.name === 'run_command')));
   assert.equal(await fs.readFile(path.join(options.workspaceRoot, 'runs.txt'), 'utf8'), '5\n');
   assert.equal(await fs.readFile(path.join(options.workspaceRoot, 'corrected.txt'), 'utf8'), 'corrected\n');
   await assert.rejects(fs.access(path.join(options.workspaceRoot, 'obsolete.txt')), { code: 'ENOENT' });
@@ -838,23 +894,26 @@ test('real App Server executor handoffs keep paired evidence across native and J
   assert.equal(result.rounds, 4);
 });
 
-test('an App Server executor change waits for every tool in the returned batch and preserves the final response', { timeout: 25_000 }, async t => {
+test('an App Server executor change waits for every tool in a returned batch and preserves the final response', { timeout: 25_000 }, async t => {
   const options = await implementationFixture(t); let completed = 0, switched = false, pendingFinal = false;
+  const independentRead = { path: 'result.cjs' };
   const gateway = await fixture(t, (res, body, index) => {
-    if (index === 1) {
+    if (index === 1) return finishCall(res, 'initial_write', 'write_file', writeResult);
+    if (index === 2) {
+      assert.equal(body.model, 'fixture-model-1');
       startStream(res); emitChoice(res, { tool_calls: [
-        { ...call('write_file'), id: 'ordered_write', function: { name: 'write_file', arguments: JSON.stringify(writeResult) } },
-        { ...call('run_command'), index: 1, id: 'ordered_verify', function: { name: 'run_command', arguments: JSON.stringify(verifyResult) } },
+        { ...call('run_command'), id: 'ordered_verify', function: { name: 'run_command', arguments: JSON.stringify(verifyResult) } },
+        { ...call('read_file'), index: 1, id: 'independent_read', function: { name: 'read_file', arguments: JSON.stringify(independentRead) } },
       ] }, 'tool_calls'); res.end('data: [DONE]\n\n'); return;
     }
-    if (index === 2) { assert.equal(body.model, 'fixture-model-2'); pendingFinal = true; return finishText(res, 'Second executor response.'); }
+    if (index === 3) { assert.equal(body.model, 'fixture-model-2'); pendingFinal = true; return finishText(res, 'Second executor response.'); }
     assert.equal(body.model, 'fixture-model-3');
     assert.ok(body.messages.some(message => message.content === 'Second executor response.'));
     return finishText(res, 'Final executor response.');
   });
   const result = await getEngine()(gateway.options(1, { ...options,
     takeExecution: () => {
-      if (completed && !switched) { assert.equal(completed, 2); switched = true; return { connection: gateway.options(2).connection }; }
+      if (completed === 3 && !switched) { switched = true; return { connection: gateway.options(2).connection }; }
       if (pendingFinal) { pendingFinal = false; return { connection: gateway.options(3).connection }; }
       return null;
     }, executeTool: async (...args) => { const result = await options.executeTool(...args); completed++; return result; },
@@ -862,7 +921,9 @@ test('an App Server executor change waits for every tool in the returned batch a
   assert.equal(result.text, 'Second executor response.\n\nFinal executor response.');
   assert.equal(result.text.slice(result.finalContentOffset).trim(), 'Final executor response.');
   assert.equal(await fs.readFile(path.join(options.workspaceRoot, 'runs.txt'), 'utf8'), '5\n');
-  assert.equal(result.rounds, 3);
+  assert.equal((await fs.readFile(path.join(options.workspaceRoot, 'result.cjs'), 'utf8')), writeResult.content);
+  assert.equal(completed, 3);
+  assert.equal(result.rounds, 4);
 });
 
 test('App Server steering preserves earlier tool prose and forwards authored image and attachment evidence only once', { timeout: 25_000 }, async t => {
@@ -915,10 +976,9 @@ test('failed App Server steering has no accepted receipt and is absent from the 
     emit: event => { events.push(event); if (!supplied && event.type === 'delta') { supplied = true; queue.enqueue({ id: 'rejected-correction', text: 'UNACCEPTED_STEERING' }); } },
   })), /HTTP 401/);
   assert.equal(events.some(event => event.type === 'steering-accepted'), false);
-  assert.equal(events.filter(event => event.type === 'steering-deferred').length, 1);
+  assert.deepEqual(events.filter(event => event.type.startsWith('steering-')), [{ type: 'steering-rejected', steeringId: 'rejected-correction' }]);
   assert.doesNotMatch(JSON.stringify(checkpoint), /UNACCEPTED_STEERING/);
-  assert.equal(gateway.requests.length, 7, 'original stream plus native failed custom-provider request and reconnects');
-  for (const request of gateway.requests.slice(2)) assert.deepEqual(request, gateway.requests[1]);
+  assert.equal(gateway.requests.length, 2, 'Reject the supplement once without native reconnects');
 });
 
 test('App Server does not negotiate a second protocol after a successful side effect', { timeout: 25_000 }, async t => {
@@ -1409,7 +1469,7 @@ test('a Codex goal token budget stops the native goal without asserting completi
 });
 
 test('App Server execution-only tasks accept real verification or explicit commands without file mutations', { timeout: 25_000 }, async t => {
-  for (const [toolActionRequirement, command] of [['verify', 'node --test verify.cjs'], ['command', 'node --version']]) {
+  for (const [toolActionRequirement, command] of [['verify', 'node --test result.test.cjs'], ['command', 'node --version']]) {
     const gateway = await fixture(t, (res, _body, index) => {
       if (index === 1) return finishCalls(res, ['run_command'], [{ command }], 'execution-only');
       finishText(res, '指定命令已执行并核对终态。');
@@ -1424,7 +1484,7 @@ test('App Server execution-only tasks accept real verification or explicit comma
 });
 
 test('App Server execution-only verification rejects a successful query or a failed test', { timeout: 25_000 }, async t => {
-  for (const [command, exitCode] of [['Get-ChildItem .', 0], ['node --test verify.cjs', 1]]) {
+  for (const [command, exitCode] of [['Get-ChildItem .', 0], ['node --test result.test.cjs', 1]]) {
     const gateway = await fixture(t, (res, _body, index) => {
       if (index === 1) return finishCalls(res, ['run_command'], [{ command }], 'execution-only-failure');
       finishText(res, '已完成。');
@@ -1440,7 +1500,7 @@ test('App Server execution-only verification rejects a successful query or a fai
 
 test('App Server provider uses one shared five-reconnect budget for explicit rate-limit rejections', { timeout: 25000 }, async t => {
   const { createModelRecovery } = require('../electron/model-recovery.cjs');
-  const delays = [], events = [], recovery = createModelRecovery({ sleep: async ms => delays.push(ms) });
+  const delays = [], events = [], recovery = createModelRecovery({ retryLimit: 5, random: () => 0.5, sleep: async ms => delays.push(ms) });
   const gateway = await fixture(t, (res, _body, index) => {
     if (index <= 5) { res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '2' }); res.end(JSON.stringify({ error: { message: 'fixture rate limit' } })); }
     else finishText(res, '恢复后完成');
@@ -1450,4 +1510,74 @@ test('App Server provider uses one shared five-reconnect budget for explicit rat
   assert.deepEqual(delays, [2000, 2000, 4000, 8000, 16000]);
   assert.deepEqual(events.filter(event => event.phase === 'retry').map(event => event.retryIndex), [1, 2, 3, 4, 5]);
   assert.equal(recovery.snapshot().retryIndex, 5);
+});
+
+test('native App Server uses host recovery for typed overload and never replays text-only or already-started service errors', { timeout: 35000 }, async t => {
+  for (const scenario of ['typed', 'unknown', 'partial']) await t.test(scenario, async t => {
+    const { createModelRecovery } = require('../electron/model-recovery.cjs');
+    const events = [], recovery = createModelRecovery({ sleep: async () => {} });
+    const gateway = await fixture(t, (res, _body, index) => {
+      if (index > 1) return finishText(res, '独立 CLI 恢复完成。');
+      startStream(res);
+      if (scenario === 'partial') emitChoice(res, { content: '已收到片段。' });
+      res.end('data: ' + JSON.stringify({ error: { ...(scenario !== 'unknown' && { code: 'server_is_overloaded' }),
+        message: 'Upstream service temporarily unavailable' } }) + '\n\n');
+    });
+    const work = getEngine()(gateway.options(1, { connection: { recovery, retryLimit: 9 }, emit: event => events.push(event) }));
+    if (scenario === 'typed') assert.equal((await work).text, '独立 CLI 恢复完成。');
+    else await assert.rejects(work, error => /本轮未自动重发/.test(error.message));
+    assert.equal(gateway.requests.length, scenario === 'typed' ? 2 : 1);
+    assert.equal(recovery.snapshot().retriesStarted, Number(scenario === 'typed'));
+    const failures = events.filter(event => event.type === 'request-metrics' && event.status === 'failed');
+    assert.equal(failures[0].requestResult, scenario === 'typed' ? 'rejected' : 'incomplete');
+    assert.equal(failures[0].recoveryStopReason, scenario === 'typed' ? undefined : 'retry-unsafe');
+  });
+});
+
+test('App Server switches during Retry-After without resending or replaying a confirmed write', { timeout: 20000 }, async t => {
+  const { createModelRecovery } = require('../electron/model-recovery.cjs');
+  const recovery = createModelRecovery();
+  const dir = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-switch-check-'));
+  const target = path.join(dir, 'once.txt');
+  t.after(async () => { await fs.rm(target, { force: true }); await fs.rmdir(dir); });
+  let takeoverAt;
+  const gateway = await fixture(t, (res, body, index) => {
+    if (index === 1) return finishCalls(res, ['write_file'], [{ path: 'once.txt' }], 'before-switch');
+    if (index === 2) {
+      res.writeHead(429, { 'content-type': 'application/json', 'retry-after': '5' });
+      return res.end(JSON.stringify({ error: { message: 'fixture rate limit' } }));
+    }
+    if (body.model === 'fixture-model-2') {
+      takeoverAt = performance.now();
+      assert.ok(body.messages.some(item => item.role === 'tool' && item.content.includes('saved-fixture-write')));
+      return finishText(res, '新模型接续完成');
+    }
+    finishText(res, '旧模型重新发送');
+  });
+  const listeners = new Set();
+  let pending, backoff;
+  const result = await getEngine()(gateway.options(1, {
+    connection: { recovery, retryLimit: 5 }, tools: [writeHandoffTool],
+    executeTool: async () => { await fs.appendFile(target, 'once\n'); return { ok: true, evidence: 'saved-fixture-write' }; },
+    emit(event) {
+      if (backoff || event.phase !== 'retry') return;
+      backoff = { ...event, at: performance.now() };
+      pending = { connection: { ...gateway.options(2).connection, recovery, retryLimit: 5 } };
+      for (const listener of listeners) listener();
+    },
+    subscribeExecution(listener) {
+      listeners.add(listener);
+      if (pending) listener();
+      return () => listeners.delete(listener);
+    },
+    async takeExecution() { const next = pending; pending = undefined; return next; },
+  }));
+  assert.equal(await fs.readFile(target, 'utf8'), 'once\n');
+  assert.deepEqual(gateway.requests.map(request => request.body.model), ['fixture-model-1', 'fixture-model-1', 'fixture-model-2']);
+  assert.equal(backoff.delayMs, 5000);
+  assert.ok(takeoverAt - backoff.at < backoff.delayMs);
+  assert.equal(recovery.snapshot().retryIndex, 1);
+  assert.equal(listeners.size, 0);
+  assert.match(result.text, /新模型接续完成/u);
+  assert.doesNotMatch(result.text, /旧模型重新发送/u);
 });

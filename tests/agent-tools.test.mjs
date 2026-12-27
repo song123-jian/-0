@@ -64,6 +64,49 @@ test('path traversal, secrets, reference configuration and directory junctions a
   await assert.rejects(fs.access(path.join(outside, 'out.txt')));
 });
 
+test('Skill prerequisites use project file permissions and prevent writes and command launches when missing', async t => {
+  const authorized = [];
+  let launches = 0;
+  const { root, tools } = await fixture(t, { fullAccess: true,
+    authorize: async (operation, input) => authorized.push([operation, input.path]),
+    commandCapture: async () => { launches++; return { ok: true, exitCode: 0, output: 'started' }; } });
+  const context = { skillCheck: { files: ['package.json'], assertCurrent: async () => {} } };
+  const create = { path: 'not-created/output.txt', expected_hash: 'new', content: 'work' };
+  await assert.rejects(tools.execute('write_file', create, context), /技能前置检查.*package\.json/u);
+  await assert.rejects(fs.access(path.join(root, 'not-created')));
+  await assert.rejects(tools.execute('run_command', { command: 'Get-Location' }, context), /技能前置检查.*package\.json/u);
+  assert.equal(launches, 0);
+  assert.ok(authorized.every(([op]) => op === 'file-read'));
+  await fs.writeFile(path.join(root, 'package.json'), '{}');
+  const saved = await tools.execute('write_file', create, context);
+  assert.equal(await fs.readFile(path.join(root, create.path), 'utf8'), 'work');
+  assert.match(saved.activity.output, /前置文件.*package\.json/u);
+  assert.equal((await tools.execute('write_file', { ...create, path: 'unattributed.txt' })).ok, true);
+});
+
+test('Skill prerequisites are rechecked after authorization and reject denied or linked files', async t => {
+  let mode = 'denied', attempt = 0;
+  const { root, tools } = await fixture(t, { fullAccess: true, authorize: async (operation, input) => {
+    if (operation === 'file-read' && mode === 'denied') throw Object.assign(Error('读取未获批准'), { code: 'SCODEX_TOOL_APPROVAL_DENIED' });
+    if (operation === 'file-write' && mode === 'removed') await fs.unlink(path.join(root, 'marker.txt'));
+  } });
+  const marker = path.join(root, 'marker.txt');
+  await fs.writeFile(marker, 'ok');
+  const args = { path: 'side-effect/note.txt', expected_hash: 'new', content: 'work' };
+  const context = { skillCheck: { files: ['marker.txt'], assertCurrent: async () => { attempt++; } } };
+  await assert.rejects(tools.execute('write_file', args, context), { code: 'SCODEX_TOOL_APPROVAL_DENIED' });
+  mode = 'removed';
+  await assert.rejects(tools.execute('write_file', args, context), /技能前置检查.*marker\.txt/u);
+  await assert.rejects(fs.access(path.join(root, 'side-effect')));
+  assert.ok(attempt > 0);
+  await fs.mkdir(path.join(root, 'real'));
+  await fs.writeFile(path.join(root, 'real', 'marker.txt'), 'ok');
+  await fs.symlink(path.join(root, 'real'), path.join(root, 'link'), process.platform === 'win32' ? 'junction' : 'dir');
+  mode = 'allowed';
+  await assert.rejects(tools.execute('write_file', args, { skillCheck: { files: ['link/marker.txt'] } }), /技能前置检查.*link\/marker\.txt/u);
+  await assert.rejects(fs.access(path.join(root, 'side-effect')));
+});
+
 test('read-only review can batch related excerpts, merge overlaps and keeps each permission boundary', async t => {
   const authorized = [];
   const { root, tools } = await fixture(t, { readOnly: true, batchReads: true,

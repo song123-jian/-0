@@ -1,0 +1,4 @@
+interface:
+  display_name: "指标图表设计"
+  short_description: "根据比较目标选择图表，核对基线、缺失值、单位与导出可读性"
+  default_prompt: "请使用 $data-visualization，为趋势、分布、比较或关联选择并制作准确图表，回读图中最大值、最小值和一个普通点与原表比对，检查实际导出尺寸及可读性。"

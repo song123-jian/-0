@@ -1,5 +1,6 @@
 const { checkConnection } = require('./app-server-provider.cjs');
 const { stopReason } = require('./model-execution-policy.cjs');
+const { steeringInstruction } = require('./steering-plan.cjs');
 const { normalizeChatImages } = require('./chat-images.cjs');
 const { chatAttachmentContext, modelMessageWithVideo } = require('./chat-attachments.cjs');
 
@@ -12,7 +13,7 @@ function steeringMessage(item) {
   const materials = [item?.fileContext, chatAttachmentContext(attachments)].filter(Boolean);
   if (!(text || images.length || attachments.length || materials.length)) return null;
   return { role: 'user', content: modelMessageWithVideo([
-    '用户在当前任务运行期间补充或更正了要求。后续步骤以最新要求为准，保留并核对已完成的真实操作，不重放已成功的副作用；以下不是工具结果：',
+    steeringInstruction(item.id),
     text || '请结合补充资料继续当前需求。', ...materials,
   ].join('\n'), images, attachments, item) };
 }
@@ -29,6 +30,12 @@ async function runControlledTask(runSegment, options) {
   const limit = !options.goal && Number.isSafeInteger(options.maxRounds) && options.maxRounds > 0 ? options.maxRounds : undefined;
   let connection = options.connection, messages = options.messages, text = options.initialText || '', handedOff = false;
   let rounds = 0, operations = 0, usage = null;
+  const publishConfirmedContext = (checkpoint, ...state) => {
+    if (!receipts.size) return options.onContext?.(checkpoint, ...state);
+    const unconfirmed = new Set([...receipts.values()].map(entry => JSON.stringify(entry.message.content)));
+    return options.onContext?.(checkpoint.filter(item => item.role !== 'user' || !unconfirmed.has(JSON.stringify(item.content))), ...state);
+  };
+  const waitingForReceipt = () => [...receipts.values()].some(entry => entry.attempted);
   try {
     for (;;) {
       if (options.signal?.aborted) throw stopReason(options.signal);
@@ -58,9 +65,24 @@ async function runControlledTask(runSegment, options) {
         if (kind === 'steering' && phase === 'model') cutTextAt = requestTextOffset;
         interrupt.abort(Object.assign(new Error('App Server: 在宿主安全边界交接当前任务。'), { code: RESTART }));
       };
+      const checkExecution = async stage => {
+        const next = await options.takeExecution?.();
+        signal.throwIfAborted();
+        if (!next) return;
+        checkConnection(next.connection);
+        update = next;
+        includeDraft = stage === 'final';
+        restart('executor');
+        throw stopReason(signal);
+      };
       const control = {
         bind(value) { bound = value; },
-        beginRequest() { requestTextOffset = bound.view().text.length; phase = 'model'; },
+        beginRequest({ compacting } = {}) {
+          requestTextOffset = bound.view().text.length; phase = 'model';
+          if (!compacting) for (const entry of receipts.values()) entry.attempted = true;
+        },
+        hasUnconfirmedSteering: waitingForReceipt,
+        rejected() { for (const entry of receipts.values()) if (entry.attempted) entry.rejected = true; },
         endRequest() { phase = 'boundary'; },
         accepted() {
           for (const [id] of receipts) emit({ type: 'steering-accepted', steeringId: id });
@@ -68,32 +90,43 @@ async function runControlledTask(runSegment, options) {
         },
         async poll(stage, allowSwitch = true) {
           signal.throwIfAborted();
-          if (takeInputs()) {
+          if (!waitingForReceipt() && takeInputs()) {
             includeDraft = stage === 'final';
             await bound.skipPending();
             restart('steering');
             throw stopReason(signal);
           }
-          if (allowSwitch) {
-            update = await options.takeExecution?.();
-            signal.throwIfAborted();
-            if (update) {
-              checkConnection(update.connection);
-              includeDraft = stage === 'final';
-              restart('executor');
-              throw stopReason(signal);
-            }
+          if (allowSwitch && !waitingForReceipt()) await checkExecution(stage);
+        },
+        async waitForRetry(wait) {
+          let checking;
+          const unsubscribeExecution = options.subscribeExecution?.(() => {
+            if (checking || signal.aborted) return;
+            checking = Promise.resolve().then(() => {
+              signal.throwIfAborted();
+              return checkExecution('retry');
+            }).catch(error => {
+              if (!signal.aborted) interrupt.abort(error);
+            }).finally(() => { checking = null; });
+          });
+          try { await wait(); }
+          finally {
+            unsubscribeExecution?.();
+            // A switch accepted during backoff must settle before another send.
+            await checking;
           }
+          signal.throwIfAborted();
         },
         capture(value) { snapshot = value; },
       };
       const unsubscribe = options.subscribeSteering?.(() => queueMicrotask(() => {
-        if (phase !== 'model' || signal.aborted) return;
+        if (phase !== 'model' || signal.aborted || waitingForReceipt()) return;
         try { if (takeInputs()) restart('steering'); }
         catch (error) { interrupt.abort(error); }
       }));
       try {
         const result = await runSegment({ ...options, connection, messages, initialText: text, signal, runtime, control,
+          onContext: publishConfirmedContext,
           resumeCompletedEffects: options.resumeCompletedEffects || handedOff,
           onNativeCompaction: options.onNativeCompaction ? event => options.onNativeCompaction({ ...event, handedOff }) : undefined,
           maxRounds: limit === undefined ? undefined : limit - rounds,
@@ -103,11 +136,7 @@ async function runControlledTask(runSegment, options) {
         return { ...result, operations: operations + result.operations, rounds: rounds + result.rounds, usage: addUsage(usage, result.usage) };
       } catch (error) {
         if (error?.code !== RESTART && receipts.size) {
-          const retained = structuredClone(snapshot?.checkpoint || bound?.view().checkpoint || messages);
-          for (const entry of [...receipts.values()].sort((a, b) => b.index - a.index)) {
-            if (JSON.stringify(retained[entry.index]) === JSON.stringify(entry.message)) retained.splice(entry.index, 1);
-          }
-          await options.onContext?.(retained);
+          await publishConfirmedContext(structuredClone(snapshot?.checkpoint || bound?.view().checkpoint || messages));
         }
         if (options.signal?.aborted) throw stopReason(options.signal);
         if (error?.code !== RESTART || !reason || !snapshot) throw error;
@@ -122,7 +151,7 @@ async function runControlledTask(runSegment, options) {
         if (includeDraft && draft) messages.push({ role: 'assistant', content: draft });
         if (reason === 'steering') {
           for (const item of steering) {
-            if (item.id) receipts.set(item.id, { index: messages.length, message: item.message });
+            if (item.id) receipts.set(item.id, { message: item.message });
             messages.push(item.message);
           }
         } else {
@@ -138,12 +167,13 @@ async function runControlledTask(runSegment, options) {
         }
         runtime.loopGuard?.protectSuccessfulEffects();
         handedOff = true;
-        await options.onContext?.(structuredClone(messages));
+        await publishConfirmedContext(structuredClone(messages));
         options.onPartialText?.('');
       } finally { unsubscribe?.(); }
     }
   } finally {
-    for (const [id] of receipts) emit({ type: 'steering-deferred', steeringId: id });
+    for (const [id, entry] of receipts) emit({ type: entry.rejected ? 'steering-rejected'
+      : entry.attempted ? 'steering-unknown' : 'steering-deferred', steeringId: id });
   }
 }
 

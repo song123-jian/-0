@@ -96,6 +96,14 @@ test('repair targets a failed account after history is reopened, without offerin
   assert.equal(normalizeLibrary([{ ...failure, modelServiceId: 'invalid id' }]).conversations[0].messages[0].modelServiceId, undefined);
 });
 
+test('repair handles confirmed configuration failures and leaves temporary or unknown service errors for continuation', () => {
+  const message = { role: 'assistant', error: '模型请求失败（HTTP 502）', resumable: true };
+  const withStage = failureStage => ({ ...message, turnExecution: { usage: { failure: { failureStage } } } });
+  for (const stage of ['credentials', 'endpoint', 'proxy', 'connection', 'response-format']) assert.equal(repairableError(withStage(stage)), true, stage);
+  for (const stage of ['unknown-delivery', 'response-service', 'quota', 'rate-limit', 'stream-interrupted']) assert.equal(repairableError(withStage(stage)), false, stage);
+  assert.equal(repairableError(message), false);
+});
+
 test('setting a previously disabled connection as default re-enables it and resets rejected effort only on request', () => {
   const saved = current();
   saved.subagentReasoningEffort = 'high';

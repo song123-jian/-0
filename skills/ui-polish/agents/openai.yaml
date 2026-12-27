@@ -1,0 +1,4 @@
+interface:
+  default_prompt: "请使用 $ui-polish，改善已有界面的层级、间距、对齐与状态一致性，按位置给出变化和依据，标明已实测的设备与状态。"
+  short_description: "围绕首要操作改善对齐、间距、层级和反馈，验证焦点与窄屏体验"
+  display_name: "界面细节打磨"

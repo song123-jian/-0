@@ -1,0 +1,4 @@
+interface:
+  display_name: "通知与公告"
+  short_description: "整理通知对象、生效时间、办理步骤和例外，核对附件与日期"
+  default_prompt: "请使用 $official-notice，根据已确认事项起草通知、公告或内部备忘，给出可审阅正文和缺项。"

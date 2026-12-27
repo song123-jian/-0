@@ -1,0 +1,4 @@
+interface:
+  display_name: "Android 构建环境核对"
+  short_description: "核实本地 Android 构建工具的可用版本与项目要求"
+  default_prompt: "请使用 $android-toolchain-check，核实本地 Android 构建工具的可用版本与项目要求，按所需版本与实测版本列出差异。"

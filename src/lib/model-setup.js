@@ -89,8 +89,10 @@ export function prepareSetup(saved, form) {
 }
 
 export function repairableError(message) {
-  return Boolean(message?.role === 'assistant' && message.error && !message.cancelled && !message.pending &&
-    (['credentials', 'rate-limit', 'endpoint', 'proxy', 'connection', 'unknown-delivery'].includes(message.turnExecution?.usage?.failure?.failureStage) || /HTTP\s*(?:40[01345]|408|429|5\d\d)\b|api[ _-]?key|密钥|网关|服务地址|代理连接|网络连接|模型网络请求失败|模型响应流提前中断|模型(?:连接|服务|请求|配置|接口|通道|列表)|模型.{0,24}(?:不存在|不可用|未配置|未找到)|请求超时|超时未收到|ECONN|ENOTFOUND|ETIMEDOUT|fetch failed|model_not_found|invalid_api_key/i.test(message.error)));
+  if (message?.role !== 'assistant' || !message.error || message.cancelled || message.pending) return false;
+  const stage = message.turnExecution?.usage?.failure?.failureStage;
+  if (stage && stage !== 'request') return ['credentials', 'endpoint', 'proxy', 'connection', 'response-format'].includes(stage);
+  return /HTTP\s*(?:401|403|404|407)\b|api[ _-]?key|密钥|服务地址|代理连接|模型(?:连接|配置|接口|通道|列表)|模型.{0,24}(?:不存在|未配置|未找到)|ECONNREFUSED|ENOTFOUND|model_not_found|invalid_api_key/i.test(message.error);
 }
 
 export function checkIdentity(config, mode) {

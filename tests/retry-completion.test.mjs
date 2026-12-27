@@ -5,6 +5,7 @@ import { messageContentParts } from '../src/lib/message-presentation.js';
 
 const require = createRequire(import.meta.url);
 const { runModelTask } = require('../electron/agent-runtime.cjs');
+const { createModelRecovery } = require('../electron/model-recovery.cjs');
 const { DEFAULT_CONNECTION, normalizeConnection } = require('../electron/model-connection.cjs');
 const { normalizeLibrary } = require('../electron/conversations.cjs');
 const connection = { endpoint: 'http://127.0.0.1/v1/chat/completions', model: 'fixture', apiKey: 'fixture', retryLimit: 6 };
@@ -44,19 +45,37 @@ test('legacy low-level calls honor direct retry budgets for HTTP 503', async () 
   }
 });
 
-test('saved desktop connections enforce at most five recoveries after the initial HTTP 503', async () => {
-  assert.equal(normalizeConnection(DEFAULT_CONNECTION).retryLimit, 5);
-  for (let limit = 0; limit <= 5; limit++) assert.equal(normalizeConnection({ ...DEFAULT_CONNECTION, retryLimit: limit }).retryLimit, limit);
-  assert.equal(normalizeConnection({ ...DEFAULT_CONNECTION, retryLimit: 6 }).retryLimit, 5);
-  assert.equal(normalizeConnection({ ...DEFAULT_CONNECTION, retryLimit: 999 }).retryLimit, 5);
+test('desktop default is nine recoveries and explicitly accepts zero through ten', async () => {
+  assert.equal(normalizeConnection(DEFAULT_CONNECTION).retryLimit, 9);
+  for (let limit = 0; limit <= 10; limit++) assert.equal(normalizeConnection({ ...DEFAULT_CONNECTION, retryLimit: limit }).retryLimit, limit);
+  assert.equal(normalizeConnection({ ...DEFAULT_CONNECTION, retryLimit: 11 }).retryLimit, 10);
+  assert.equal(normalizeConnection({ ...DEFAULT_CONNECTION, retryLimit: 999 }).retryLimit, 10);
 
-  const { retryLimit } = normalizeConnection({ ...DEFAULT_CONNECTION, retryLimit: 6 });
+  for (const [retryLimit, expected] of [[9, 10], [10, 11]]) {
+    const recovery = createModelRecovery({ retryLimit, sleep: async () => {} });
+    const events = [];
+    let calls = 0;
+    await assert.rejects(task({ connection: { ...connection, retryLimit, recovery }, emit: event => events.push(event), fetchImpl: async () => {
+      calls++;
+      return Response.json({ error: { code: 'server_is_overloaded' } }, { status: 503 });
+    } }), error => error.resumable && error.message.includes(retryLimit + '/' + retryLimit));
+    assert.equal(calls, expected);
+    assert.equal(recovery.snapshot().retriesStarted, retryLimit);
+    const last = events.filter(event => event.type === 'request-metrics').at(-1);
+    assert.deepEqual([last.serviceErrorCode, last.requestResult, last.recoveryStopReason], ['server_is_overloaded', 'rejected', 'budget-exhausted']);
+  }
+});
+
+test('shared desktop recovery keeps an unclassified HTTP 503 to one request', async () => {
+  const recovery = createModelRecovery({ sleep: async () => assert.fail('bare 503 cannot enter backoff') });
+  const events = [];
   let calls = 0;
-  await assert.rejects(task({ connection: { ...connection, retryLimit }, fetchImpl: async () => {
-    calls++;
-    return new Response('', { status: 503 });
-  } }), /HTTP 503/);
-  assert.equal(calls, 6);
+  await assert.rejects(task({ connection: { ...connection, retryLimit: 9, recovery }, emit: event => events.push(event), fetchImpl: async () => {
+    calls++; return new Response('', { status: 503 });
+  } }), error => error.resumable && /请求结果未确认/.test(error.message));
+  assert.equal(calls, 1);
+  assert.equal(recovery.snapshot().retriesStarted, 0);
+  assert.equal(events.find(event => event.type === 'request-metrics').recoveryStopReason, 'retry-unsafe');
 });
 
 test('authentication, other statuses, and unidentified or invalid responses never retry', async () => {

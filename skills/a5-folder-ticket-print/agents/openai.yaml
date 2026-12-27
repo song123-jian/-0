@@ -1,0 +1,4 @@
+interface:
+  display_name: "A5 票据批量打印"
+  short_description: "对已指定 Windows 文件夹中的 PDF 生成 A5 打印清单或执行获授权的打印"
+  default_prompt: "请使用 $a5-folder-ticket-print，对已指定 Windows 文件夹中的 PDF 生成 A5 打印清单或执行获授权的打印，分别记录计划份数、提交数、队列观测和实物确认。"

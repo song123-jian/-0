@@ -1,5 +1,6 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
+import { createHash, randomUUID } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { MAX_QUEUED_MESSAGES, queueText, createQueuedMessage, changeQueuedMessages, conversationDisplayMessages, canImplementPlan } from '../src/lib/conversation-workflow.js';
 import { forkChatRecord, forkChatAtMessage } from '../src/lib/conversation-actions.js';
@@ -7,6 +8,7 @@ import { inferWorkMode } from '../src/lib/work-mode-inference.js';
 import { createReplyReference, resolveReplyReference } from '../src/lib/conversation-reply.js';
 const require = createRequire(import.meta.url);
 const { normalizeLibrary } = require('../electron/conversations.cjs');
+const { checkpointReplyReference } = require('../electron/chat-continuation.cjs');
 const selection = { mode: 'plan', modelMode: 'advisor', model: 'model-three', reasoningEffort: 'high', executionEnabled: false, scopeProjectId: 'project-one', workspaceRoot: 'D:\\project-one' };
 const plan = () => ({ id: 'chat', title: '规划', draft: '保留草稿', messages: [{ id: 'user', role: 'user', content: '先做计划', mode: 'plan' }, { id: 'assistant', role: 'assistant', content: '先检查，再修改和验证。', mode: 'plan' }] });
 
@@ -115,6 +117,22 @@ test('reply target survives saving and branches remap its message reference', ()
   assert.equal(fork.messages[2].replyTo.excerpt, reference.excerpt);
 });
 
+test('reopening a long quoted proposal retains the original checkpoint identity', () => {
+  const chat = plan();
+  chat.messages[1].content = `${'请'.repeat(179)} 补齐步骤`;
+  const sent = createReplyReference(chat.messages[1]);
+  chat.messages.push({ id: 'approval', role: 'user', content: '确认按上述方案实施。', replyTo: sent });
+  const saved = normalizeLibrary({ conversations: [chat] }).conversations[0];
+  const reopened = saved.messages.at(-1).replyTo;
+  assert.equal(sent.excerpt.length, 180);
+  assert.equal(reopened.excerpt.length, 179);
+  assert.deepEqual(checkpointReplyReference(reopened, saved.messages), sent);
+  const altered = { ...reopened, excerpt: '另一段引用' };
+  assert.equal(checkpointReplyReference(altered, saved.messages), altered);
+  const unrelated = { ...reopened, messageId: 'unrelated' };
+  assert.equal(checkpointReplyReference(unrelated, saved.messages), unrelated);
+});
+
 test('only the latest successful completed plan offers implementation, including legacy plan answers', () => {
   const chat = plan();
   assert.equal(canImplementPlan(chat, 'assistant'), true);
@@ -129,4 +147,64 @@ test('only the latest successful completed plan offers implementation, including
   const answer = plan(); answer.messages.forEach(message => { message.mode = 'answer'; });
   assert.equal(canImplementPlan(answer, 'assistant'), false);
   assert.equal(canImplementPlan(plan(), 'missing'), false);
+});
+
+test('ordinary turns retain their source and scoped terminal evidence without requiring a plan', () => {
+  const { createTaskRecord, normalizeTaskRecord } = require('../electron/task-record.cjs');
+  const turnId = randomUUID();
+  const source = { id: turnId + '-user', content: '保留原始要求和中文回执' };
+  const operations = [
+    { id: 'read-1', taskId: turnId, name: 'read_file', status: 'succeeded' },
+    { id: 'other', taskId: randomUUID(), name: 'read_file', status: 'succeeded' },
+  ];
+  const verification = [
+    { id: 'verified', taskId: turnId, status: 'passed', versionStable: true, exitCode: 0 },
+    { id: 'unbound', taskId: turnId, status: 'passed', versionStable: false, exitCode: 0 },
+  ];
+  const saved = createTaskRecord({ source, operations, verification, execution: { turnId },
+    terminal: { type: 'complete', delivery: { kind: 'artifact', status: 'partial' } } });
+  assert.equal(saved.requirement.messageId, source.id);
+  assert.equal(saved.requirement.version, createHash('sha256').update(source.content).digest('hex'));
+  assert.deepEqual(saved.plan.steps, []);
+  assert.deepEqual(saved.tools.map(row => row.id), ['read-1']);
+  assert.deepEqual(saved.verification.map(row => row.status), ['passed', 'unverified']);
+  assert.equal(saved.delivery.status, 'partial');
+  assert.deepEqual(normalizeTaskRecord(JSON.parse(JSON.stringify(saved)), turnId), saved);
+  assert.equal(normalizeTaskRecord(saved, randomUUID()), null);
+});
+
+test('long task records keep the newest evidence and disclose every clipped range', () => {
+  const { createTaskRecord, normalizeTaskRecord } = require('../electron/task-record.cjs');
+  const turnId = randomUUID();
+  const operations = Array.from({ length: 105 }, (_, index) => ({ id: `tool-${index}`, taskId: turnId,
+    name: 'read_file', status: 'succeeded' }));
+  const verification = Array.from({ length: 103 }, (_, index) => ({ id: `verify-${index}`, taskId: turnId,
+    status: 'passed', versionStable: true, exitCode: 0, ...(index === 102 && { reports: [{ entry: 'Scodex.exe', version: '1.3.239.0',
+      passed: true, checks: 2, sha256: 'a'.repeat(64), entrySha256: 'a'.repeat(64), checkResults: { starts: true, settings: true },
+      files: [{ path: 'Scodex.exe', sha256: 'a'.repeat(64) }] }] }) }));
+  const steps = Array.from({ length: 13 }, (_, index) => ({ id: `step-${index + 1}`, text: `步骤 ${index + 1}`, status: 'pending' }));
+  const saved = createTaskRecord({ operations, verification, execution: { turnId }, terminal: { type: 'complete' },
+    progress: { taskId: turnId, steps } });
+  assert.equal(saved.tools.length, 100);
+  assert.equal(saved.verification.length, 100);
+  assert.equal(saved.plan.steps.length, 12);
+  assert.deepEqual(saved.omitted, { tools: 5, verification: 3, planSteps: 1, executionSteps: 0 });
+  assert.deepEqual(saved.verification.at(-1).reports[0], { entry: 'Scodex.exe', version: '1.3.239.0', passed: true,
+    checks: 2, sha256: 'a'.repeat(64), entrySha256: 'a'.repeat(64), checkResults: { starts: true, settings: true },
+    files: [{ path: 'Scodex.exe', sha256: 'a'.repeat(64) }] });
+  assert.deepEqual(normalizeTaskRecord(saved, turnId).omitted, saved.omitted);
+});
+
+test('long-running verification append counts entries evicted by the live history cap', () => {
+  const { appendVerificationEvidence } = require('../electron/task-record.cjs');
+  let records = [], omitted = 0;
+  for (let index = 0; index < 105; index++) {
+    const next = appendVerificationEvidence(records, { id: `verify-${index}` }, omitted);
+    records = next.records;
+    omitted = next.omitted;
+  }
+  assert.equal(records.length, 100);
+  assert.equal(records[0].id, 'verify-5');
+  assert.equal(records.at(-1).id, 'verify-104');
+  assert.equal(omitted, 5);
 });

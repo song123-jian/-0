@@ -20,8 +20,9 @@ test('external endpoints require exact local HTTP port and reject credentials, p
   const plan=createExternalBrowserTools({enabled:()=>true,endpoint:()=> 'http://127.0.0.1:9222',fullAccess:()=>true,readOnly:true,cdpEnabled:()=>true});
   assert.equal(plan.definitions.some(t=>t.function.name==='external_browser_cdp'),false);assert.equal(plan.definitions.some(t=>t.function.name==='external_browser_snapshot'),true);
 });
-test('reference typography migrates the old standard once and preserves later user choices',()=>{
-  const p=normalizePreferences({fontSize:16});assert.equal(p.fontSize,14);assert.equal(p.referenceLayoutVersion,1);
-  assert.equal(normalizePreferences({...p,fontSize:16}).fontSize,16);assert.equal(normalizePreferences({fontSize:20}).fontSize,20);
+test('typography v2 migrates legacy size choices once and preserves later user choices',()=>{
+  const p=normalizePreferences({fontSize:20,chatInputFontSize:12,chatOutputFontSize:18,codeFontSize:22});
+  assert.equal(p.fontSize,16);assert.equal(p.chatInputFontSize,16);assert.equal(p.chatOutputFontSize,16);assert.equal(p.codeFontSize,null);assert.equal(p.typographyVersion,2);
+  assert.equal(normalizePreferences({...p,fontSize:18}).fontSize,18);assert.equal(normalizePreferences({typographyVersion:2,fontSize:20}).fontSize,20);
   assert.equal(normalizePreferences({browserExternalEndpoint:'http://127.0.0.1:9222'}).browserExternalEndpoint,'http://127.0.0.1:9222');
 });

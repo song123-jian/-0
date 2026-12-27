@@ -1,0 +1,3 @@
+interface:
+  display_name: "Windows Local App Release"
+  short_description: "Safely update local Windows desktop apps"

@@ -1,0 +1,4 @@
+interface:
+  display_name: "Android 加密设计资料核对"
+  short_description: "对照数据用途、保存阶段与策略版本，整理加密设计说明和缺少的材料"
+  default_prompt: "请使用 $android-crypto-parameter-audit，核对自有应用设计文档中的数据分类和加密策略说明，交付不含密钥和个人数据的设计说明对照表。"

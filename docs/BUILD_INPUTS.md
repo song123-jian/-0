@@ -13,6 +13,8 @@
 
 正式候选构建使用上述 npm 入口，避免直接运行打包器跳过桌面回归。各发行脚本先跑 `npm run test:release`，包含模块测试和隔离桌面技能／目录附件回归；公开便携入口在打包后用同一套回归实跑候选 EXE。桌面检查使用隔离资料、真实 Electron 和本机回环模型，不发起线上模型请求。独立复测可用 `npm run test:desktop:skill-folder -- <候选 EXE 绝对路径>`。
 
+仍引用 `tests/codex-package-tui-shortcuts.cjs` 的 14 个旧 CLI/TUI 脚本属于历史验收，保留供查阅。当前 `test:release` 和应用打包均不调用这些脚本。旧配套和当时使用的 CLI 未包含在当前检出中，未经补齐和实测，不能用这些脚本证明现有版本通过了对应的 TUI 功能验收。当前检查范围见 [上线审查测试交接](TEST_HANDOFF.md#launch-audit-steps-1-2)。
+
 Windows x64 默认配置、离线安装包和公开便携包共用 `afterPack` 发行完整性门禁。应用目录组装完成、最终 EXE 封装前，门禁检查应用 EXE、`icudtl.dat`、`resources.pak`、`locales/en-US.pak`、`resources/app.asar` 的版本和 main 入口，并按 ASAR 清单核对 `app.asar.unpacked` 中所有解包文件的存在及大小，同时确认 Windows x64 Canvas 原生 `.node` 模块。任何一项缺失或不符都会中止打包，阻止不完整的应用目录进入发行件。更新时应从完整构建输出发布，不要只手工复制 `app.asar` 或主 EXE。
 
 公开便携包使用系统 Git。应用没有找到可用 Git 时，用户可以自行安装 Git for Windows 后重新打开。MinGit 不在公开便携包或源码树中；只在需要内置 Git 的离线打包时运行 `node scripts/download-workspace-tools.cjs`，按固定版本和 SHA-256 恢复归档。

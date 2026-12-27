@@ -11,6 +11,9 @@ const codeThemes = require('./code-themes.json');
 const { knownPreset, NEUTRAL_ACCENT, windowBackdropChoices } = require('./appearance-theme.mjs');
 const { normalizeFontChoice } = require('./font-choice.mjs');
 const FONT_FAMILIES = require('./font-families.json').map(([value]) => value);
+const TYPOGRAPHY_VERSION = 2;
+const APPEARANCE_VERSION = 2;
+const LEGACY_DEFAULT_ACCENT = '#176C5B';
 const appearancePreset = value => value === 'scodex' || knownPreset(value) ? value : null;
 const windowBackdrop = value => windowBackdropChoices.includes(value) ? value : null;
 const codeTheme = value => typeof value === 'string' && (value === 'default' || Object.hasOwn(codeThemes, value)) ? value : null;
@@ -76,6 +79,20 @@ function normalizeThemePalettes(value) {
     }];
   }));
 }
+
+function shouldMigrateDefaultAppearance(value, selectedPreset) {
+  if (selectedPreset !== 'chatgpt') return false;
+  if (normalizePresetColors(value.appearancePresetColors)) return false;
+  if (color(value.backgroundColor) || color(value.foregroundColor)) return false;
+  if (value.accentColor !== undefined && value.accentColor !== null
+    && value.accentColor !== LEGACY_DEFAULT_ACCENT) return false;
+  return !['light', 'dark'].some(mode => {
+    const palette = value.themePalettes?.[mode];
+    return palette && (palette.appearancePreset != null
+      || normalizePresetColors(palette.appearancePresetColors)
+      || ['accentColor', 'backgroundColor', 'foregroundColor', 'contrast'].some(key => palette[key] != null));
+  });
+}
 const DESKTOP_APP_IDS = ['chrome', 'edge', 'excel', 'word'];
 
 function boundedStrings(value, maxItems, maxLength) {
@@ -110,6 +127,11 @@ function normalizeSiteRules(value) {
 
 function normalizePreferences(value = {}) {
   if (!value || typeof value !== 'object' || Array.isArray(value)) value = {};
+  const typographyVersion = Number.isInteger(value.typographyVersion) && value.typographyVersion > 0 ? value.typographyVersion : 0;
+  const migrateTypography = typographyVersion < TYPOGRAPHY_VERSION;
+  const appearanceVersion = Number.isInteger(value.appearanceVersion) && value.appearanceVersion > 0 ? value.appearanceVersion : 0;
+  const selectedPreset = savedAppearancePreset(value);
+  const migrateDefaultAppearance = appearanceVersion < APPEARANCE_VERSION && shouldMigrateDefaultAppearance(value, selectedPreset);
   const notifyOnComplete = value.notifyOnComplete === undefined ? true : Boolean(value.notifyOnComplete);
   const dismissedWorkflowGuides = Array.isArray(value.dismissedWorkflowGuides) ? value.dismissedWorkflowGuides : [];
   return {
@@ -120,21 +142,24 @@ function normalizePreferences(value = {}) {
     browserPanelOpen: value.browserPanelOpen === undefined ? false : Boolean(value.browserPanelOpen),
     browserPanelExpanded: Boolean(value.browserPanelExpanded),
     referenceLayoutVersion: 1,
-    fontSize: Number.isInteger(value.fontSize) && value.fontSize >= uiFontSizeRange.min && value.fontSize <= uiFontSizeRange.max
+    typographyVersion: Math.max(TYPOGRAPHY_VERSION, typographyVersion),
+    appearanceVersion: Math.max(APPEARANCE_VERSION, appearanceVersion),
+    fontSize: migrateTypography ? APPEARANCE_DEFAULTS.fontSize : Number.isInteger(value.fontSize) && value.fontSize >= uiFontSizeRange.min && value.fontSize <= uiFontSizeRange.max
       && (value.referenceLayoutVersion === 1 || [18, 20].includes(value.fontSize))
       ? value.fontSize : APPEARANCE_DEFAULTS.fontSize,
-    chatInputFontSize: Number.isInteger(value.chatInputFontSize) && value.chatInputFontSize >= 12 && value.chatInputFontSize <= 20 ? value.chatInputFontSize : 13,
-    chatOutputFontSize: Number.isInteger(value.chatOutputFontSize) && value.chatOutputFontSize >= 12 && value.chatOutputFontSize <= 20 ? value.chatOutputFontSize : 14,
+    chatInputFontSize: migrateTypography ? APPEARANCE_DEFAULTS.chatInputFontSize : Number.isInteger(value.chatInputFontSize) && value.chatInputFontSize >= 12 && value.chatInputFontSize <= 20 ? value.chatInputFontSize : APPEARANCE_DEFAULTS.chatInputFontSize,
+    chatOutputFontSize: migrateTypography ? APPEARANCE_DEFAULTS.chatOutputFontSize : Number.isInteger(value.chatOutputFontSize) && value.chatOutputFontSize >= 12 && value.chatOutputFontSize <= 20 ? value.chatOutputFontSize : APPEARANCE_DEFAULTS.chatOutputFontSize,
     contextAccess: value.contextAccess === 'chat-only' ? 'chat-only' : 'manual',
     themeMode: ['system', 'light', 'dark'].includes(value.themeMode) ? value.themeMode : 'system',
     themeStyle: value.themeStyle === 'high-contrast' ? 'high-contrast' : 'standard',
-    appearancePreset: savedAppearancePreset(value) ?? APPEARANCE_DEFAULTS.appearancePreset,
+    appearancePreset: migrateDefaultAppearance ? APPEARANCE_DEFAULTS.appearancePreset : selectedPreset ?? APPEARANCE_DEFAULTS.appearancePreset,
     appearancePresetColors: normalizePresetColors(value.appearancePresetColors),
     appearancePresetFonts: normalizePresetFonts(value.appearancePresetFonts),
     windowBackdrop: windowBackdrop(value.windowBackdrop) ?? APPEARANCE_DEFAULTS.windowBackdrop,
     appearanceAdvancedOpen: value.appearanceAdvancedOpen !== false,
     reduceMotion: value.reduceMotion === 'on' || value.reduceMotion === 'off' ? value.reduceMotion : 'system',
-    accentColor: accent(value.accentColor) || APPEARANCE_DEFAULTS.accentColor,
+    accentColor: migrateDefaultAppearance || (value.accentColor === LEGACY_DEFAULT_ACCENT && appearanceVersion < APPEARANCE_VERSION)
+      ? APPEARANCE_DEFAULTS.accentColor : accent(value.accentColor) || APPEARANCE_DEFAULTS.accentColor,
     backgroundColor: color(value.backgroundColor),
     foregroundColor: color(value.foregroundColor),
     separateThemePalettes: value.separateThemePalettes === true,
@@ -146,7 +171,7 @@ function normalizePreferences(value = {}) {
     codeTheme: codeTheme(value.codeTheme) ?? APPEARANCE_DEFAULTS.codeTheme,
     codeFontFamily: normalizeFontChoice('codeFontFamily', value.codeFontFamily) ?? APPEARANCE_DEFAULTS.codeFontFamily,
     codeFontVariant: fontVariant(value.codeFontVariant) ?? APPEARANCE_DEFAULTS.codeFontVariant,
-    codeFontSize: codeSizes.includes(value.codeFontSize) ? value.codeFontSize : null,
+    codeFontSize: migrateTypography ? APPEARANCE_DEFAULTS.codeFontSize : codeSizes.includes(value.codeFontSize) ? value.codeFontSize : APPEARANCE_DEFAULTS.codeFontSize,
     translucentSidebar: value.translucentSidebar === true,
     contrast: contrast(value.contrast) ?? APPEARANCE_DEFAULTS.contrast,
     diffIndicators: value.diffIndicators === true,

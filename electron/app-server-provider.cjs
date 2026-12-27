@@ -4,12 +4,12 @@ const { apiProtocol, sendModelRequest } = require('./model-api-channel.cjs');
 const { isDeepStrictEqual } = require('node:util');
 const { readCompletion, structuredReply, jsonToolProtocolInstruction, jsonToolWireMessages, serviceErrorDetail, isAuthenticationFailure } = require('./agent-runtime.cjs');
 const { rejectsNativeTools } = require('./model-adapter.cjs');
-const { abortable, createModelWatchdog, modelRequestTimeouts, modelTimeout, stopReason } = require('./model-execution-policy.cjs');
+const { abortable, createModelWatchdog, modelRequestTimeouts, createModelRequestDeadlines, stopReason } = require('./model-execution-policy.cjs');
 const { rejectedReasoningSample } = require('./model-reasoning-probe.cjs');
 const { TOOL_IMAGE_EVIDENCE } = require('./chat-images.cjs');
-const { ModelReadError, invalidModelResponse, safeServiceError } = require('./model-read-error.cjs');
+const { ModelReadError, invalidModelResponse, modelServiceRecovery, serviceRetryAfter } = require('./model-read-error.cjs');
 const { networkFailure } = require('./model-network-errors.cjs');
-const { modelFailureStage, modelRequestResult, confirmedNotSent, streamInterrupted, recoveryStop, streamRecoveryMessage,
+const { modelFailureStage, modelRequestResult, confirmedNotSent, streamInterrupted, recoveryStop, recoveryNotice, streamRecoveryMessage,
   parseRetryAfter } = require('./model-recovery.cjs');
 
 const MAX_BYTES = 4 * 1024 * 1024;
@@ -17,27 +17,29 @@ const MAX_TOOL_IMAGE_BYTES = 16 * 1024 * 1024;
 const loopback = new Set(['127.0.0.1', 'localhost', '[::1]']);
 
 class ModelResponseError extends Error {
-  constructor(message, { httpStatus, code, reasoningSample, discardDraft } = {}) {
+  constructor(message, { httpStatus, code, reasoningSample, discardDraft, resumable } = {}) {
     super(message);
     this.httpStatus = httpStatus;
     this.code = code;
     this.reasoningSample = reasoningSample;
     this.discardDraft = discardDraft;
-    this.resumable = Number(httpStatus) >= 500 || httpStatus === 429
-      || ['APP_SERVER_STREAM_INTERRUPTED', 'APP_SERVER_UPSTREAM_ERROR', 'APP_SERVER_NETWORK'].includes(code);
+    this.resumable = resumable ?? (Number(httpStatus) >= 500 || httpStatus === 429
+      || ['APP_SERVER_STREAM_INTERRUPTED', 'APP_SERVER_UPSTREAM_ERROR', 'APP_SERVER_NETWORK'].includes(code));
     if (this.resumable && !/继续/u.test(this.message)) this.message += ' 已完成的操作保留；结果未确认，请点击“继续”核对，不会自动重发。';
   }
+}
+
+function publicServiceMessage(httpStatus, code) {
+  const detail = code === 'server_is_overloaded' || code === 'flex_unavailable' ? '模型服务暂时没有可用容量。'
+    : ['insufficient_quota', 'usage_not_included', 'usage_limit_reached', 'billing_hard_limit_reached'].includes(code) ? '请核对服务额度或套餐。' : '';
+  return 'App Server: 模型服务返回错误（HTTP ' + httpStatus + '）。' + detail;
 }
 
 function publicReadError(kind, httpStatus, serviceCode) {
   if (kind === 'format') return new ModelResponseError('App Server: 模型响应格式无效。请检查“模型与连接”所选的 API 通道。已完成的操作已保留。',
     { httpStatus, code: 'APP_SERVER_RESPONSE_FORMAT', discardDraft: true });
-  if (kind === 'service') {
-    const detail = serviceCode === 'server_is_overloaded' ? '模型已达服务容量，请换一个模型或稍后重试。'
-      : ['insufficient_quota', 'usage_not_included', 'usage_limit_reached'].includes(serviceCode) ? '请核对服务额度或套餐。' : '';
-    return new ModelResponseError('App Server: 模型服务返回错误（HTTP ' + httpStatus + '）。' + detail + '已完成的操作已保留。',
-      { httpStatus, code: 'APP_SERVER_UPSTREAM_ERROR', discardDraft: true });
-  }
+  if (kind === 'service') return new ModelResponseError(publicServiceMessage(httpStatus, serviceCode),
+    { httpStatus, code: 'APP_SERVER_UPSTREAM_ERROR', discardDraft: true });
   return new ModelResponseError('App Server: 模型网络连接或响应流中断。已完成的操作已保留，可发送“继续”接续。',
     { httpStatus, code: 'APP_SERVER_STREAM_INTERRUPTED', discardDraft: true });
 }
@@ -213,35 +215,21 @@ function boundedBody(response) {
 
 // Pass HTTP retry/context decisions to Codex, but never relay an upstream
 // error body or credential to the local session. Read only structured codes.
-async function codexHttpError(response) {
-  const reader = response.body?.getReader();
-  let service = {}, total = 0;
-  try {
-    if (reader && [400, 402, 403, 413, 422, 429].includes(response.status)) {
-      const chunks = [];
-      for (;;) {
-        const { done, value } = await reader.read();
-        if (done) {
-          const parsed = JSON.parse(Buffer.concat(chunks));
-          service = safeServiceError(parsed?.error || parsed);
-          break;
-        }
-        total += value.byteLength;
-        if (total > 65536) break;
-        chunks.push(value);
-      }
-    }
-  } catch { /* The status is still meaningful without a structured body. */ }
-  finally { void reader?.cancel().catch(() => {}); }
+const httpFailureMessage = status => status === 403 ? '模型服务拒绝了本次请求（HTTP 403）。请检查模型访问权限和服务方限制。'
+  : `App Server: 模型服务请求失败（HTTP ${status}）。`;
+
+async function codexHttpError(response, apiKey, options) {
+  let service = {};
+  const detail = await serviceErrorDetail(response, apiKey, { ...options, onService: value => { service = value; } });
   const retryAfter = response.headers.get('retry-after');
-  return { status: response.status, retryAfter, ...service, message: `App Server: 模型服务请求失败（HTTP ${response.status}）。` };
+  return { status: response.status, retryAfter, service, authentication: isAuthenticationFailure(detail), message: httpFailureMessage(response.status) };
 }
 
 async function startProviderBridge({ connection, fetchImpl, signal, system, authored, authoredBytes = 0, historicalAliases = new Map(),
-  tools, aliases, onContext = () => {}, beforeRequest = async () => {}, onAccepted = () => {}, onRequestEnd = () => {},
-  onFailure, emit, onProgress, maxRounds, continuousGoal = false, protocolState = {},
+  tools, aliases, onContext = () => {}, beforeRequest = async () => {}, onAccepted = () => {}, onRejected = () => {}, onRequestEnd = () => {},
+  onFailure, emit, onProgress, maxRounds, continuousGoal = false, protocolState = {}, hasUnconfirmedSteering = () => false,
   native, compactOnly, nativeGoal, onNativeCompaction = () => {}, onNativeCompactionSkipped = () => {}, onRetry = () => {},
-  onDraftDelta = () => {}, onDraftDiscard = () => {} }) {
+  onDraftDelta = () => {}, onDraftDiscard = () => {}, waitForRetry = wait => wait() }) {
   checkConnection(connection);
   const { endpoint, apiKey, model, reasoning_effort, maxOutputTokens, reportUsage, temperature } = connection;
   const token = randomUUID().replaceAll('-', '') + randomUUID().replaceAll('-', '');
@@ -372,13 +360,25 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
     const local = new AbortController();
     let upstreamStream;
     const upstreamSignal = AbortSignal.any([signal, local.signal]);
-    let watch = createModelWatchdog(upstreamSignal);
+    let watch = createModelWatchdog(upstreamSignal), deadlines;
+    const streamingRequest = apiProtocol(connection.apiProtocol || 'chat') === 'chat';
     const disconnect = () => { if (!res.writableEnded) local.abort(); };
     res.once('close', disconnect);
     let since, callId, protocolOnWire, transport, transportFallback, retryAttempt = false, attemptRecorded = false;
     const elapsed = () => Math.max(0, Math.round(performance.now() - since));
     let firstTokenMs, firstTextMs, firstToolCallMs, firstVisibleTextMs, firstByteMs, responseHeadersMs;
     let lastChunkMs, lastChunkAt, lastProgressMs, streamIncomplete, responseError, retryAfter, recoveryStopReason;
+    let serviceDecision, httpRejection, queuedRetry, circuitAttempt;
+    const finishFailover = outcome => {
+      const probe = circuitAttempt?.finish(outcome);
+      circuitAttempt = undefined;
+      if (!probe) return false;
+      const now = new Date().toISOString(), failed = probe.state === 'open';
+      emit({ type: 'operation', operation: { id: randomUUID(), name: 'model_failover_probe', title: '备用线路恢复探测',
+        status: failed ? 'failed' : 'succeeded', startedAt: now, endedAt: now,
+        detail: failed ? '探测失败，重新进入冷却。' : `有效响应 ${probe.successes}/${probe.required}。` } });
+      return failed;
+    };
     let httpStatus, stepUsage, status = 'failed', networkErrorCode, requestKind, delivery, awaitingUpstream = false;
     const beginAttempt = toolProtocol => {
       upstreamSignal.throwIfAborted();
@@ -390,32 +390,36 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
       transport = connection.proxyUrl ? 'proxy' : ''; transportFallback = null;
       firstTokenMs = firstTextMs = firstToolCallMs = firstVisibleTextMs = firstByteMs = responseHeadersMs = null;
       lastChunkMs = lastChunkAt = lastProgressMs = httpStatus = stepUsage = networkErrorCode = null;
-      streamIncomplete = false; responseError = retryAfter = recoveryStopReason = delivery = undefined;
-      watch.arm('total', timeouts.totalMs, modelTimeout('MODEL_REQUEST_TOTAL_TIMEOUT', '模型请求达到总时限。'));
-      watch.arm('headers', timeouts.headersMs, modelTimeout('MODEL_HEADERS_TIMEOUT', '等待模型响应头超时。'));
+      streamIncomplete = false; responseError = retryAfter = recoveryStopReason = delivery = serviceDecision = httpRejection = undefined;
+      deadlines = createModelRequestDeadlines(watch, timeouts, { streaming: streamingRequest });
       if (previous && requestKind === 'model') emit({ type: 'phase', phase: 'waiting', round: protocolState.requests });
     };
     const recordAttempt = () => {
       if (!callId || attemptRecorded) return;
       attemptRecorded = true;
-      const failureStage = responseError || modelFailureStage({ status, httpStatus, networkErrorCode, transport,
+      const failureStage = (status === 'failed' && (responseError || serviceDecision?.stage)) || modelFailureStage({ status, httpStatus, networkErrorCode, transport,
         responseStarted: httpStatus !== null, streamIncomplete });
       emit({ type: 'request-metrics', ...recovery?.snapshot(), callId, retry: retryAttempt, model, serviceId: connection.serviceId,
         pricing: connection.pricing, requestKind, toolProtocol: protocolOnWire, status, durationMs: elapsed(), httpStatus,
         responseHeadersMs, responseHeadersReceived: httpStatus !== null, firstTokenMs, firstByteMs, firstTextMs, firstToolCallMs,
         firstVisibleTextMs, lastChunkMs, lastChunkAt, lastProgressMs, delivery, usage: stepUsage, networkErrorCode, transport, transportFallback,
-        reasoningEffort: reasoning_effort || '', retryAfter, failureStage, recoveryStopReason,
-        requestResult: modelRequestResult({ status, httpStatus, networkErrorCode, failureStage }) });
+        reasoningEffort: reasoning_effort || '', retryAfter, failureStage, recoveryStopReason, serviceErrorCode: serviceDecision?.code,
+        requestResult: status === 'failed' && serviceDecision?.retryCode ? 'rejected'
+          : modelRequestResult({ status, httpStatus, networkErrorCode, failureStage }) });
     };
     const claim = (kind, code) => !upstreamSignal.aborted && connection.retryLimit > 0 && recovery?.claim(kind, code);
+    const retryWaitLimited = () => !upstreamSignal.aborted && connection.retryLimit > 0 && recovery?.available() && recovery.retryAfterExceedsLimit(retryAfter);
     const recover = async () => {
       const ticket = recovery.snapshot();
       recordAttempt();
       watch.close();
-      await recovery.wait({ signal: upstreamSignal, emit, ticket, retryAfter });
+      await waitForRetry(() => recovery.wait({ signal: upstreamSignal, emit, ticket, retryAfter }));
+      queuedRetry = ticket;
     };
-    const renewChunk = () => watch.arm('chunk', timeouts.chunkMs, modelTimeout('MODEL_CHUNK_TIMEOUT', '等待模型响应数据超时。'));
-    const renewSse = (ms = timeouts.sseIdleMs) => watch.arm('sse', ms, modelTimeout('MODEL_SSE_IDLE', '等待模型流式内容超时。'));
+    const markChunk = () => {
+      lastChunkMs = elapsed(); lastChunkAt = new Date().toISOString(); firstByteMs ??= lastChunkMs;
+      deadlines.onChunk();
+    };
     try {
       const { messages, compacting } = await requestMessages(req);
       const requestProtocol = () => compacting ? 'none' : protocol;
@@ -444,35 +448,55 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
           const attemptSignal = watch.signal;
           awaitingUpstream = true;
           let response;
+          circuitAttempt = connection.beginFailoverAttempt?.();
+          if (circuitAttempt === null) {
+            recoveryStopReason = 'circuit-open';
+            throw new ModelResponseError('备用线路仍在冷却或已有探测，本轮未向该线路发送资料。', { resumable: true });
+          }
+          deadlines.begin();
           try {
-            response = await abortable(attemptSignal, () => sendModelRequest(connection, body, { fetchImpl, signal: attemptSignal,
-              onTransportAttempt: event => { if (!attemptSignal.aborted) transport = event.transport; },
-              onTransportFallback: event => { if (!attemptSignal.aborted) transportFallback = event; },
-              ...(recovery && { recovery,
-                mayRecover: () => !attemptSignal.aborted && connection.retryLimit > 0 && recovery.available(), onRecoveryPhase: emit }),
-              ...(codexTransport && { maxResponseBytes: Infinity }) }));
+            response = await abortable(attemptSignal, () => {
+              recovery?.startRetry(queuedRetry);
+              queuedRetry = undefined;
+              return sendModelRequest(connection, body, { fetchImpl, signal: attemptSignal,
+                onTransportAttempt: event => { if (!attemptSignal.aborted) transport = event.transport; },
+                onTransportFallback: event => { if (!attemptSignal.aborted) transportFallback = event; },
+                ...(recovery && { recovery, waitForRetry: async wait => { deadlines.suspend(); await waitForRetry(wait); deadlines.begin(); },
+                  mayRecover: () => !attemptSignal.aborted && connection.retryLimit > 0 && recovery.available(), onRecoveryPhase: emit }),
+                ...(codexTransport && { maxResponseBytes: Infinity }) });
+            });
           } catch (error) {
             if (attemptSignal.aborted) throw stopReason(attemptSignal);
             const failure = networkFailure(error);
             networkErrorCode = failure?.code || null;
-            if (!confirmedNotSent(networkErrorCode) || !claim('pre-send', networkErrorCode)) {
-              recoveryStopReason = confirmedNotSent(networkErrorCode) ? recoveryStop(recovery?.snapshot()) : 'retry-unsafe';
+            const preSend = confirmedNotSent(networkErrorCode);
+            const probeFailed = preSend && finishFailover('pre-send-failure');
+            if (!preSend || probeFailed || !claim('pre-send', networkErrorCode)) {
+              recoveryStopReason = probeFailed ? 'circuit-open' : preSend ? recoveryStop(connection.retryLimit > 0 ? recovery?.snapshot() : null) : 'retry-unsafe';
               throw error;
             }
             await recover();
             continue;
           }
           awaitingUpstream = false;
-          watch.clear('headers'); httpStatus = response.status; responseHeadersMs = elapsed();
-          if (response.status === 429) {
-            retryAfter = parseRetryAfter(response.headers.get('retry-after'));
-            if (claim('rejected', 'HTTP_429')) {
-              void response.body?.cancel().catch(() => {});
+          deadlines.onHeaders(response.ok && !/application\/json/i.test(response.headers.get('content-type') || ''));
+          httpStatus = response.status; responseHeadersMs = elapsed();
+          if (recovery && (response.status === 429 || response.status >= 500 && !hasUnconfirmedSteering())) {
+            httpRejection = await codexHttpError(response, apiKey, { signal: watch.signal, onChunk: markChunk });
+            serviceDecision = modelServiceRecovery(httpRejection.service, { httpStatus, authentication: httpRejection.authentication });
+            retryAfter = serviceRetryAfter(parseRetryAfter(httpRejection.retryAfter), httpRejection.service);
+            const code = serviceDecision.retryCode;
+            const unhealthy = code || response.status >= 500 && serviceDecision.stop !== 'non-retryable';
+            const probeFailed = unhealthy && finishFailover('response-failure');
+            const waitLimited = code && retryWaitLimited();
+            if (code && !probeFailed && !waitLimited && claim(code === 'HTTP_429' ? 'rejected' : 'service', code)) {
               await recover();
               continue;
             }
-            recoveryStopReason = recoveryStop(recovery?.snapshot());
-          } else if (recovery && response.status >= 500) recoveryStopReason = 'retry-unsafe';
+            recoveryStopReason = probeFailed ? 'circuit-open' : waitLimited ? 'wait-limit'
+              : code ? recoveryStop(connection.retryLimit > 0 ? recovery.snapshot() : null) : serviceDecision.stop;
+          }
+          if (recovery && [408, 429].includes(response.status)) recoveryStopReason ||= 'retry-unsafe';
           return response;
         }
       };
@@ -481,8 +505,7 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
           let response = await request();
           // A first-request HTTP rejection cannot have produced user text or a host tool effect.
           if (requestProtocol() === 'native' && [400, 422].includes(response.status)) {
-            renewChunk();
-            const detail = await serviceErrorDetail(boundedBody(response.clone()), apiKey, { signal: watch.signal, onChunk: renewChunk });
+            const detail = await serviceErrorDetail(boundedBody(response.clone()), apiKey, { signal: watch.signal, onChunk: markChunk });
             watch.clear('chunk');
             if (!isAuthenticationFailure(detail) && rejectsNativeTools({ httpStatus: response.status, providerDetail: detail })) {
               if (protocolState.requests !== 1 || connection.recovery && !connection.recovery.adapt?.('tools')) {
@@ -490,6 +513,7 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
                 throw new ModelResponseError(`App Server: 模型服务请求失败（HTTP ${response.status}）。`, { httpStatus: response.status });
               }
               recordAttempt();
+              finishFailover('ignored');
               void response.body?.cancel().catch(() => {});
               protocol = protocolState.protocol = 'json';
               const now = new Date().toISOString();
@@ -498,12 +522,18 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
               response = await request();
             }
           }
+          if (!compacting && hasUnconfirmedSteering() && ([401, 403].includes(response.status) || response.status >= 500)) {
+            if (response.status < 500) onRejected();
+            void response.body?.cancel().catch(() => {});
+            throw new ModelResponseError(httpFailureMessage(response.status), { httpStatus: response.status });
+          }
           if (!response.ok && codexTransport) {
-            const error = await codexHttpError(response);
-            const exhausted = error.status === 429 && recoveryStopReason === 'budget-exhausted' ? recovery.snapshot() : null;
-            providerError = new ModelResponseError(error.message + (exhausted
-              ? `自动重连已用完 ${exhausted.retryIndex}/${exhausted.retryLimit} 次。` : ''), { httpStatus: error.status, code: error.code });
-            const detail = { message: error.retryHint || error.message, code: error.code, type: error.type };
+            const error = httpRejection || await codexHttpError(response, apiKey, { signal: watch.signal, onChunk: markChunk });
+            serviceDecision ??= modelServiceRecovery(error.service, { httpStatus, authentication: error.authentication });
+            if (recovery) recoveryStopReason ??= serviceDecision.stop === 'non-retryable' || httpStatus >= 500 || httpStatus === 408 ? serviceDecision.stop : undefined;
+            const note = recoveryStopReason && recovery ? ' ' + recoveryNotice(recovery.snapshot(), recoveryStopReason) : '';
+            providerError = new ModelResponseError(error.message + note, { httpStatus: error.status, code: error.service.code });
+            const detail = { message: error.service.retryHint || error.message, code: error.service.code, type: error.service.type };
             if (upstreamStream) upstreamStream.fail(detail);
             else res.writeHead(error.status, { 'content-type': 'application/json', ...(error.retryAfter ? { 'retry-after': error.retryAfter } : {}) })
               .end(JSON.stringify({ error: detail }));
@@ -512,20 +542,19 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
           if (!response.ok) {
             let reasoningSample;
             if (connection.inspectReasoning === true && protocol === 'none' && reasoning_effort && [400, 422].includes(response.status)) {
-              renewChunk();
-              const detail = await serviceErrorDetail(boundedBody(response), apiKey, { signal: watch.signal, onChunk: renewChunk });
+              const detail = await serviceErrorDetail(boundedBody(response), apiKey, { signal: watch.signal, onChunk: markChunk });
               reasoningSample = rejectedReasoningSample(response.status, detail, reasoning_effort);
             } else void response.body?.cancel().catch(() => {});
-            throw new ModelResponseError(`App Server: 模型服务请求失败（HTTP ${response.status}）。`, { httpStatus: response.status, reasoningSample });
+            const note = recoveryStopReason && recovery ? ' ' + recoveryNotice(recovery.snapshot(), recoveryStopReason) : '';
+            throw new ModelResponseError(httpFailureMessage(response.status) + note, { httpStatus: response.status, reasoningSample,
+              resumable: recovery && httpStatus === 408 ? true : undefined });
           }
           providerError = undefined;
           if (!compacting && !accepted) { accepted = true; onAccepted(); }
           delivery = apiProtocol(connection.apiProtocol || 'chat') === 'chat' && requestProtocol() !== 'json'
             && /text\/event-stream/i.test(response.headers.get('content-type') || '') ? 'stream' : 'buffered';
           upstreamStream ??= streamResponse(res, model);
-          const streaming = !/application\/json/i.test(response.headers.get('content-type') || '');
-          renewChunk();
-          if (streaming) renewSse(timeouts.initialSseIdleMs);
+          const streaming = streamingRequest && !/application\/json/i.test(response.headers.get('content-type') || '');
           let progressSentAt = performance.now();
           const liveText = text => {
             if (!compacting && text.trim()) firstVisibleTextMs ??= elapsed();
@@ -535,14 +564,13 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
             // Some gateways send usage after finish_reason even without stream_options.
             return await readCompletion(providerBody(response), { signal: watch.signal, apiKey,
               onDelta: requestProtocol() === 'json' ? undefined : liveText,
-              onProgress: () => { lastProgressMs = elapsed(); if (streaming) renewSse(); onProgress?.(); }, onActivity: kind => {
+              onProgress: () => { lastProgressMs = elapsed(); deadlines.onProgress(); onProgress?.(); }, onActivity: kind => {
                 if (kind === 'transport') return;
                 firstTokenMs ??= elapsed();
                 if (kind === 'text') firstTextMs ??= elapsed();
                 if (kind === 'tool') firstToolCallMs ??= elapsed();
               }, onChunk: () => {
-                lastChunkMs = elapsed(); lastChunkAt = new Date().toISOString(); firstByteMs ??= lastChunkMs;
-                renewChunk();
+                markChunk();
                 if (codexTransport && performance.now() - progressSentAt >= 1000) {
                   progressSentAt = performance.now(); upstreamStream.progress();
                 }
@@ -550,13 +578,34 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
           } catch (error) {
             if (upstreamSignal.aborted) throw error;
             const stop = watch.signal.aborted ? stopReason(watch.signal) : null;
+            if (managedStream && !stop && error instanceof ModelReadError && error.kind === 'service') {
+              serviceDecision = modelServiceRecovery(error.service, { httpStatus, inResponse: true,
+                responseProgressed: lastProgressMs !== null || firstTokenMs !== null || Boolean(stepUsage) });
+              const code = serviceDecision.retryCode;
+              const probeFailed = code && finishFailover('response-failure');
+              if (code) retryAfter = serviceRetryAfter(parseRetryAfter(response.headers.get('retry-after')), error.service);
+              const waitLimited = code && retryWaitLimited();
+              if (code && !probeFailed && !waitLimited && claim('service', code)) {
+                onDraftDiscard();
+                upstreamStream.progress();
+                await recover();
+                continue;
+              }
+              recoveryStopReason = probeFailed ? 'circuit-open' : waitLimited ? 'wait-limit' : code
+                ? recoveryStop(connection.retryLimit > 0 ? recovery.snapshot() : null) : serviceDecision.stop;
+              throw new ModelResponseError(streamRecoveryMessage(serviceDecision.code, recovery.snapshot(), recoveryStopReason,
+                publicServiceMessage(httpStatus, serviceDecision.code)),
+                { httpStatus, code: 'APP_SERVER_UPSTREAM_ERROR' });
+            }
             const code = stop?.code || (error instanceof ModelReadError && error.kind === 'interrupted'
               ? error.networkCode || 'MODEL_STREAM_INTERRUPTED' : null);
-            streamIncomplete = streamInterrupted(code);
+            streamIncomplete = streamInterrupted(code) && (streaming || !stop);
             if (!managedStream || !streamIncomplete) throw error;
             networkErrorCode = code;
-            if (!claim('stream', code)) {
-              recoveryStopReason = recoveryStop(connection.retryLimit > 0 ? recovery.snapshot() : null);
+            const probeFailed = finishFailover('response-failure');
+            const preserveDraft = stop?.code === 'MODEL_SSE_IDLE' && firstVisibleTextMs !== null;
+            if (probeFailed || preserveDraft || !claim('stream', code)) {
+              recoveryStopReason = probeFailed ? 'circuit-open' : preserveDraft ? 'retry-unsafe' : recoveryStop(connection.retryLimit > 0 ? recovery.snapshot() : null);
               throw new ModelResponseError(streamRecoveryMessage(code, recovery.snapshot(), recoveryStopReason),
                 { httpStatus, code: 'APP_SERVER_STREAM_INTERRUPTED' });
             }
@@ -608,6 +657,7 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
       if (stepUsage) usage = Object.fromEntries(Object.entries(stepUsage).map(([key, value]) => [key, (usage?.[key] || 0) + value]));
       upstreamStream.end(reply.content, calls, stepUsage);
       status = 'succeeded';
+      finishFailover('success');
     } catch (error) {
       const failure = error instanceof ModelReadError ? error : null;
       const stop = watch.signal.aborted ? stopReason(watch.signal) : null;
@@ -627,7 +677,15 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
         } else res.end(); // Native Codex decides whether to reconnect when no completed event exists.
         return;
       }
-      else if (error instanceof ModelResponseError && streamIncomplete) {
+      else if (requestKind === 'model' && hasUnconfirmedSteering() && awaitingUpstream && !confirmedNotSent(networkErrorCode)) {
+        failed = true;
+        recoveryStopReason ||= 'retry-unsafe';
+        providerError = new ModelResponseError('App Server: 补充需求送达未确认，本轮未自动重发。', { code: 'APP_SERVER_NETWORK' });
+        onFailure(providerError);
+        if (!res.headersSent) res.writeHead(502).end(); else res.destroy();
+        return;
+      }
+      else if (error instanceof ModelResponseError && upstreamStream && (streamIncomplete || recovery && serviceDecision)) {
         providerError = error;
         if (!codexTransport) { failed = true; onFailure(error); }
         upstreamStream.fail({ code: 'server_error', message: error.message });
@@ -641,7 +699,9 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
       } else {
         failed = true;
         if (stop?.timeout) recoveryStopReason ||= 'deadline';
-        providerError = stop || (failure ? publicReadError(failure.kind, httpStatus, failure.service?.code)
+        providerError = stop?.timeout && recovery ? new ModelResponseError(
+          stop.message + ' 请求结果未确认，本轮未自动重发。已完成的操作保留，可继续原任务。', { httpStatus, resumable: true })
+          : stop || (failure ? publicReadError(failure.kind, httpStatus, failure.service?.code)
           : error instanceof ModelResponseError ? error
             : String(error?.message || '').startsWith('App Server:')
               ? new ModelResponseError(error.message, { code: 'APP_SERVER_INCOMPLETE' })
@@ -653,6 +713,9 @@ async function startProviderBridge({ connection, fetchImpl, signal, system, auth
       }
       if (!res.headersSent) res.writeHead(502).end(); else res.destroy();
     } finally {
+      const unhealthy = responseError === 'response-format' || serviceDecision?.stop === 'retry-unsafe' && Boolean(upstreamStream)
+        || watch.signal.aborted && stopReason(watch.signal).timeout;
+      finishFailover(status === 'failed' && !upstreamSignal.aborted && unhealthy ? 'response-failure' : 'ignored');
       watch.close(); res.off('close', disconnect); busy = false; onRequestEnd();
       recordAttempt();
     }

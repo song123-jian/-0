@@ -1,0 +1,4 @@
+interface:
+  display_name: "本地 PDF 内容与版面"
+  short_description: "在本地读取、编辑、生成 PDF 并核对表单、文字与渲染"
+  default_prompt: "请使用 $pdf，在本地读取、编辑、生成 PDF 并核对表单、文字与渲染，逐项核对页数、中文、数值、裁切和原件保留状态。"

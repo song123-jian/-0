@@ -5,6 +5,7 @@ const path = require('node:path');
 const application = require('../package.json');
 
 const REQUIRED_ELECTRON_FILES = ['icudtl.dat', 'resources.pak'];
+const DESKTOP_CAPTURE_FILE = 'resources/desktop/scodex-desktop-capture.exe';
 const CANVAS_NATIVE_MODULE = /(?:^|\/)node_modules\/@napi-rs\/canvas-win32-x64-msvc\/[^/]+\.node$/i;
 
 function normalizeArchivePath(entry) {
@@ -70,6 +71,8 @@ async function verifyWindowsAppOutput(appOutDir, options = {}) {
   for (const relative of REQUIRED_ELECTRON_FILES) {
     await assertNonemptyFile(resolveInside(root, relative), `Electron 运行资源 ${relative}`);
   }
+
+  await assertNonemptyFile(resolveInside(root, DESKTOP_CAPTURE_FILE), '桌面捕获组件 ' + DESKTOP_CAPTURE_FILE);
 
   const localesDirectory = resolveInside(root, 'locales');
   await assertDirectory(localesDirectory, 'Electron locales');
@@ -148,7 +151,7 @@ async function afterPack(context) {
   const { afterPack: verifySandboxPackage } = require('./windows-command-sandbox-assets.cjs');
   await verifySandboxPackage(context);
   const result = await verifyWindowsAppOutput(context.appOutDir);
-  console.log(`Windows x64 发行资源校验通过：${result.version}，${result.unpackedFileCount} 个 ASAR 解包文件。`);
+  console.log(`Windows x64 发行资源校验通过：${result.version}，${result.unpackedFileCount} 个 ASAR 解包文件，桌面捕获组件齐全。`);
 }
 
 module.exports = { afterPack, verifyWindowsAppOutput };

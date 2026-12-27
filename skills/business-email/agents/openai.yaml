@@ -1,0 +1,4 @@
+interface:
+  display_name: "商务邮件起草"
+  short_description: "根据收件关系起草主题与正文，明确期待对方采取的行动和期限"
+  default_prompt: "请使用 $business-email，起草或润色请求、协商、跟进和进度邮件，给出可直接使用的主题和正文，待补项单列。"

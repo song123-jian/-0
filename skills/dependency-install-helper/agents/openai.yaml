@@ -1,0 +1,4 @@
+interface:
+  display_name: "依赖安装与环境修复"
+  short_description: "在正确的项目环境定位解释器、依赖或锁文件问题，核验实际入口"
+  default_prompt: "请使用 $dependency-install-helper，定位缺失依赖、首次安装和工具链环境错误，记录版本、实际路径、最小安装动作和启动证据。"

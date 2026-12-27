@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 import fs from 'node:fs/promises';
 import os from 'node:os';
 import path from 'node:path';
+import { createHash } from 'node:crypto';
 import { createRequire } from 'node:module';
 import { localMessagePath, parseLocalPaths } from '../src/lib/message-paths.js';
 import { parseInline, reviewMessageContent, messageHasSourceReference } from '../src/lib/message-presentation.js';
@@ -158,6 +159,35 @@ test('result attachment reads full bytes inside the project and checks limits an
   allowed = true;
   switchOnAuthorize = true;
   await assert.rejects(read(file), /stale project/);
+});
+
+test('registered project videos use scoped streaming hashes without loading the video body', async t => {
+  const root = await fs.realpath(await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-project-video-source-')));
+  t.after(() => fs.rm(root, { recursive: true, force: true }));
+  const project = path.join(root, 'project'), outside = path.join(root, 'outside');
+  await Promise.all([fs.mkdir(project), fs.mkdir(outside)]);
+  const file = path.join(project, '录屏.mp4'), outsideFile = path.join(outside, '外部.mp4');
+  const bytes = Buffer.alloc(9 * 1024 * 1024, 71);
+  await Promise.all([fs.writeFile(file, bytes), fs.writeFile(outsideFile, bytes.subarray(0, 32))]);
+  await fs.symlink(outside, path.join(project, 'alias'), 'junction');
+  const service = createMessageFiles({ authorize: async operation => assert.equal(operation, 'file-read') });
+  const assertCurrent = () => {};
+
+  const media = await service.readMediaSource(file, project, assertCurrent);
+  assert.equal(media.path, file);
+  assert.equal(media.size, bytes.length);
+  assert.equal(media.hash, createHash('sha256').update(bytes).digest('hex'));
+  assert.equal(Object.hasOwn(media, 'content'), false);
+  await assert.rejects(service.readAttachment(file, project, assertCurrent), /8 MB/);
+  await assert.rejects(service.readMediaSource(outsideFile, project, assertCurrent), /当前项目/);
+  await assert.rejects(service.readMediaSource(path.join(project, 'alias', '外部.mp4'), project, assertCurrent), /链接/);
+  const unsupported = path.join(project, 'unsupported.mov');
+  await fs.writeFile(unsupported, Buffer.from('fixture'));
+  await assert.rejects(service.readMediaSource(unsupported, project, assertCurrent), /只支持 MP4 或 WebM/);
+  let guardCalls = 0;
+  await assert.rejects(service.readMediaSource(file, project, () => {
+    if (++guardCalls > 2) throw Error('stale project');
+  }), /stale project/);
 });
 
 test('reference import only exposes compatible public settings, never credentials', async t => {

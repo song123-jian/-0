@@ -1,4 +1,4 @@
-const { estimateTokens, messagePayloadTokens } = require('./context-compression.cjs');
+const { estimateTokens, estimateContextInput } = require('./context-compression.cjs');
 
 const SOURCE = Symbol.for('scodex.context.source');
 const CATEGORIES = ['messages', 'systemTools', 'mcpTools', 'systemPrompt', 'skills', 'other'];
@@ -11,12 +11,13 @@ function sourceTools(tools, category) {
   return tools.map(tool => ({ ...tool, [SOURCE]: category }));
 }
 
-function toolBreakdown(tools, total) {
+function toolBreakdown(tools, total, inMessages) {
   const result = Object.fromEntries(CATEGORIES.map(key => [key, 0]));
   let remaining = total;
   tools.forEach((tool, index) => {
     const category = CATEGORIES.includes(tool[SOURCE]) ? tool[SOURCE] : 'systemTools';
-    const amount = index === tools.length - 1 ? remaining : Math.min(remaining, estimateTokens(tool));
+    const shape = inMessages ? JSON.stringify(tool.function) : tool;
+    const amount = index === tools.length - 1 ? remaining : Math.min(remaining, estimateTokens(shape));
     result[category] += amount;
     remaining -= amount;
   });
@@ -27,13 +28,13 @@ function toolBreakdown(tools, total) {
 function contextBreakdown(messages, tools, { sentTokens, toolTokens, toolsInMessages = false } = {}) {
   const result = Object.fromEntries(CATEGORIES.map(key => [key, 0]));
   for (const message of messages) {
-    const total = messagePayloadTokens(message) + 4;
+    const total = estimateContextInput([message]);
     if (!['system', 'developer'].includes(message.role)) {
       result.messages += total;
       continue;
     }
     const source = message[SOURCE];
-    if (!source || typeof message.content !== 'string' || !message.content.startsWith(source.content)) {
+    if (typeof source?.content !== 'string' || typeof message.content !== 'string' || !message.content.startsWith(source.content)) {
       result.other += total;
       continue;
     }
@@ -52,7 +53,7 @@ function contextBreakdown(messages, tools, { sentTokens, toolTokens, toolsInMess
   }
   // Structured channels embed the exact catalog in the system message.
   // Move its estimate out of that bucket once, keeping the input total invariant.
-  const catalog = toolBreakdown(tools, toolTokens);
+  const catalog = toolBreakdown(tools, toolTokens, toolsInMessages);
   if (toolsInMessages) {
     let unassigned = toolTokens;
     for (const category of ['systemPrompt', 'other']) {

@@ -1,0 +1,4 @@
+interface:
+  default_prompt: "请使用 $number-analysis，核查数值、统计、异常和序列规律的成立范围，给出计算过程、复核值、成立区间、误差与例外。"
+  short_description: "复核数值精度、差分和异常，用反例或保留样本检验候选规律"
+  display_name: "数值与序列核对"

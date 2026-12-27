@@ -6,6 +6,7 @@ import { applyTranscriptOperation, messageDisplayEntries, operationCaption } fro
 const require = createRequire(import.meta.url);
 const { normalizeOperations } = require('../electron/conversations.cjs');
 const { runModelTask } = require('../electron/agent-runtime.cjs');
+const { pairedCheckpoint } = require('../electron/task-continuation.cjs');
 const connection = { endpoint: 'http://127.0.0.1/v1/chat/completions', model: 'mode6', apiKey: 'fixture', toolProtocol: 'native' };
 const tools = ['read_file', 'write_file', 'run_command'].map(name => ({ type: 'function', function: { name, parameters: { type: 'object' } } }));
 const call = (name, args = {}, id = 'call') => ({ id, type: 'function', function: { name, arguments: JSON.stringify(args) } });
@@ -187,6 +188,38 @@ test('a resumed task skips an identical command from a successful legacy attempt
   const saved = normalizeOperations(JSON.parse(JSON.stringify(live.operations)), 0)[0];
   assert.equal(operationCaption(saved), '已拦截重复操作');
   assert.match(saved.output, /已在接续前成功完成/);
+});
+
+test('two identical failed calls remain stopped after their paired checkpoint is reopened', async () => {
+  const failedArgs = { path: 'failed.txt', content: 'same route' };
+  const alternativeArgs = { path: 'alternative.txt', content: 'changed route' };
+  let savedMessages, firstRequests = 0, firstExecutions = 0;
+  await runModelTask({ connection, messages: [{ role: 'user', content: '完成文件写入' }], tools,
+    onContext: messages => { savedMessages = structuredClone(messages); },
+    executeTool: async () => { firstExecutions++; return { ok: false, error: 'fixture failure' }; },
+    fetchImpl: async () => ++firstRequests <= 2 ? tool('write_file', failedArgs) : final(),
+  });
+  assert.equal(firstExecutions, 2);
+  const reopenedMessages = pairedCheckpoint(savedMessages);
+  assert.equal(reopenedMessages.filter(item => item.role === 'tool').length, 2);
+
+  const operations = [], executed = [];
+  let resumedRequests = 0;
+  await runModelTask({ connection, messages: reopenedMessages, tools, resumeCompletedEffects: true,
+    emit: event => { if (event.type === 'operation') operations.push(event.operation); },
+    executeTool: async (_name, args) => { executed.push(args); return { ok: true, output: 'alternative succeeded' }; },
+    fetchImpl: async () => {
+      resumedRequests++;
+      if (resumedRequests === 1) return tool('write_file', failedArgs);
+      if (resumedRequests === 2) return tool('write_file', alternativeArgs);
+      return final();
+    },
+  });
+  assert.equal(resumedRequests, 3);
+  assert.deepEqual(executed, [alternativeArgs]);
+  const deferred = operations.find(operation => operation.status === 'deferred');
+  assert.equal(deferred.deferredReason, 'failure-route-stopped');
+  assert.equal(operationCaption(deferred), '已停止连续失败的调用');
 });
 
 test('exactly completed writes stay protected after saving and reopening an interrupted attempt', async () => {

@@ -2,6 +2,8 @@ import { skillDisplayName, skillDisplayDescription } from '../../electron/skill-
 import { McpConnections } from './mcp-connections.jsx';
 import { PluginMarketplace, ManagedPluginActions, PluginStatus } from './plugin-marketplace.jsx';
 import { PluginMcpImport } from './plugin-mcp-import.jsx';
+import { SkillMatchPanel } from './skill-match-panel.jsx';
+import { SkillVersionPanel } from './skill-version-panel.jsx';
 import { canUseSkill } from '../lib/skill-availability.js';
 import React, { useEffect, useMemo, useRef, useState } from 'react';
 import {
@@ -318,7 +320,7 @@ function AddMenu({ onInstallSkill, onOpenConfig }) {
   </div>;
 }
 
-export function PluginCenterPanel({ section, skills, plugins, preferences, projectId, currentMode, conversations = [], onSelectSkill, selectedSkill, activeSkill, onToggleSkill, onRefresh, onInstallSkill, onUpdateSkill, onRemoveSkill, onOpenConfig, onUseSkill, onUseMcpContext }) {
+export function PluginCenterPanel({ section, skills, plugins, preferences, projectId, currentMode, conversations = [], onSelectSkill, selectedSkill, activeSkill, onToggleSkill, onRefresh, onInstallSkill, onRemoveSkill, onOpenConfig, onUseSkill, onUseMcpContext }) {
   const [search, setSearch] = useState('');
   const [category, setCategory] = useState('all');
   const [scope, setScope] = useState(section === 'mcp' ? 'mcp' : 'installed');
@@ -329,6 +331,7 @@ export function PluginCenterPanel({ section, skills, plugins, preferences, proje
   const filteredSkills = localSkills.filter((skill) => category === 'all' || skillCategory(skill) === category);
   const filteredPlugins = plugins.filter((plugin) => `${plugin.name} ${plugin.provider}`.toLowerCase().includes(search.toLowerCase()));
   const availableSkills = skills.filter((skill) => canUseSkill(preferences, skill));
+  const bundledCount = skills.filter(skill => skill.originScope === 'bundled').length;
   const shownSkillCount = manageSection === 'skills' ? filteredSkills.filter((skill) => canUseSkill(preferences, skill)).length : availableSkills.length;
   const currentSkill = selectedSkill && skills.find((skill) => skill.id === selectedSkill.id);
   const heading = manageSection === 'skills' ? '技能' : '插件';
@@ -401,7 +404,7 @@ export function PluginCenterPanel({ section, skills, plugins, preferences, proje
         })}</div> : <div className="extension-empty"><Puzzle size={25} /><strong>{search ? '没有匹配的插件包' : '当前没有已发现的插件包'}</strong></div>}</div> : <PluginMarketplace search={search} onChanged={onRefresh} getStatus={catalogStatus} />}
         <p className="extension-runtime-note">插件缓存仅提供本地技能文件；外部工具需配置并连接 MCP 服务后才能使用。</p>
       </> : <>
-        <div className="extension-content skills-center-content"><div className="skills-center-header"><h2>已安装</h2><span>{skills.length} 项本地技能</span></div><div className="skill-category-tabs" role="tablist" aria-label="技能来源分类">{Object.entries(CATEGORY_LABELS).map(([id, label]) => <button key={id} className={category === id ? 'selected' : ''} onClick={() => setCategory(id)} role="tab" aria-selected={category === id}>{label}</button>)}</div>
+        <div className="extension-content skills-center-content"><div className="skills-center-header"><h2>已安装</h2><span>{bundledCount} 项随程序内置 · 共 {skills.length} 项本地技能</span></div><div className="skill-category-tabs" role="tablist" aria-label="技能来源分类">{Object.entries(CATEGORY_LABELS).map(([id, label]) => <button key={id} className={category === id ? 'selected' : ''} onClick={() => setCategory(id)} role="tab" aria-selected={category === id}>{label}</button>)}</div>
           {filteredSkills.length ? <div className="skills-center-grid"><div className="skills-center-list">{filteredSkills.map((skill) => {
             const enabled = !disabledIds.includes(skill.id);
             return <article className={`skills-center-row ${currentSkill?.id === skill.id ? 'selected' : ''}`} key={skill.id}>
@@ -409,9 +412,25 @@ export function PluginCenterPanel({ section, skills, plugins, preferences, proje
               <button className={`skill-enable-toggle ${enabled ? 'enabled' : ''}`} role="switch" aria-checked={enabled} aria-label={`${enabled ? '停用' : '启用'}技能 ${skillDisplayName(skill)}`} onClick={() => onToggleSkill(skill.id, !enabled)}><span /></button>
             </article>;
           })}</div>
-            <div className="skills-center-detail">{currentSkill ? <><div className="skill-detail-head"><div className="skill-icon large"><BookOpen size={20} /></div><div><h2>{skillDisplayName(currentSkill)}</h2><p>{skillDisplayDescription(currentSkill)}</p></div></div><div className="skill-source"><span>来源</span><span>{currentSkill.sourceLabel || '本机技能目录'}</span></div><div className="skill-source"><span>调用方式</span><span>{currentSkill.allowImplicitInvocation === false ? '仅显式调用' : '自动选择与显式调用'}</span></div>{currentSkill.metadataIssue && <p role="alert">{currentSkill.metadataIssue}</p>}{currentSkill.defaultPrompt && <div className="skill-default-prompt"><h3>推荐提示</h3><p>{currentSkill.defaultPrompt}</p><button className="secondary-button" disabled={!canUseSkill(preferences, currentSkill)} onClick={() => onUseSkill(currentSkill, { toggle: false, useDefaultPrompt: true })}>使用推荐提示</button></div>}{currentSkill.requiredMcp && <div className="dependency-notice"><AlertTriangle size={16} /><span>此技能声明依赖外部工具。执行前会核对该工具是否连接、可用且已获准。</span></div>}<details className="skill-readme"><summary>查看原文和技术详情</summary><p>原始名称：<code>{currentSkill.name}</code></p><p>文件来源：<code>{currentSkill.source}</code></p><p>来源标识 <code>{currentSkill.id}</code></p>{currentSkill.dependencies?.length > 0 && <p>依赖声明 <code>{currentSkill.dependencies.map(item => item.type + '/' + item.value).join('、')}</code></p>}{currentSkill.requiredMcp && <p>声明的外部依赖：<code>{currentSkill.requiredMcp}</code></p>}<pre>{currentSkill.content}</pre></details><div className="skill-detail-actions"><button className="primary-button" disabled={!canUseSkill(preferences, currentSkill)} onClick={() => onUseSkill(currentSkill)}><Sparkles size={15} />{activeSkill?.id === currentSkill.id ? '当前对话已启用' : '设为本轮技能'}</button>{currentSkill.manageable && <div className="skill-management-actions"><button className="secondary-button" aria-label={`更新技能 ${skillDisplayName(currentSkill)}`} onClick={() => onUpdateSkill(currentSkill.id)}><RefreshCw size={15} />更新本地文件</button><button className="secondary-button danger" aria-label={`卸载技能 ${skillDisplayName(currentSkill)}`} onClick={() => { if (window.confirm(`确定卸载技能“${skillDisplayName(currentSkill)}”？文件会移入可恢复隔离目录。`)) onRemoveSkill(currentSkill.id); }}><Trash2 size={15} />卸载</button></div>}</div></> : <div className="extension-empty"><BookOpen size={25} /><strong>选择一项技能</strong><p>查看本机技能的来源和使用说明。</p></div>}</div>
+            <div className="skills-center-detail">{currentSkill ? <>
+              <div className="skill-detail-head"><div className="skill-icon large"><BookOpen size={20} /></div><div><h2>{skillDisplayName(currentSkill)}</h2><p>{skillDisplayDescription(currentSkill)}</p></div></div>
+              <div className="skill-source"><span>来源</span><span>{currentSkill.sourceLabel || '本机技能目录'}</span></div>
+              {(currentSkill.declaredVersion || currentSkill.manageable) && <div className="skill-source"><span>声明版本</span><span>{currentSkill.declaredVersion || '未声明'}</span></div>}
+              <div className="skill-source"><span>调用方式</span><span>{currentSkill.allowImplicitInvocation === false ? '仅显式调用' : '自动选择与显式调用'}</span></div>
+              {currentSkill.metadataIssue && <p role="alert">{currentSkill.metadataIssue}</p>}
+              {currentSkill.defaultPrompt && <div className="skill-default-prompt"><h3>推荐提示</h3><p>{currentSkill.defaultPrompt}</p><button className="secondary-button" disabled={!canUseSkill(preferences, currentSkill)} onClick={() => onUseSkill(currentSkill, { toggle: false, useDefaultPrompt: true })}>使用推荐提示</button></div>}
+              {currentSkill.requiredMcp && <div className="dependency-notice"><AlertTriangle size={16} /><span>此技能声明依赖外部工具。执行前会核对该工具是否连接、可用且已获准。</span></div>}
+              <details className="skill-readme"><summary>查看原文和技术详情</summary><p>原始名称 <code>{currentSkill.name}</code></p><p>文件来源 <code>{currentSkill.source}</code></p><p>来源标识 <code>{currentSkill.id}</code></p>{currentSkill.dependencies?.length > 0 && <p>依赖声明 <code>{currentSkill.dependencies.map(item => item.type + '/' + item.value).join('、')}</code></p>}{currentSkill.requiredMcp && <p>声明的外部依赖 <code>{currentSkill.requiredMcp}</code></p>}<pre>{currentSkill.content}</pre></details>
+              <SkillMatchPanel key={`${projectId}:${currentSkill.id}`} skillId={currentSkill.id} />
+              {currentSkill.skillChecks && <details className="skill-match-panel"><summary>技能检查</summary>
+                {currentSkill.skillChecks.beforeTool.map((check, index) => <p key={index}><code>{check.tools.join('、')}</code> 执行前核对 <code>{check.requireFiles.join('、')}</code></p>)}
+                {currentSkill.skillChecks.verification && <p>指定验证在 <code>{currentSkill.skillChecks.verification.cwd}</code> 执行 <code>{currentSkill.skillChecks.verification.command}</code>，至少 {currentSkill.skillChecks.verification.minAssertions} 项通过。</p>}
+              </details>}
+              {currentSkill.manageable && <SkillVersionPanel key={`${projectId}:${currentSkill.id}`} skillId={currentSkill.id} onChanged={() => onRefresh({ notify: false })} />}
+              <div className="skill-detail-actions"><button className="primary-button" disabled={!canUseSkill(preferences, currentSkill)} onClick={() => onUseSkill(currentSkill)}><Sparkles size={15} />{activeSkill?.id === currentSkill.id ? '当前对话已启用' : '设为本轮技能'}</button>{currentSkill.manageable && <div className="skill-management-actions"><button className="secondary-button danger" aria-label={`卸载技能 ${skillDisplayName(currentSkill)}`} onClick={() => { if (window.confirm(`确定卸载技能“${skillDisplayName(currentSkill)}”？文件会移入可恢复隔离目录。`)) onRemoveSkill(currentSkill.id); }}><Trash2 size={15} />卸载</button></div>}</div>
+            </> : <div className="extension-empty"><BookOpen size={25} /><strong>选择一项技能</strong><p>查看本机技能的来源和使用说明。</p></div>}</div>
           </div> : <div className="extension-empty"><BookOpen size={25} /><strong>{search ? '没有匹配的技能' : '这个分类中没有技能'}</strong><p>本地技能来自 Scodex、个人目录和已安装插件包。</p></div>}
-        </div><p className="extension-runtime-note">技能文件在本机读取；只有主动发送消息且权限允许时，所选技能内容才会提交给模型。</p>
+        </div><p className="extension-runtime-note">内置技能随程序提供指引与配套文件。外部工具、插件连接、账号和授权仍需检查。只有主动发送消息且权限允许时，所选技能内容才会提交给模型。</p>
       </>}
     </main>
   </section>;

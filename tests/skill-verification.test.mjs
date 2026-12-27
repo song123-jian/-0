@@ -74,3 +74,19 @@ test('exit code alone cannot certify a skill, and spacing variants do not yield 
   verification.prepare({ skill_id: 'b', command: 'node   --test  alpha-test.cjs ' })(completed);
   assert.equal(verification.records().length, 0);
 });
+
+test('a declared verification requires the exact command, real working directory and minimum assertions', () => {
+  const loaded = { skillId: 'a', skillVersion: hash('a-with-checks'), skillName: 'a',
+    skillChecks: { verification: { command: first, cwd: 'child', minAssertions: 2 } } };
+  const proof = tracker.createSkillVerification(() => loaded, { workspaceRoot: directory });
+  const inChild = { ...passed, activity: { path: path.join(directory, 'child') } };
+  const twoPassing = { ...inChild, output: '# pass 2\n# fail 0\n' };
+  proof.prepare({ skill_id: 'a', command: second })?.(twoPassing);
+  proof.prepare({ skill_id: 'a', command: first, cwd: 'child' })(passed);
+  proof.prepare({ skill_id: 'a', command: first, cwd: 'child' })(inChild);
+  assert.deepEqual(proof.records(), []);
+  proof.prepare({ skill_id: 'a', command: first, cwd: 'child' })(twoPassing);
+  assert.equal(proof.records()[0]?.verification.assertions, 2);
+  proof.invalidate();
+  assert.deepEqual(proof.records(), []);
+});

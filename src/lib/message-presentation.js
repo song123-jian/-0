@@ -1,6 +1,7 @@
 import { baseOperationName, groupActivities } from './activity-model.js';
 import { localMessageReference, parseLocalPaths } from './message-paths.js';
 import { shellInspections } from './shell-inspection.js';
+import contextBudget from '../../electron/context-budget.cjs';
 const MAX_ELAPSED_MS = 7 * 24 * 60 * 60 * 1000;
 const boundedTime = (value) => Number.isFinite(value) && value >= 0 ? Math.min(MAX_ELAPSED_MS, Math.floor(value)) : null;
 
@@ -157,28 +158,38 @@ export function applyReasoningSummary(message, event) {
 }
 
 export function applyCompactionEvent(message, event, now = Date.now()) {
-  if (event.type === 'context-compacting') return { ...message, phase: message.phase === 'paused' ? 'paused' : 'compacting', compactionStartedAt: message.compactionStartedAt ?? now, compactionStage: event.stage };
+  if (event.type === 'context-compacting') {
+    const total = event.totalBatches, completed = event.completed;
+    return { ...message, phase: event.background || message.phase === 'paused' ? message.phase : 'compacting', compactionStartedAt: message.compactionStartedAt ?? now,
+      compactionStage: event.stage, compactionId: event.compactionId,
+      compactionProgress: Number.isSafeInteger(total) && total > 0 && Number.isSafeInteger(completed) && completed >= 0 && completed < total
+        ? { completed, total } : undefined };
+  }
   const succeeded = event.type === 'context-compacted';
+  const deferred = event.type === 'context-compaction-deferred';
   const cycle = event.cycle;
+  const timeoutLabel = ({ headers: '摘要响应头超时。', 'first-text': '摘要正文首段超时。', progress: '摘要正文停滞。',
+    batch: '单批摘要达到总时限。', total: '整次摘要达到总时限。' })[event.timeoutStage];
   const httpFailure = !succeeded && Number.isInteger(event.httpStatus) && event.httpStatus >= 400 && event.httpStatus <= 599
     ? '摘要服务返回 HTTP ' + event.httpStatus + '。' : '';
   const cycleLog = cycle ? ` · 周期 ${cycle.cycles} 次，起始 ${cycle.startTokens}，峰值 ${cycle.peakTokens}，下一周期余量 ${cycle.remainderTokens} tokens，归零时间 ${cycle.resetAt}` : '';
   const operation = {
     id: event.compactionId || message.id + '-context-compaction', name: 'context_compaction',
-    status: succeeded ? 'succeeded' : 'failed',
-    title: succeeded ? event.mode === 'auto' ? '上下文已自动压缩' : '上下文已压缩' : '上下文压缩失败',
+    status: succeeded ? 'succeeded' : deferred ? 'deferred' : 'failed',
+    title: succeeded ? event.mode === 'auto' ? '上下文已自动压缩' : '上下文已压缩' : deferred ? '本轮自动压缩暂缓' : '上下文压缩失败',
     detail: (event.stage === 'timeout-recovery' ? '模型请求超时（HTTP 524）。' : '')
-      + (succeeded ? Number.isFinite(event.beforeTokens) && Number.isFinite(event.afterTokens)
-        ? `请求上下文估算：${event.beforeTokens} → ${event.afterTokens} tokens`
+      + (succeeded ? Number.isSafeInteger(event.beforeInputTokens) && Number.isSafeInteger(event.afterInputTokens)
+        ? `压缩时输入估算 ${contextBudget.formatTokens(event.beforeInputTokens)} → ${contextBudget.formatTokens(event.afterInputTokens)} tokens`
+        : Number.isFinite(event.beforeTokens) && Number.isFinite(event.afterTokens)
+        ? `含输出预留的上下文估算 ${event.beforeTokens.toLocaleString()} → ${event.afterTokens.toLocaleString()} tokens`
         : event.stage === 'responses' ? '已收到模型服务的加密压缩项。' : '已生成续接摘要，完整聊天记录仍可查看。'
-        : httpFailure + (event.message || '')) + cycleLog,
+        : (event.reason === 'timeout' ? timeoutLabel || '摘要请求超时。' : '') + httpFailure + (event.message || '')) + cycleLog,
     endedAt: cycle?.resetAt || event.checkpoint?.createdAt,
   };
-  return { ...message, phase: message.phase === 'paused' ? 'paused' : 'preparing', compactionStartedAt: undefined, compactionStage: undefined,
-    operations: recordMessageOperation(message, operation),
+  return { ...message, phase: event.background || message.phase === 'paused' ? message.phase : 'preparing', compactionStartedAt: undefined, compactionStage: undefined,
+    compactionId: undefined, compactionProgress: undefined, operations: recordMessageOperation(message, operation),
     ...(succeeded && event.checkpoint && { contextCheckpoint: event.checkpoint }),
-    ...(succeeded && event.cycleState && { contextCycle: event.cycleState }),
-    ...(succeeded && Number.isFinite(event.afterTokens) && { contextUsage: { sentTokens: event.afterTokens, capacityTokens: event.capacityTokens } }) };
+    ...(succeeded && event.cycleState && { contextCycle: event.cycleState }) };
 }
 
 export function applyTranscriptPhase(message, event, now = Date.now()) {
@@ -266,9 +277,13 @@ export function messageProgressLabel(message) {
   }
 }
 
+export function latestTranscriptPlan(message) {
+  return message.operations?.findLast(item => item.status === 'succeeded' && item.plan?.length);
+}
+
 export function currentPlanStep(message) {
   if (!message.pending || !['waiting', 'tool', 'tool-result', 'reasoning', 'receiving'].includes(message.phase)) return '';
-  const plan = message.operations?.findLast(item => item.status === 'succeeded' && item.plan?.length)?.plan;
+  const plan = latestTranscriptPlan(message)?.plan;
   return plan?.find(item => item.status === 'in_progress')?.text || '';
 }
 
@@ -292,10 +307,15 @@ export function replaceTranscriptDraft(message, content) {
     operations: rebaseOperationOffsets(message.operations, [[content.length, message.content.length]]) };
 }
 
-export function messageTranscript(message = {}) {
+export function transcriptFinalOffset(message, inline = []) {
+  return Math.min(message.content?.length || 0, Math.max(finalAnswerOffset(message) ?? 0,
+    ...inline.map(({ message: entry }) => entry.timelineAnchor.contentOffset)));
+}
+
+export function messageTranscript(message = {}, inline = []) {
   const content = typeof message.content === 'string' ? message.content : '';
   const operations = message.operations || [];
-  const finalOffset = finalAnswerOffset(message) ?? 0;
+  const finalOffset = message.pending ? 0 : transcriptFinalOffset(message, inline);
   const hasAnchors = operations.some(operation => Number.isInteger(operation.contentOffset) && operation.contentOffset >= 0 && operation.contentOffset <= content.length);
   const entries = [];
   let cursor = 0;
@@ -311,13 +331,24 @@ export function messageTranscript(message = {}) {
     appendText(end);
   };
 
-  if (!hasAnchors) appendText(finalOffset);
+  let nextInline = 0;
+  const appendInline = (operationCount) => {
+    while (nextInline < inline.length && inline[nextInline].message.timelineAnchor.operationCount <= operationCount) {
+      const item = inline[nextInline++];
+      const position = Math.min(item.message.timelineAnchor.contentOffset, content.length);
+      if (position > cursor) appendTo(position);
+      entries.push({ type: 'user', item });
+    }
+  };
+  if (!hasAnchors && !inline.length) appendText(finalOffset);
   operations.forEach((operation, index) => {
+    appendInline(index);
     const position = operation.contentOffset;
     // Continuation can fall mid-fence, list, or paragraph. Keep that text whole.
     if (operation.name !== 'response_continue' && Number.isInteger(position) && position > cursor && position <= content.length) appendTo(position);
     entries.push({ type: 'operation', operation, index });
   });
+  appendInline(Infinity);
   appendTo(content.length);
   return entries;
 }
@@ -341,8 +372,8 @@ export function transcriptToolKind(name) {
   if (name === 'browser_search' || baseOperationName(name) === 'search_text') return 'search';
 }
 
-export function messageDisplayEntries(message) {
-  return groupActivities(messageTranscript(message));
+export function messageDisplayEntries(message, inline) {
+  return groupActivities(messageTranscript(message, inline));
 }
 
 export function formatDuration(value) {
@@ -665,8 +696,10 @@ function operationTarget(operation) {
 }
 
 export function operationCaption(operation, narrative = false) {
+  if (operation.name === 'skill_verification_pending') return 'Skill 指定验证尚未完成';
   if (operation.status === 'deferred') {
     if (operation.deferredReason === 'duplicate') return '已拦截重复操作';
+    if (operation.deferredReason === 'failure-route-stopped') return '已停止连续失败的调用';
     if (operation.deferredReason === 'loop') return '已暂停重复工具批次 · 原操作未执行';
     if (operation.name === 'advisor_gate') return '等待主模型核验 · 原操作未执行';
     if (operation.deferredReason === 'directory-rules' || operation.title === '已加载目录规则 · 原操作未执行') return '已加载目录规则 · 原操作未执行';

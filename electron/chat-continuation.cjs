@@ -3,9 +3,10 @@ const { classifyOperationEffect, successfulWrite } = require('./tool-effects.cjs
 // Standalone continuation commands may explicitly say to continue implementation.
 // Arbitrary prose containing "继续" must not take over a task.
 const CONTINUE_PROMPT = /^(?:继续(?:任务|执行|实施|原方案)?|接着(?:做|执行|实施)?)[。.!！]?$/u;
+const isContinuationCommand = value => CONTINUE_PROMPT.test(String(value || '').trim());
 const WORK_MODES = new Set(['answer', 'plan', 'code', 'office']);
 const uncertainFailure = item => /(?:HTTP\s*5\d\d|结果未确认|响应流中断|未自动重发)/u.test(String(item?.error || ''));
-const interruptedAssistant = item => item?.role === 'assistant' && (item.cancelled === true || item.resumable === true
+const interruptedAssistant = item => item?.role === 'assistant' && item.resumeDisabled !== true && (item.cancelled === true || item.resumable === true
   || uncertainFailure(item) || (item.operations || []).some(operation => operation?.status === 'succeeded'
     && (successfulWrite(operation) || classifyOperationEffect(operation) === 'unknown')));
 const implementationAction = /(?:修复|修改|实现|实施|新增|增加|添加|补充|删除|写入|保存|创建|构建|打包|安装|替换|运行|执行|部署|优化|调整|更新|修正|改进|开发|制作|生成|完成|移动|移到|放置|放在|放到|接入|配置|重构)/u;
@@ -178,6 +179,16 @@ function resolvePlanTurn(prompt, mode, messages, replyTo, { queued = false, expl
   return agrees ? { kind: 'read-only' } : null;
 }
 
+function checkpointReplyReference(reference, messages) {
+  if (typeof reference?.excerpt !== 'string' || !Array.isArray(messages)) return reference;
+  const quoted = messages.find(message => message?.id === reference.messageId && message.role === reference.role);
+  if (typeof quoted?.content !== 'string') return reference;
+  // The renderer truncates after trimming, while storage also trims the
+  // truncated excerpt. Recover its original form only from the same quote.
+  const excerpt = quoted.content.replace(/\s+/gu, ' ').trim().slice(0, 180);
+  return excerpt !== reference.excerpt && excerpt.trimEnd() === reference.excerpt ? { ...reference, excerpt } : reference;
+}
+
 function continuationSource(prompt, messages, resumeMessageId) {
   const explicit = resumeMessageId !== undefined;
   if (!Array.isArray(messages) || (!explicit && !CONTINUE_PROMPT.test(String(prompt || '').trim()))) return null;
@@ -199,4 +210,4 @@ function continuationSource(prompt, messages, resumeMessageId) {
     ...(permissionHandoffContinuation ? { permissionHandoff: true } : {}) };
 }
 
-module.exports = { continuationSource, findPlanProposal, isImplementationRequest, isPlanExecutionRequest, isReadOnlyIntent, isTextOnlyIntent, resolvePlanTurn, waitsForImplementationApproval };
+module.exports = { checkpointReplyReference, continuationSource, findPlanProposal, isContinuationCommand, isImplementationRequest, isPlanExecutionRequest, isReadOnlyIntent, isTextOnlyIntent, resolvePlanTurn, waitsForImplementationApproval };

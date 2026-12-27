@@ -54,15 +54,15 @@ async function main() {
     assert.equal(await cdp.evaluate(`[...document.scripts].some(script=>script.src.endsWith(${JSON.stringify(renderer)}))`), true);
     const click = (text, selector = 'button') => cdp.evaluate(`(() => { const button = [...document.querySelectorAll(${JSON.stringify(selector)})].find(item => item.textContent.trim() === ${JSON.stringify(text)}); if (!button || button.disabled) throw new Error('Unavailable button: ' + ${JSON.stringify(text)}); button.click(); })()`);
     const input = async (selector, text) => { await cdp.evaluate(`document.querySelector(${JSON.stringify(selector)}).focus()`); await cdp.command('Input.dispatchKeyEvent', { type: 'keyDown', key: 'a', code: 'KeyA', modifiers: 2, windowsVirtualKeyCode: 65 }); await cdp.command('Input.dispatchKeyEvent', { type: 'keyUp', key: 'a', code: 'KeyA', modifiers: 2, windowsVirtualKeyCode: 65 }); await cdp.command('Input.insertText', { text }); };
-    const openSettings = async () => { await waitFor(() => cdp.evaluate('Boolean(document.querySelector(\'[aria-label="设置"],[aria-label="工作台设置"]\'))'), 'settings entry ready'); await cdp.evaluate('document.querySelector(\'[aria-label="设置"],[aria-label="工作台设置"]\').click()'); await click('存储空间', '.settings-category'); await waitFor(() => cdp.evaluate("Boolean(document.querySelector('.storage-legend')) && !document.querySelector('.storage-panel[aria-busy=\"true\"]')"), 'storage view'); };
+    const openSettings = async () => { await waitFor(() => cdp.evaluate('Boolean(document.querySelector(\'[aria-label="设置"],[aria-label="工作台设置"]\'))'), 'settings entry ready'); await cdp.evaluate('document.querySelector(\'[aria-label="设置"],[aria-label="工作台设置"]\').click()'); await click('设备存储', '.settings-category'); await waitFor(() => cdp.evaluate("Boolean(document.querySelector('.storage-legend')) && !document.querySelector('.storage-panel[aria-busy=\"true\"]')"), 'storage view'); };
     const openManager = async (title) => { await cdp.evaluate(`(() => { const row = [...document.querySelectorAll('.storage-management-row')].find(item=>item.querySelector('strong').textContent === ${JSON.stringify(title)}); row.querySelector('button').click(); })()`); await waitFor(() => cdp.evaluate('Boolean(document.querySelector(".storage-manager"))'), title); };
-    const back = () => click('返回存储空间');
+    const back = () => click('返回设备存储');
     const readLibrary = async () => JSON.parse(await fs.readFile(path.join(profile, 'conversations.json'), 'utf8'));
-    await openSettings(); check('Exact packaged version/renderer, real settings entry, five-category overview');
+    await openSettings(); check('Exact packaged version/renderer, real settings entry, four-category overview');
     let task; let finished;
     if (!finishOnly) {
     const categories = await cdp.evaluate("Array.from(document.querySelectorAll('.storage-legend [data-category]'), element => element.dataset.category)");
-    for (const expected of ['chats', 'agents', 'archived', 'worktrees', 'other']) assert.ok(categories.includes(expected), expected);
+    for (const expected of ['chatStorage', 'worktrees', 'visualizations', 'other']) assert.ok(categories.includes(expected), expected);
     await fs.writeFile(path.join(profile, 'usage-proof.bin'), Buffer.alloc(12288)); await cdp.evaluate('document.querySelector(\'[aria-label="刷新存储空间"]\').click()');
     await waitFor(() => cdp.evaluate('window.scodex.storageUsage().then(result=>result.sizes.other >= 12288)'), 'real usage refresh'); check('Usage refresh reads new on-disk bytes');
     await openManager('清理旧聊天'); assert.equal(await cdp.evaluate("document.querySelectorAll('.storage-record').length"), 1);

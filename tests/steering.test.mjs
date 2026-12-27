@@ -196,7 +196,7 @@ test('a running supplement asks the model to update an existing plan before cont
     tools: [{ type: 'function', function: { name: 'update_plan', parameters: { type: 'object' } } }],
     executeTool: async (_name, args) => {
       plans.push(args.steps);
-      if (plans.length === 1) queue.enqueue({ id: 'plan-amendment', text: '补充要求：先纳入任务计划，再继续实施' });
+      if (plans.length === 1) queue.enqueue({ id: '34436172-5ca0-44cd-aeca-7321f5c9bfd6', text: '补充要求：先纳入任务计划，再继续实施' });
       return { ok: true, plan: args.steps, activity: { title: '更新计划', plan: args.steps } };
     },
     fetchImpl: async (_url, input) => {
@@ -214,8 +214,9 @@ test('a running supplement asks the model to update an existing plan before cont
   assert.match(JSON.stringify(followUpMessages), /补充要求：先纳入任务计划，再继续实施/);
   assert.match(JSON.stringify(followUpMessages), /当前任务已有计划/);
   assert.match(JSON.stringify(followUpMessages), /保留已完成步骤/);
+  assert.match(JSON.stringify(followUpMessages), /补充编号 34436172-5ca0-44cd-aeca-7321f5c9bfd6/);
   assert.equal(requests[1].tools.some(tool => tool.function.name === 'update_plan'), true);
-  assert.deepEqual(events.filter(event => event.type === 'steering-accepted').map(event => event.steeringId), ['plan-amendment']);
+  assert.deepEqual(events.filter(event => event.type === 'steering-accepted').map(event => event.steeringId), ['34436172-5ca0-44cd-aeca-7321f5c9bfd6']);
 });
 test('a supplement queued during a final text response continues the same task', async () => {
   const queue = createSteeringQueue(), requests = [], events = [];
@@ -301,5 +302,30 @@ test('an oversized supplement is deferred without interrupting the original repl
     } });
   assert.equal(result.text, '原任务结果。');
   assert.equal(requests.length, 1);
-  assert.deepEqual(events.filter(event => event.type.startsWith('steering-')), [{ type: 'steering-deferred', steeringId: 'large' }]);
+  const receipts = events.filter(event => event.type.startsWith('steering-'));
+  assert.deepEqual(receipts.map(({ type, steeringId }) => [type, steeringId]), [['steering-deferred', 'large']]);
+  assert.equal(receipts[0].budget.overBudget, true);
+});
+
+
+test('HTTP 200 and transport-only SSE leave an interrupted supplement unconfirmed and unreplayed', async () => {
+  const queue = createSteeringQueue(), events = [], bodies = [], snapshots = [];
+  queue.enqueue({ id: 'awaiting-body', text: '本次补充应只发出一次' });
+  await assert.rejects(runModelTask({
+    connection: { endpoint: 'http://fixture/v1/chat/completions', model: 'fixture', apiKey: 'fixture', retryLimit: 5 },
+    messages: [{ role: 'user', content: '原任务' }], takeSteering: () => queue.drain(),
+    onContext: items => snapshots.push(structuredClone(items)),
+    emit: event => events.push(event),
+    fetchImpl: async (_, init) => {
+      bodies.push(JSON.parse(init.body));
+      return new Response('data: {"choices":[{"delta":{"role":"assistant"}}]}\n\n' +
+        'data: {"error":{"code":"server_error","message":"Upstream connection reset by peer (HTTP/2 INTERNAL_ERROR)."}}\n\n',
+      { headers: { 'content-type': 'text/event-stream' } });
+    },
+  }), { resumable: true });
+  assert.equal(bodies.length, 1);
+  assert.equal(bodies[0].messages.filter(item => item.content?.includes('本次补充应只发出一次')).length, 1);
+  assert.deepEqual(events.filter(e => e.type.startsWith('steering-')).map(e => [e.type,e.steeringId]),
+    [['steering-dispatching','awaiting-body'], ['steering-unknown','awaiting-body']]);
+  assert.ok(snapshots.every(items => items.every(item => !item.content?.includes('本次补充应只发出一次'))));
 });

@@ -1,20 +1,25 @@
 const assert=require('node:assert/strict'),fs=require('node:fs/promises'),path=require('node:path'),net=require('node:net'),http=require('node:http'),crypto=require('node:crypto');
 const {spawn}=require('node:child_process');
+const {historyHash}=require('../electron/context-compaction.cjs');
 const root=path.resolve(__dirname,'..'),output=path.resolve(process.env.SCODEX_REVISION_REPORT_DIR||path.join(root, 'release-codex', 'chat-turns-' + crypto.randomUUID())),reportPath=path.join(output,'revision-ui-verification.json');
-const executable=process.env.SCODEX_REVISION_EXE||path.resolve(root, '../../../App/Scodex工作台.exe');
+const source=process.env.SCODEX_REVISION_SOURCE==='1';
+const scope=process.env.SCODEX_REVISION_SCOPE || 'all';
+assert.ok(['all','legacy-checkpoint'].includes(scope), 'Unknown revision verification scope');
+const executable=process.env.SCODEX_REVISION_EXE||(source?require('electron'):path.resolve(root, '../../../App/Scodex工作台.exe'));
 const temporary=path.join(output,'runtime-fixture-'+crypto.randomUUID()),profile=path.join(temporary,'profile'),fakeRoot=path.join(temporary,'scodex'),repo=path.join(temporary,'project');
 const version=require('../package.json').version;
 const json=JSON.stringify,sockets=new Set(),requests=[];
+const legacySummary='REVISION_CHECKPOINT_37 · 已保留前缀中的用户要求。';
 let child,cdp,socket,port,server,stream;
-let report={status:'running',version,executable,fixtureDirectory:temporary,checks:[],limitations:['Actual packaged EXE, renderer, IPC, native child window, local history and PowerShell. Only external model replies replaced by loopback fixture. No public model requests or native mouse claims.']};
+let report={status:'running',version,executable,entry:source?'source Electron':'packaged EXE',fixtureDirectory:temporary,checks:[],limitations:['Actual renderer, IPC, native child window, local history and PowerShell. External model replies use a loopback fixture.']};
 const wait=async(fn,label,timeout=25000)=>{const end=Date.now()+timeout;let last;while(Date.now()<end){try{const v=await fn();if(v)return v;}catch(e){last=e;}await new Promise(r=>setTimeout(r,100));}throw Error(label+(last?': '+last.message:''));};
 function connect(ws){let id=0;const pending=new Map();ws.addEventListener('message',({data})=>{const m=JSON.parse(data),p=pending.get(m.id);if(!p)return;pending.delete(m.id);clearTimeout(p.timer);m.error?p.reject(Error(m.error.message)):p.resolve(m.result);});return {command(method,params={}){return new Promise((resolve,reject)=>{const n=++id,timer=setTimeout(()=>{pending.delete(n);reject(Error('CDP timeout '+method));},25000);pending.set(n,{resolve,reject,timer});ws.send(json({id:n,method,params}));});},async evaluate(expression){const r=await this.command('Runtime.evaluate',{expression,awaitPromise:true,returnByValue:true,userGesture:true});if(r.exceptionDetails)throw Error(r.exceptionDetails.exception?.description||r.exceptionDetails.text);return r.result?.value;}};}
 async function freePort(){const s=net.createServer();await new Promise(r=>s.listen(0,'127.0.0.1',r));const p=s.address().port;await new Promise(r=>s.close(r));return p;}
 async function attach(target){const ws=new WebSocket(target.webSocketDebuggerUrl);await new Promise((r,j)=>{ws.addEventListener('open',r,{once:true});ws.addEventListener('error',j,{once:true});});sockets.add(ws);return {socket:ws,page:connect(ws),target};}
 async function targets(){return fetch('http://127.0.0.1:'+port+'/json/list').then(r=>r.json());}
-async function launch(){port=await freePort();child=spawn(executable,['--remote-debugging-port='+port,'--user-data-dir='+profile,'--scodex-home='+fakeRoot,'--disable-gpu'],{cwd:output,windowsHide:true,stdio:['ignore','ignore','pipe'],env:{...process.env,SCODEX_HOME:fakeRoot,SCODEX_REFERENCE_HOME:path.join(temporary,'reference'),SCODEX_REFERENCE_AGENTS_HOME:path.join(temporary,'agents')}});let err='';child.stderr.on('data',s=>{err=(err+s).slice(-4000);});const target=await wait(async()=>{if(child.exitCode!==null)throw Error('EXE exit '+child.exitCode+' '+err);return (await targets()).find(t=>t.type==='page'&&t.url.startsWith('file:')&&!t.url.includes('workspaceWindow='));},'Actual EXE startup',45000);const a=await attach(target);socket=a.socket;cdp=a.page;await wait(()=>cdp.evaluate('Boolean(window.scodex&&document.querySelector("[aria-label=输入工作内容]"))'),'Main renderer');return state();}
+async function launch(){port=await freePort();child=spawn(executable,[...(source?[root]:[]),'--remote-debugging-port='+port,'--user-data-dir='+profile,'--scodex-profile='+profile,'--scodex-home='+fakeRoot,'--disable-gpu','--no-proxy-server'],{cwd:output,windowsHide:true,stdio:['ignore','ignore','pipe'],env:{...process.env,SCODEX_HOME:fakeRoot,SCODEX_REFERENCE_HOME:path.join(temporary,'reference'),SCODEX_REFERENCE_AGENTS_HOME:path.join(temporary,'agents'),APPDATA:path.join(temporary,'appdata'),LOCALAPPDATA:path.join(temporary,'localappdata')}});let err='';child.stderr.on('data',s=>{err=(err+s).slice(-4000);});const target=await wait(async()=>{if(child.exitCode!==null)throw Error('EXE exit '+child.exitCode+' '+err);return (await targets()).find(t=>t.type==='page'&&t.url.startsWith(source?'http://127.0.0.1:4178':'file:')&&!t.url.includes('workspaceWindow='));},'Actual EXE startup',45000);const a=await attach(target);socket=a.socket;cdp=a.page;await wait(()=>cdp.evaluate('Boolean(window.scodex&&document.querySelector("[aria-label=输入工作内容]"))'),'Main renderer');return state();}
 const state=()=>cdp.evaluate('window.scodex.getAppState()');
-async function saved(){await wait(()=>cdp.evaluate('document.querySelector(".history-save-state")?.textContent==="已保存到本机"'),'History saved');return state();}
+async function saved(){await wait(()=>cdp.evaluate('!document.querySelector(".history-save-state")'),'History saved');return state();}
 async function persisted(id,fn=()=>true){return wait(async()=>{const s=await state(),c=s.library.conversations.find(c=>c.id===id);return c&&fn(c)&&c;},'Persisted '+id);}
 async function click(label,page=cdp){await wait(()=>page.evaluate('(()=>{const e=document.querySelector(\'[aria-label='+json(label)+']\');if(!e||e.disabled)return false;e.click();return true})()'),'Button '+label);}
 async function textClick(selector,text,page=cdp){await wait(()=>page.evaluate('(()=>{const e=[...document.querySelectorAll('+json(selector)+')].find(e=>e.textContent.trim()==='+json(text)+');if(!e||e.disabled)return false;e.click();return true})()'),'Text '+text);}
@@ -72,6 +77,8 @@ async function answerIn(id, previous, predicate = m => !m?.error && m?.content?.
   return chat;
 }
 async function check(name, fn) {
+  if (scope === 'legacy-checkpoint' && !['legacy-archives-open-without-running-or-changing-the-current-chat',
+    'revisions-and-legacy-checkpoint-remain-usable-after-restart'].includes(name)) return;
   report.stage = name;
   const evidence = await fn();
   report.checks.push({ name, status: 'passed', evidence });
@@ -127,6 +134,11 @@ async function setup() {
     attachments: [{ name: '原附件.txt', size: Buffer.byteLength(attachment), mimeType: 'text/plain', parsed: true, text: attachment, format: 'text' }] },
     { id: 'a2', role: 'assistant', content: '旧后续回答' }];
   const limited = chat('limit-chat', Array.from({ length: 12 }, (_, index) => ({ id: 'oldmsg-' + index, role: index % 2 ? 'assistant' : 'user', content: ('长对话已确认上下文保留了历史输入和对应输出的事实，验证后续追问仍然可以正常使用。').repeat(8) + index })), { draft: '历史当前草稿' });
+  const oldPrefix = limited.messages.slice(0, -2);
+  const oldCheckpoint = { summary: legacySummary, throughId: oldPrefix.at(-1).id,
+    sourceHash: historyHash(oldPrefix.map(({ role, content }) => ({ role, content }))), createdAt: now };
+  limited.messages.splice(-2, 0, { id: 'legacy-compact-user', role: 'user', content: '/compact', contextAction: true },
+    { id: 'legacy-compact-answer', role: 'assistant', content: '已压缩当前聊天的上下文。', contextAction: true, contextCheckpoint: oldCheckpoint });
   limited.revisionId = 'working-latest';
   limited.revisions = Array.from({ length: 23 }, (_, index) => ({ id: 'old-' + index, label: '旧记录 ' + (index + 1),
     createdAt: new Date(Date.parse(now) - (23 - index) * 1000).toISOString(), messages: [prefix[0], { ...prefix[1], content: '可阅读历史 ' + (index + 1) }] }));
@@ -146,9 +158,10 @@ async function setup() {
 }
 (async () => {
   try {
+    report.scope = scope;
     await setup();
     report.executableSha256 = crypto.createHash('sha256').update(await fs.readFile(executable)).digest('hex');
-    report.asarSha256 = crypto.createHash('sha256').update(await fs.readFile(path.join(path.dirname(executable), 'resources/app.asar'))).digest('hex');
+    if (!source) report.asarSha256 = crypto.createHash('sha256').update(await fs.readFile(path.join(path.dirname(executable), 'resources/app.asar'))).digest('hex');
     server = http.createServer(async (req, res) => {
       let text = ''; for await (const chunk of req) text += chunk;
       try {
@@ -205,7 +218,9 @@ async function setup() {
       const after = await answerIn('revision-chat', 'a2');
       assert.equal(requests.length, count + 1);
       const request = requests.at(-1);
-      assert.equal(request.prompt, '最新提示原位编辑');
+      const [prompt, attachmentLabels] = request.prompt.split('\n\n用户附件编号（attachment）');
+      assert.equal(prompt, '最新提示原位编辑');
+      assert.ok(attachmentLabels?.includes('原图片.png') && attachmentLabels.includes('原附件.txt'));
       assert.equal(request.imageCount, 1);
       assert.ok(historyHas(request, 'ATTACH-REVISION-6142'), 'Attachments are separate user data messages, not the final prompt');
       assert.ok(historyHas(request, '首问旧回答'));
@@ -213,6 +228,7 @@ async function setup() {
       assert.deepEqual(request.tools, []);
       assert.deepEqual(after.messages.slice(0, 2), before.messages.slice(0, 2));
       assert.notEqual(after.messages[2].id, 'u2'); assert.equal(after.messages.length, 4);
+      assert.equal(after.messages[2].content, '最新提示原位编辑');
       assert.equal(after.messages[2].attachments[0].text, 'ATTACH-REVISION-6142');
       assert.equal(after.draft, before.draft); assert.equal(after.revisions, undefined);
       await send('编辑后普通追问');
@@ -318,18 +334,21 @@ async function setup() {
       assert.equal(await cdp.evaluate(`Boolean(document.querySelector('.continue-message'))`), true);
       return { editBlockedInPrimaryAndChild: true, noExtraRequest: true, continueOfferedSeparately: true };
     });
-    await check('no-20-version-cap-compaction-and-restart', async () => {
+    await check('revisions-and-legacy-checkpoint-remain-usable-after-restart', async () => {
       await selectChat('limit-chat');
       const before = await current('limit-chat');
       await edit(before.messages.at(-2).id, '有23份历史后仍原位编辑');
       const after = await answerIn('limit-chat', before.messages.at(-1).id);
       assert.equal(after.draft, '历史当前草稿');
       assert.deepEqual(archiveIds(await state()), archived);
-      await send('/compact');
-      const compacted = await answerIn('limit-chat', after.messages.at(-1).id, m => Boolean(m?.contextCheckpoint && m?.contextAction));
-      await send('压缩后继续正常追问');
-      const followed = await answerIn('limit-chat', compacted.messages.at(-1).id);
-      assert.ok(followed.messages.some(m => m.contextCheckpoint));
+      assert.ok(historyHas(requests.at(-1), legacySummary));
+      assert.ok(!requests.at(-1).history.some(message => message.text === '/compact'));
+      const count = requests.length;
+      await send('使用已经保存的摘要继续追问');
+      const followed = await answerIn('limit-chat', after.messages.at(-1).id);
+      assert.equal(requests.length, count + 1);
+      assert.ok(historyHas(requests.at(-1), legacySummary));
+      assert.ok(followed.messages.some(m => m.contextCheckpoint?.summary === legacySummary));
       const total = requests.length;
       await quit(); assert.equal((await launch()).version, version);
       const reopened = await state();

@@ -1,0 +1,5 @@
+interface:
+  display_name: "Windows Electron 安装交付"
+  short_description: "构建并核验 Windows Electron 安装升级，保留用户数据并支持回滚"
+policy:
+  allow_implicit_invocation: true

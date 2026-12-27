@@ -15,6 +15,7 @@ const [exe, version, evidence] = process.argv.slice(2);
 const devSource = exe === '--source-dev';
 const fromSource = devSource || exe === '--source';
 const entryLayoutOnly = process.argv.includes('--entry-layout-only');
+const proxyRecoveryOnly = process.argv.includes('--proxy-recovery-only');
 const cardOnly = process.argv.includes('--card-only');
 const cardBaseline = process.argv.includes('--card-baseline');
 const artifactOnly = process.argv.includes('--role-artifact-only');
@@ -40,7 +41,7 @@ const requests = [];
 const proxyAttempts = { allowed: 0, blocked: 0 };
 const report = { executable, version, platform: process.platform, os: os.release(), arch: process.arch,
   execution: devSource ? 'source-vite-dev' : fromSource ? 'source-vite-preview' : 'packaged',
-  scope: entryLayoutOnly ? 'composer-dialog-layout' : artifactOnly ? 'role-artifact' : rolesOnly ? 'role-collaboration' : 'navigation-and-model-center',
+  scope: proxyRecoveryOnly ? 'proxy-recovery' : entryLayoutOnly ? 'composer-dialog-layout' : artifactOnly ? 'role-artifact' : rolesOnly ? 'role-collaboration' : 'navigation-and-model-center',
   modelService: '127.0.0.1 fixture', checks: [], requests, proxyAttempts };
 let application;
 let socket;
@@ -681,9 +682,13 @@ async function testAdvanced(profile) {
   const reliabilityScope = '.mc-reliability';
   assert.equal(await textOf(reliabilityScope + ' h3'), '连接与可靠性');
   const reliabilitySections = await render(() => [...document.querySelectorAll('.mc-reliability .mc-section h4')].map(node => node.textContent.trim()));
-  assert.deepEqual(reliabilitySections, ['自动重连', '请求超时', '任务恢复', '子任务调度', '备用线路与熔断']);
+  assert.deepEqual(reliabilitySections, ['重试与超时设置', '超时配置', '任务恢复', '子任务调度', '备用线路与熔断']);
   assert.match(await textOf(reliabilityScope), /全局在线请求/);
   assert.match(await textOf(reliabilityScope), /结果未知的请求不自动重发/);
+  const initialFailover = (await state()).directory.failover;
+  assert.deepEqual([initialFailover.failureThreshold, initialFailover.errorRateThreshold, initialFailover.errorRateWindow,
+    initialFailover.minimumSamples, initialFailover.cooldownSec, initialFailover.probeSuccesses], [9, 0.6, 20, 10, 60, 3]);
+  check('备用线路熔断默认值可回读', { failureThreshold: 9, errorRateThreshold: 0.6, errorRateWindow: 20, minimumSamples: 10, probeSuccesses: 3 });
 
   await render(() => {
     const switches = [...document.querySelectorAll('.mc-reliability input[role="switch"]')];
@@ -701,15 +706,25 @@ async function testAdvanced(profile) {
   assert.equal(toggledReliability.failoverEnabled, true);
   check('自动重连和备用线路开关保存回读', { autoReconnect: false, failoverEnabled: true });
 
-  await setControl(reliabilityScope, '最大自动重连次数', '6');
+  await setControl(reliabilityScope, '错误率阈值（%）', '75');
+  await setControl(reliabilityScope, '错误率统计窗口（请求数）', '30');
+  await setControl(reliabilityScope, '最小请求数', '24');
+  await setControl(reliabilityScope, '恢复成功阈值', '2');
+  await save();
+  const configuredFailover = (await state()).directory.failover;
+  assert.deepEqual([configuredFailover.errorRateThreshold, configuredFailover.errorRateWindow,
+    configuredFailover.minimumSamples, configuredFailover.probeSuccesses], [0.75, 30, 24, 2]);
+  check('备用线路错误率与恢复参数保存回读', { errorRateThreshold: 0.75, errorRateWindow: 30, minimumSamples: 24, probeSuccesses: 2 });
+
+  await setControl(reliabilityScope, '最大自动重连次数', '11');
   const invalidRetry = await render(() => ({
     invalid: document.querySelector('.mc-reliability [aria-label="最大自动重连次数"]')?.getAttribute('aria-invalid'),
     alert: document.querySelector('.mc-reliability [role="alert"]')?.textContent || '',
   }));
   assert.equal(invalidRetry.invalid, 'true');
-  assert.match(invalidRetry.alert, /retryLimit.*0—5/);
+  assert.match(invalidRetry.alert, /retryLimit.*0—10/);
   await button('恢复此项推荐值', reliabilityScope);
-  assert.equal(await valueOf('.mc-reliability [aria-label="最大自动重连次数"]'), '5');
+  assert.equal(await valueOf('.mc-reliability [aria-label="最大自动重连次数"]'), '9');
 
   await setControl(reliabilityScope, '首次重连等待（秒）', '5');
   await setControl(reliabilityScope, '最大重连等待（秒）', '4');
@@ -724,6 +739,10 @@ async function testAdvanced(profile) {
   for (const [key, value] of Object.entries(recommendedReliability)) {
     assert.equal(restoredReliability[key], value, 'Recommended reliability setting: ' + key);
   }
+  assert.deepEqual([restoredReliability.directory.failover.enabled, restoredReliability.directory.failover.failureThreshold,
+    restoredReliability.directory.failover.errorRateThreshold, restoredReliability.directory.failover.errorRateWindow,
+    restoredReliability.directory.failover.minimumSamples, restoredReliability.directory.failover.cooldownSec,
+    restoredReliability.directory.failover.probeSuccesses], [false, 9, 0.6, 20, 10, 60, 3]);
   check('可靠性分组、无效反馈及全部推荐值恢复保存回读', { settingCount: Object.keys(recommendedReliability).length });
 
   await setControl(reliabilityScope, '最大自动重连次数', '3');
@@ -788,7 +807,7 @@ async function testChat(secondary, workspace) {
 
   await setControl(composerInput, null, failedPrompt);
   await click('[aria-label="发送消息"]');
-  const repair = '.message-error .repair-connection';
+  const repair = '.message-error .repair-connection:not(.continue-message)';
   await wait(() => textOf(repair), 'Failed chat offers a repair button', 20000);
   const draft = '草稿继续保留，连接修复后不自动发送';
   await setControl(composerInput, null, draft);
@@ -945,6 +964,8 @@ const lastDetails = lastReply + ' .turn-execution';
 async function revealLastActivity() {
   const summary = lastReply + ' .assistant-activity:not([open]) > summary';
   if (await render(selector => Boolean(document.querySelector(selector)), summary)) await pointer(summary);
+  const allRecords = lastReply + ' .transcript-process[open] [data-process-action="all"]';
+  if (await render(selector => Boolean(document.querySelector(selector)), allRecords)) await pointer(allRecords);
 }
 async function settleDetails(label) {
   await wait(() => render(() => !document.querySelector('[aria-label="停止生成"]')), 'Turn finished before inspecting details', 20000);
@@ -962,6 +983,36 @@ async function sendTurn(text) {
   await setControl(composerInput, null, text);
   await click('[aria-label="发送消息"]');
 }
+async function testProxyRecovery(accounts, blockedProxyUrl, workingProxyUrl) {
+  await updateSandboxConnection({ retryLimit: 0, proxyService: { id: accounts.secondary, url: blockedProxyUrl } });
+  await click('[aria-label="新聊天"]');
+  await pick('mode4', modelIds[3]);
+  const before = requests.length, blocked = proxyAttempts.blocked;
+  await sendTurn('验证代理返回无来源标记的 HTTP 502。');
+  const unknown = await settleDetails('未完成');
+  assert.match(unknown, /送达或完成状态未知.*HTTP 502/u);
+  assert.equal(requests.length, before);
+  assert.ok(proxyAttempts.blocked > blocked);
+  const repair = lastReply + ' .repair-connection:not(.continue-message)';
+  assert.equal(await render(selector => Boolean(document.querySelector(selector)), repair), false);
+  assert.match(await textOf(lastReply + ' .message-error'), /继续原任务/u);
+  check('经过代理的普通 502 保持结果未知，只提供续接，未绕开代理', { reachedModel: false });
+
+  const refusedPort = await freePort();
+  await updateSandboxConnection({ proxyService: { id: accounts.secondary, url: 'http://127.0.0.1:' + refusedPort } });
+  await click('[aria-label="新聊天"]');
+  await pick('mode4', modelIds[3]);
+  await sendTurn('验证发送前无法与独立代理建立连接。');
+  const known = await settleDetails('未完成');
+  assert.match(known, /独立代理.*确认未发出/u);
+  assert.equal(requests.length, before);
+  await click(repair);
+  assert.equal(await activeService(), accounts.secondary);
+  await click('[aria-label="关闭模型与连接"]');
+  await updateSandboxConnection({ proxyService: { id: accounts.secondary, url: workingProxyUrl } });
+  check('确认未发出的代理连接失败可修复原账号，未绕开代理', { reachedModel: false, correctService: true });
+}
+
 async function testTurnExecution(accounts, profile, executableContext, blockedProxyUrl, proxyUrl) {
   await updateSandboxConnection({ preferences: { main: { inputRate: 1000, outputRate: 2000 } } });
   await newManualMain();
@@ -1025,20 +1076,7 @@ async function testTurnExecution(accounts, profile, executableContext, blockedPr
   assert.equal(requests.length, startPartial + 1);
   check('401、404、429、502、503 及中断流均不自动重发，保留已收正文', { failures, attemptsPerCase: 1, keptPartial: true });
 
-  await updateSandboxConnection({ proxyService: { id: accounts.secondary, url: blockedProxyUrl } });
-  await click('[aria-label="新聊天"]');
-  await pick('mode4', modelIds[3]);
-  const beforeProxy = requests.length, beforeBlocked = proxyAttempts.blocked;
-  await sendTurn('验证独立代理拒绝。');
-  const proxyFailure = await settleDetails('未完成');
-  assert.match(proxyFailure, /独立代理/);
-  assert.equal(requests.length, beforeProxy);
-  assert.ok(proxyAttempts.blocked > beforeBlocked);
-  await click(lastReply + ' .repair-connection');
-  assert.equal(await activeService(), accounts.secondary);
-  await click('[aria-label="关闭模型与连接"]');
-  await updateSandboxConnection({ proxyService: { id: accounts.secondary, url: proxyUrl } });
-  check('代理拒绝不绕过，修复直达原账号', { reachedModel: false, correctService: true });
+  await testProxyRecovery(accounts, blockedProxyUrl, proxyUrl);
 
   const lastCollaboration = lastDetails + ' [aria-label="只读协作结果"]';
   await page.command('Emulation.setDeviceMetricsOverride', { width: 560, height: 660, deviceScaleFactor: 1.25, mobile: false });
@@ -1756,6 +1794,13 @@ async function main() {
         category, openSettings, useModelPage, quit, start, check, requests, proxyAttempts, accounts, baseUrl, proxyUrl,
         blockedProxyUrl, syntheticKeys, modelIds, output, report, profile, executableContext, catalogGate, backToChat,
         clipboardMode: fromSource ? 'fixture' : 'native', baseline: cardBaseline });
+      await quit();
+      report.status = 'passed';
+      return;
+    }
+    if (proxyRecoveryOnly) {
+      const accounts = await seedRoleConnections(baseUrl, proxyUrl);
+      await testProxyRecovery(accounts, blockedProxyUrl, proxyUrl);
       await quit();
       report.status = 'passed';
       return;

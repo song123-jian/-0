@@ -69,13 +69,19 @@ export function parseDeliveryReport(answer) {
 }
 
 export function deliveryProgress(evidence, answer = '') {
-  if (!evidence || answer && evidence.status === 'ready') return [];
+  if (!evidence) return [];
   const checks = evidence.checks || {};
+  const reports = checks.reports;
+  const reported = reports ? [[`命令验收报告 ${reports.passed} 份通过（${reports.passedChecks} 个检查项）`,
+    reports.failed > 0 && `${reports.failed} 份未通过`, reports.recovered > 0 && `${reports.recovered} 份已恢复`,
+    reports.superseded > 0 && `${reports.superseded} 份由新版替代`].filter(Boolean).join(' · ')] : [];
+  if (answer && evidence.status === 'ready') return reported;
   const lines = [
+    ...reported,
     `已记录写入 ${Number.isFinite(checks.writes) ? checks.writes : 0} 份，已核对 ${Number.isFinite(checks.verifiedWrites) ? checks.verifiedWrites : 0} 份`,
     `回读 ${Number.isFinite(checks.reads) ? checks.reads : 0} 次，验证命令 ${Number.isFinite(checks.commands) ? checks.commands : 0} 条`,
   ];
-  if (checks.fileSummary) lines.push('文件分类：源码 ' + checks.fileSummary.source + ' · 测试 ' + checks.fileSummary.test + ' · 生成物 ' + checks.fileSummary.generated + ' · 文档 ' + checks.fileSummary.documentation + ' · 其他 ' + checks.fileSummary.other + (checks.fileSummary.complete ? '' : '（仅已确认范围）'));
+  if (checks.fileSummary) lines.push('文件分类：源码 ' + checks.fileSummary.source + ' · 测试 ' + checks.fileSummary.test + ' · 生成物 ' + checks.fileSummary.generated + ' · 临时项 ' + checks.fileSummary.temporary + ' · 文档 ' + checks.fileSummary.documentation + ' · 其他 ' + checks.fileSummary.other + (checks.fileSummary.complete ? '' : '（仅已确认范围）'));
   if (Array.isArray(checks.missing) && checks.missing.length) lines.push('缺少验证的文件：' + checks.missing.join('、'));
   if (Array.isArray(evidence.issues) && evidence.issues.length) lines.push(`待处理问题 ${evidence.issues.length} 项，详见下方核对提示`);
   return lines;

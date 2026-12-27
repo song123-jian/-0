@@ -1,8 +1,8 @@
 # Scodex Workbench
 
-Scodex 工作台是基于 Electron、React 和 Vite 的 Windows 桌面应用。它支持无项目对话、本地任务、项目文件、Git 和拉取请求、技能及 MCP 连接。
+Scodex 工作台是基于 Electron、React 和 Vite 的 Windows 桌面 AI 工作台，面向需要在本机项目、代码、文档和表格之间完成工作的开发者与知识工作者。主流程是打开或创建项目、说明目标并确认上下文与权限、执行中查看过程、检查文件差异和交付结果，再完成任务或手动续接。它支持无项目对话、本地任务、项目文件、Git 和拉取请求、技能及 MCP 连接，可按当前配置使用本地或在线模型。
 
-当前仓库源码版本为 **1.3.236**。下方下载入口仍对应 **1.3.214** 便携包；同步源码与构建输入不更新该发行资产。源码测试与程序包的对应边界见[项目交接](docs/HANDOFF.md)和[测试交接](docs/TEST_HANDOFF.md)。
+当前仓库源码版本为 **1.3.243**。下方便携包下载入口仍对应 **1.3.214**。源码版本与公开下载包分别维护，源码更新或本机正式替换不会自动更新公开下载资产。源码、候选与正式程序的对应证据见[项目交接](docs/HANDOFF.md)和[测试交接](docs/TEST_HANDOFF.md)。产品主流程及验收场景见[产品主流程](docs/PRODUCT_PATH.md)。
 
 ## 下载 Windows x64 便携版
 
@@ -26,4 +26,4 @@ test 脚本运行单元测试。需要单独安装旧版 Windows 命令行启动
 
 完整 Windows 便携包所需的固定版本资源及构建步骤见[构建输入](docs/BUILD_INPUTS.md)。仓库只跟踪本版源码与所需构建材料。成品 EXE 存放在同仓库的发行资产中。
 
-[项目交接](docs/HANDOFF.md) · [开发流程](docs/WORKFLOW.md)
+[产品主流程](docs/PRODUCT_PATH.md) · [项目交接](docs/HANDOFF.md) · [开发流程](docs/WORKFLOW.md) · [AGENTS 与 Skill 使用说明](docs/AGENTS_AND_SKILLS.md)

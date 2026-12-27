@@ -13,6 +13,7 @@ const offlineBuilder = require('../build/offline-builder.cjs');
 const publicPortableBuilder = require('../build/public-portable-builder.cjs');
 const nativePath = 'node_modules/@napi-rs/canvas-win32-x64-msvc/skia.win32-x64-msvc.node';
 const nativeBytes = Buffer.from('native');
+const desktopCapturePath = 'resources/desktop/scodex-desktop-capture.exe';
 const packageBytes = Buffer.from(JSON.stringify({ version, main: 'electron/main.cjs' }));
 
 async function fixture(t) {
@@ -33,6 +34,8 @@ async function fixture(t) {
   const unpacked = path.join(resources, 'app.asar.unpacked');
   await fs.mkdir(path.join(directory, 'locales'), { recursive: true });
   await fs.mkdir(path.join(unpacked, path.dirname(nativePath)), { recursive: true });
+  await fs.mkdir(path.join(resources, 'desktop'), { recursive: true });
+  await fs.writeFile(path.join(directory, desktopCapturePath), 'capture');
   await fs.writeFile(path.join(directory, 'Scodex.exe'), 'exe');
   await fs.writeFile(path.join(directory, 'icudtl.dat'), 'icu');
   await fs.writeFile(path.join(directory, 'resources.pak'), 'pak');
@@ -76,6 +79,18 @@ test('rejects an application directory missing ICU runtime data', async t => {
   const { directory, asarApi } = await fixture(t);
   await fs.rm(path.join(directory, 'icudtl.dat'));
   await assert.rejects(verifyWindowsAppOutput(directory, { asarApi }), /缺少 Electron 运行资源 icudtl\.dat/);
+});
+
+test('rejects a missing Windows desktop capture executable', async t => {
+  const { directory, asarApi } = await fixture(t);
+  await fs.rm(path.join(directory, desktopCapturePath));
+  await assert.rejects(verifyWindowsAppOutput(directory, { asarApi }), /缺少 桌面捕获组件/);
+});
+
+test('rejects an empty Windows desktop capture executable', async t => {
+  const { directory, asarApi } = await fixture(t);
+  await fs.writeFile(path.join(directory, desktopCapturePath), '');
+  await assert.rejects(verifyWindowsAppOutput(directory, { asarApi }), /桌面捕获组件.+不完整/);
 });
 
 test('rejects an ASAR entry whose native module was omitted from app.asar.unpacked', async t => {

@@ -1,0 +1,4 @@
+interface:
+  display_name: "搜索意图与文章写作"
+  short_description: "按搜索目的组织标题、首段和正文，核对事实、时效和读者行动"
+  default_prompt: "请使用 $seo-writing，根据读者的搜索问题编写或优化网页文章，给出标题、摘要、正文及必要发布字段。"

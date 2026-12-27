@@ -26,7 +26,7 @@ const neutralAccentOnly = process.argv.includes('--neutral-accent');
 const accentOnly = accentRestartOnly || process.argv.includes('--accent');
 const codeThemeRestartOnly = process.argv.includes('--code-theme-restart');
 const codeThemesOnly = codeThemeRestartOnly || process.argv.includes('--code-themes');
-const round = path.join(root, typographyOnly ? 'release' : 'release/round-1.3.81');
+const round = path.resolve(process.env.SCODEX_APPEARANCE_ROUND || path.join(root, typographyOnly ? 'release' : 'release/round-1.3.81'));
 const executable = path.resolve(process.env.SCODEX_APPEARANCE_EXE || path.join(round, 'candidate-r18/win-unpacked/Scodex工作台.exe'));
 const output = path.resolve(process.env.SCODEX_APPEARANCE_OUTPUT || path.join(round, `appearance-ui-${randomUUID()}`));
 const subdirectory = path.relative(round, output);
@@ -38,6 +38,7 @@ const file = path.join(profile, 'settings.json');
 const version = require('../package.json').version;
 const report = { status: '未测试', version, executable, checks: [] };
 const legacy = '#3976B8';
+const legacyDefaultAccent = '#176C5B';
 const light = { accentColor: '#2878C7', backgroundColor: '#DDEBF4', foregroundColor: '#193247', fontFamily: 'Segoe UI', codeFontFamily: 'Courier New', contrast: 88, translucentSidebar: true };
 const dark = { accentColor: '#7259B8', backgroundColor: '#1B2330', foregroundColor: '#E9F1F9', fontFamily: 'Calibri', codeFontFamily: 'Consolas', contrast: 30, translucentSidebar: false };
 let child, port, page, socket, miniSocket, owned = false;
@@ -223,9 +224,16 @@ async function actualPalette(expected, currentMode, insideSettings = true) {
 }
 
 async function showFeature(id) {
-  const more = '.sidebar-feature-navigation button[aria-controls="activity-more-menu"]';
-  await click(more);
-  await click('#activity-more-menu button[data-view=' + q(id) + ']');
+  const labels = { assistant: '项目工作台', git: '版本控制' };
+  const name = labels[id];
+  assert.ok(name, `No current command-palette entry for ${id}`);
+  await click('[aria-label="搜索工具与聊天"]');
+  await wait(() => page.evaluate('Boolean(document.querySelector(".command-palette[open]"))'), 'Command palette opened');
+  await enter('.command-palette input' + label('搜索工具与聊天'), name);
+  await wait(() => page.evaluate(`Boolean([...document.querySelectorAll('.command-palette [role="option"]')]
+    .find(option => option.textContent.trim().startsWith(${q(name)})))`), `Command palette result ${name}`);
+  await click('.command-palette [role="option"]', name);
+  await wait(() => page.evaluate(`document.querySelector('.app-shell')?.dataset.workbenchView === ${q(id)}`), `Workspace view ${id}`);
 }
 
 async function backToChat() {
@@ -270,7 +278,9 @@ async function prepare() {
     projects.push({ id, name: localFontsOnly ? `Font preview ${id}` : name, path: directory, createdAt: now, updatedAt: now });
   }
   await fs.writeFile(file, JSON.stringify({ workspaceRoot: projects[0].path, projects, activeProjectId: projects[0].id,
-    preferences: { themeMode: 'light', accentColor: legacy, closeConfirmation: 'never', closeToTray: false,
+    preferences: { themeMode: 'light', ...(appearancePresetsOnly
+      ? { appearancePreset: 'chatgpt', accentColor: legacyDefaultAccent } : { accentColor: legacy }),
+      closeConfirmation: 'never', closeToTray: false,
       terminalShell: surfaces || typographyOnly ? 'powershell' : 'cmd',
       ...(surfaces || typographyOnly ? { terminalPlacement: 'bottom' } : {}) } }));
   const conversations = projects.map(p => ({ id: p.id + '-chat', projectId: p.id, title: p.name, createdAt: now, updatedAt: now,
@@ -378,7 +388,8 @@ async function checkTypography() {
   const surface = async (selector, family, weight, style, target = page) => {
     const stack = await css(selector, 'font-family', target);
     assert.ok(stack?.includes(family), `${selector} uses ${family}. Received ${stack}`);
-    assert.equal(await css(selector, 'font-weight', target), weight, selector);
+    const actualWeight = await css(selector, 'font-weight', target);
+    assert.equal(actualWeight, weight, `${selector} expects ${weight}; computed ${actualWeight}; ui variable ${await css(selector, '--ui-font-weight', target)}; saved ${JSON.stringify({ fontVariant: (await persisted()).fontVariant, appearancePreset: (await persisted()).appearancePreset })}`);
     assert.equal(await css(selector, 'font-style', target), style, selector);
   };
   const typography = async (palette, values) => {
@@ -498,7 +509,7 @@ async function checkTypography() {
   const screenshot = await page.command('Page.captureScreenshot', { format: 'png' });
   await fs.writeFile(path.join(output, 'appearance-typography.png'), Buffer.from(screenshot.data, 'base64'), { flag: 'wx' });
   const beforeFontReset = await persisted();
-  await click('.settings-row button', '恢复 ChatGPT 字体');
+  await click('.settings-row button', '恢复默认字体');
   const restored = await wait(async () => {
     const p = await persisted();
     return p.themePalettes.light.fontFamily === 'system' && p.themePalettes.light.codeFontFamily === 'default'
@@ -612,7 +623,7 @@ async function checkCodeThemes() {
   await settings();
   assert.equal(await settingValue('代码主题'), 'default');
   assert.equal(await css('.app-shell', '--code-theme-background'), '');
-  assert.equal(await css('.app-shell', '--accent'), legacy);
+  assert.equal(await css('.app-shell', '--accent'), require('../electron/appearance-presets.json').scodex[await theme()].accentColor);
   if (!codeThemeRestartOnly) {
     for (const id of Object.keys(themes)) {
       await select('代码主题', id, prefs => prefs.codeTheme === id);
@@ -725,25 +736,43 @@ async function checkCodeThemes() {
 }
 
 async function checkAppearancePresets() {
+  const { appearancePresentation } = await import('../src/lib/appearance.js');
   const catalog = require('../electron/appearance-presets.json');
-  const pendingRestarts = new Set(Object.keys(catalog));
+  const pendingRestarts = new Set(Object.keys(catalog).filter(id => id !== 'scodex'));
   const selected = '主题预设';
   const names = Object.fromEntries(['light', 'dark'].map(currentMode => [currentMode, Object.entries(catalog)
-    .filter(([, value]) => value[currentMode]).map(([id]) => id)]));
+    .filter(([id, value]) => id !== 'scodex' && value[currentMode]).map(([id]) => id)]));
   assert.equal(names.light.length, 16);
   assert.equal(names.dark.length, 28);
   const toRGB = hex => 'rgb(' + hex.slice(1).match(/.{2}/g).map(value => parseInt(value, 16)).join(', ') + ')';
+  const mixHex = (first, second, weight) => '#' + first.slice(1).match(/../g).map((value, index) =>
+    Math.round(parseInt(value, 16) * (1 - weight) + parseInt(second.slice(1 + index * 2, 3 + index * 2), 16) * weight)
+      .toString(16).padStart(2, '0')).join('');
   const show = async (id, expected, currentMode, overrides = {}) => {
     const values = { ...expected, ...overrides };
+    const expectedSurface = id === 'scodex' ? mixHex(values.backgroundColor, values.foregroundColor, currentMode === 'dark' ? .045 : .035) : values.backgroundColor;
     await wait(() => page.evaluate("document.querySelector('.app-shell')?.dataset.appearancePreset")
       .then(actual => actual === id), 'Rendered preset ' + currentMode + ' ' + id);
-    await wait(async () => await css('.app-shell', '--surface') === values.backgroundColor
-      && await css('.app-shell', '--ink') === values.foregroundColor
-      && await css('.app-shell', '--accent') === values.accentColor, 'Applied preset colors ' + currentMode + ' ' + id);
+    const savedPreferences = await persisted();
+    const resolvedInk = appearancePresentation(savedPreferences, currentMode).style['--ink'];
+    await wait(async () => {
+      const actual = {
+        preset: await page.evaluate("document.querySelector('.app-shell')?.dataset.appearancePreset"),
+        mode: await theme(), paper: await css('.app-shell', '--paper'), surface: await css('.app-shell', '--surface'),
+        ink: await css('.app-shell', '--ink'), accent: await css('.app-shell', '--accent'),
+      };
+      report.lastAppearancePreset = { id, mode: currentMode,
+        expected: { paper: values.backgroundColor, surface: expectedSurface, presetInk: values.foregroundColor,
+          resolvedInk, accent: values.accentColor }, actual,
+        saved: { selected: await settingValue(selected), palette: savedPreferences.themePalettes.light } };
+      return actual.paper === values.backgroundColor && actual.surface === expectedSurface
+        && actual.ink === resolvedInk && actual.accent === values.accentColor;
+    }, 'Applied preset colors ' + currentMode + ' ' + id);
     assert.equal(await theme(), currentMode);
-    assert.equal(await css('.settings-detail', 'background-color'), toRGB(values.backgroundColor));
-    assert.equal(await css('.app-shell', '--surface'), values.backgroundColor);
-    assert.equal(await css('.app-shell', '--ink'), values.foregroundColor);
+    assert.equal(await css('.settings-detail', 'background-color'), toRGB(expectedSurface));
+    assert.equal(await css('.app-shell', '--paper'), values.backgroundColor);
+    assert.equal(await css('.app-shell', '--surface'), expectedSurface);
+    assert.equal(await css('.app-shell', '--ink'), resolvedInk);
     assert.equal(await css('.app-shell', '--accent'), values.accentColor);
     assert.equal(await css('.app-shell', '--preset-diff-added'), expected.diffAdded);
     assert.equal(await css('.app-shell', '--preset-diff-removed'), expected.diffRemoved);
@@ -752,7 +781,7 @@ async function checkAppearancePresets() {
   await settings();
   if (!presetFlowsOnly) {
     assert.equal(await settingValue(selected), 'scodex');
-    assert.equal(await css('.app-shell', '--accent'), legacy);
+    assert.equal(await css('.app-shell', '--accent'), catalog.scodex.light.accentColor);
     assert.equal(await settingValue('主题'), 'standard');
     await select('代码主题', 'harbor', p => p.codeTheme === 'harbor');
     await select('界面字体', 'Segoe UI', p => p.fontFamily === 'Segoe UI');
@@ -772,7 +801,7 @@ async function checkAppearancePresets() {
       success('all-' + currentMode + '-preset-variants-render-and-save', { applied: names[currentMode] });
     }
     assert.equal(pendingRestarts.size, 0);
-    success('all-29-preset-ids-restore-in-the-packaged-app-after-restart', { restartedLight: names.light, restartedDark: names.dark.filter(id => !names.light.includes(id)) });
+    success(`all-${Object.keys(catalog).length - 1}-preset-ids-restore-in-the-packaged-app-after-restart`, { restartedLight: names.light, restartedDark: names.dark.filter(id => !names.light.includes(id)) });
     assert.equal(await settingValue('代码主题'), 'harbor');
     assert.equal(await settingValue('界面字体'), 'Segoe UI');
     await mode('light');
@@ -783,7 +812,7 @@ async function checkAppearancePresets() {
     await mode('light');
     await show('proof', catalog.proof.light, 'light');
     await select(selected, 'scodex', p => p.appearancePreset === 'scodex');
-    assert.equal(await css('.app-shell', '--accent'), legacy);
+    assert.equal(await css('.app-shell', '--accent'), catalog.scodex.light.accentColor);
     assert.equal(await settingValue('代码主题'), 'harbor');
     assert.equal(await settingValue('界面字体'), 'Segoe UI');
     success('unsupported-mode-fallback-and-original-preferences-preserved');
@@ -814,7 +843,7 @@ async function checkAppearancePresets() {
   await mode('light');
   assert.equal(await settingValue(selected), 'catppuccin');
   await show('catppuccin', catalog.catppuccin.light, 'light', overrides);
-  assert.equal((await persisted()).accentColor, legacy);
+  assert.equal((await persisted()).accentColor, catalog.scodex.light.accentColor);
   success('independent-light-dark-overrides-and-real-git-diff-in-two-projects-after-restart');
 
   await click('.settings-theme-transfer summary');
@@ -1133,11 +1162,13 @@ async function checkPresetFontRestart() {
   await select('主题预设', 'scodex', p => p.appearancePreset === 'scodex');
   await project('appearance-b');
   const target = await openDetachedAppearanceChat('appearance-b-chat');
-  assert.equal(await css('.detached-messages', 'background-color', target), 'rgb(245, 247, 246)');
+  assert.equal(await css('.detached-workspace', '--surface', target), await css('.app-shell', '--surface'));
   await target.evaluate('document.querySelector(\'[aria-label="重新生成此回答"]\').click()');
   await wait(() => target.evaluate('Boolean(document.querySelector(".message-revision-dialog[open]"))'), 'Detached modal open');
   const dialog = await css('.message-revision-dialog', 'background-color', target);
-  assert.equal(dialog, 'rgb(255, 255, 255)');
+  const paper = await css('.detached-workspace', '--paper', target);
+  const paperRgb = 'rgb(' + paper.slice(1).match(/.{2}/g).map(value => parseInt(value, 16)).join(', ') + ')';
+  assert.equal(dialog, paperRgb);
   await target.evaluate('document.querySelector(".message-revision-buttons .secondary-button").click()');
   await wait(() => target.evaluate('!document.querySelector(".message-revision-dialog[open]")'), 'Detached modal cancelled');
   success('native-backdrop-keeps-detached-modal-surface-and-cancel', { dialogBackground: dialog });
@@ -1282,7 +1313,7 @@ async function checkPixelSizes() {
 
   await settings();
   await page.command('Emulation.setFocusEmulationEnabled', { enabled: true });
-  assert.equal(await readField(ui), '14');
+  assert.equal(await readField(ui), '16');
   assert.equal(await readField(code), '');
   await replaceField(ui, '17');
   await key('Enter', 13);
@@ -1660,7 +1691,7 @@ async function main() {
     return;
   }
   await settings();
-  assert.equal(await css('.app-shell', '--accent'), legacy);
+  assert.equal(await css('.app-shell', '--accent'), require('../electron/appearance-presets.json').scodex[await theme()].accentColor);
   assert.equal((await persisted()).terminalShell, 'cmd');
   await toggle('独立明暗主题', true);
   await setPalette('light', light);
@@ -1671,7 +1702,7 @@ async function main() {
   await mode('light');
   assert.deepEqual(await actualPalette(light, 'light'), lightUi);
   await toggle('独立明暗主题', false);
-  await wait(async () => await css('.app-shell', '--accent') === legacy, 'Original shared colors restored');
+  await wait(async () => await css('.app-shell', '--accent') === require('../electron/appearance-presets.json').scodex[await theme()].accentColor, 'Original shared colors restored');
   await toggle('独立明暗主题', true);
   assert.deepEqual(await actualPalette(light, 'light'), lightUi);
   const palettes = (await persisted()).themePalettes;

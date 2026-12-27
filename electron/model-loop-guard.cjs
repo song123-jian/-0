@@ -23,6 +23,11 @@ function callKey(name, input) {
   if (name === 'run_command') { args.cwd = path.posix.normalize(String(args.cwd || '.').replaceAll('\\', '/')); delete args.timeout_ms; }
   return digest({ name, args });
 }
+function failureCallKey(name, input) {
+  if (name !== 'run_command') return callKey(name, input);
+  const args = { ...input, cwd: path.posix.normalize(String(input?.cwd || '.').replaceAll('\\', '/')) };
+  return digest({ name, args });
+}
 function completedEffectKey(name, args, workspaceRoot) {
   if (!workspaceRoot || !args) return null;
   const resolve = target => {
@@ -51,9 +56,38 @@ function boundedSet(map, key, value) {
   if (map.size > CACHE_LIMIT) map.delete(map.keys().next().value);
 }
 
+function operationPaths(name, args = {}, result = {}) {
+  if (!FILE_CHANGES.has(name) && name !== 'run_command') return [];
+  if (name === 'move_files') return (args.moves || []).flatMap(move => [move?.from, move?.to]).filter(value => typeof value === 'string');
+  if (name === 'run_command') return result.trackedWritePaths || result.activity?.trackedWritePaths || [];
+  return [args.path, args.output_path].filter(value => typeof value === 'string');
+}
+
+function sameWorkspacePath(root, left, right) {
+  const resolve = value => {
+    const absolute = path.resolve(root || process.cwd(), value);
+    return process.platform === 'win32' ? absolute.toLowerCase() : absolute;
+  };
+  return resolve(left) === resolve(right);
+}
+
+function failedCallAffectedByMutation(failed, targets, workspaceRoot) {
+  if (failed.name === 'run_command') {
+    const root = workspaceRoot || process.cwd();
+    const cwd = path.resolve(root, String(failed.args.cwd || '.'));
+    return targets.some(target => {
+      const relative = path.relative(cwd, path.resolve(root, target));
+      return relative === '' || relative !== '..' && !relative.startsWith('..' + path.sep) && !path.isAbsolute(relative);
+    });
+  }
+  const previousTargets = operationPaths(failed.name, failed.args);
+  return previousTargets.some(previous => targets.some(target => sameWorkspacePath(workspaceRoot, previous, target)));
+}
+
 // Only actual tool results establish progress. Reworded prose and changing activity timestamps do not.
 function createModelLoopGuard({ workspaceRoot, resumedOperations = [] } = {}) {
-  const observed = new Map(), successfulEffects = new Map(), resumedEffects = new Map(), unknownEffects = new Map(), completedOperations = new Map();
+  const observed = new Map(), successfulEffects = new Map(), resumedEffects = new Map(), unknownEffects = new Map(),
+    completedOperations = new Map(), failedCalls = new Map();
   for (const operation of resumedOperations) {
     if (operation.status !== 'succeeded') continue;
     // Older histories retained the actual command and resolved directory, but no fingerprint.
@@ -62,6 +96,23 @@ function createModelLoopGuard({ workspaceRoot, resumedOperations = [] } = {}) {
     if (key) boundedSet(completedOperations, key, { ok: true, completed_in_prior_attempt: true });
   }
   let history = [], recoveries = 0, replayGuard = false;
+  let failureHistoryProtected = false;
+  const recordFailure = (name, args) => {
+    if (name === 'goal_finish') return;
+    const key = failureCallKey(name, args);
+    const count = Math.min(2, (failedCalls.get(key)?.count || 0) + 1);
+    boundedSet(failedCalls, key, { name, args, count });
+  };
+  const clearFailuresAffectedBy = (name, args, result = {}) => {
+    failedCalls.delete(failureCallKey(name, args));
+    const targets = operationPaths(name, args, result);
+    for (const [failedKey, failed] of failedCalls) {
+      if (failedCallAffectedByMutation(failed, targets, workspaceRoot)) failedCalls.delete(failedKey);
+    }
+  };
+  const isDeferredResult = result => result?.cancelled === true || result?.outcome_unknown === true
+    || result?.failure_route_stopped === true || result?.loop_replay_blocked === true || result?.interrupted_for_loop === true
+    || result?.skipped_for_executor_switch === true || result?.requires_instruction_review === true || result?.requires_advisor_review === true;
   return {
     protectCompletedEffects(messages, shouldProtect = () => true) {
       const calls = new Map();
@@ -87,10 +138,33 @@ function createModelLoopGuard({ workspaceRoot, resumedOperations = [] } = {}) {
         } catch { /* Skip unusable legacy results. */ }
       }
     },
+    protectFailedCalls(messages) {
+      if (failureHistoryProtected) return;
+      failureHistoryProtected = true;
+      const calls = new Map();
+      for (const item of messages) {
+        for (const call of item.tool_calls || []) calls.set(call.id, call.function);
+        if (item.role !== 'tool' || typeof item.content !== 'string') continue;
+        const call = calls.get(item.tool_call_id);
+        if (!call) continue;
+        try {
+          let args;
+          try { args = JSON.parse(call.arguments); } catch {
+            args = { __invalid_arguments: typeof call.arguments === 'string' ? call.arguments : '' };
+          }
+          const result = JSON.parse(item.content);
+          if (result?.ok === false && !isDeferredResult(result)) recordFailure(call.name, args);
+          else if (result?.ok !== false && !isDeferredResult(result)) clearFailuresAffectedBy(call.name, args, result);
+        } catch { /* Skip unusable legacy tool histories. */ }
+        calls.delete(item.tool_call_id);
+      }
+    },
     protectSuccessfulEffects() { replayGuard = true; },
     replay(name, args) {
-      if (READ_ONLY.has(name)) return null;
       const key = callKey(name, args);
+      if ((failedCalls.get(failureCallKey(name, args))?.count || 0) >= 2) return { ok: false, failure_route_stopped: true,
+        error: '同一工具调用已连续失败两次，原路线已停止。请核对错误和前置条件后选择实质不同的处理方法；不要重复该调用。' };
+      if (READ_ONLY.has(name)) return null;
       if (unknownEffects.has(key)) return { ok: false, outcome_unknown: true, loop_replay_blocked: true,
         error: '此前副作用的执行结果未知，已阻止自动重发。请先只读核验相关资源；仍无法确认时停止并报告不确定性。' };
       const completed = completedOperations.size && completedOperations.get(completedEffectKey(name, args, workspaceRoot));
@@ -104,6 +178,11 @@ function createModelLoopGuard({ workspaceRoot, resumedOperations = [] } = {}) {
     observe(name, args, result, status, replayed = false) {
       const { activity, modelImages, durationMs, elapsedMs, startedAt, endedAt, ...evidence } = result || {};
       const key = callKey(name, args), resultHash = digest(evidence);
+      if (!replayed && status === 'failed') {
+        recordFailure(name, args);
+      } else if (!replayed && status === 'succeeded') {
+        clearFailuresAffectedBy(name, args, result);
+      }
       if (observed.get(key) !== resultHash) { recoveries = 0; boundedSet(observed, key, resultHash); }
       if (!replayed && !READ_ONLY.has(name) && status === 'succeeded' && result?.ok !== false) {
         // Validation commands must run again after a real file mutation.

@@ -120,8 +120,13 @@ async function main() {
       const library = JSON.parse(await fs.readFile(path.join(profile, 'conversations.json'), 'utf8'));
       return library.conversations.some(chat => chat.messages.some(msg => msg.attachments?.some(file => file.text === body)));
     }, 'Attachment body persisted');
-    const context = await evaluate(`document.querySelector('.conversation-context')?.innerText`);
-    assert.match(context, baseline ? /上下文约/ : /请求上下文估算/);
+    const context = baseline ? await evaluate(`document.querySelector('.conversation-context')?.innerText`) : await evaluate(`(() => {
+      const panel = document.querySelector('.conversation-context');
+      if (!panel?.querySelector('.context-estimate')) return '';
+      panel.open = true;
+      return panel.querySelector('.context-usage-summary').innerText;
+    })()`);
+    assert.match(context, baseline ? /上下文约/ : /本地估算.*输入.*预算/s);
     const diagnostics = await evaluate(`!!document.querySelector('.agent-runtime-details')`);
     assert.equal(diagnostics, !baseline);
     report.checks.push({ name: 'card-storage-and-runtime-presentation', context, diagnostics });

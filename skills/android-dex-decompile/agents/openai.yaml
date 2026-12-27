@@ -1,0 +1,4 @@
+interface:
+  display_name: "Android 构建产物对照"
+  short_description: "对照自有 Android 项目的构建清单与既有代码资料解释模块关系"
+  default_prompt: "请使用 $android-dex-decompile，对照自有 Android 项目的构建清单与既有代码资料解释模块关系，交付按版本定位的模块图和证据位置。"

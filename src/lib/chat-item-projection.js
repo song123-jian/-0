@@ -1,4 +1,4 @@
-import { applyReasoningSummary, applyTranscriptOperation, rebaseOperationOffsets, replaceTranscriptDraft, settledTiming } from './message-presentation.js';
+import { applyReasoningSummary, applyTranscriptOperation, rebaseOperationOffsets, recordMessageOperation, replaceTranscriptDraft, settledTiming } from './message-presentation.js';
 
 export const isChatItemEvent = ({ type }) => type === 'turn/started' || type === 'turn/completed'
   || type === 'turn/textRevised' || type === 'reasoning-summary' || type.startsWith('item/');
@@ -49,8 +49,12 @@ export function settleChatItemTurn(message, event) {
   const { chatItemState, ...snapshot } = message;
   const complete = event.outcome === 'complete';
   const cancelled = event.outcome === 'cancelled';
-  const operations = complete ? rebaseOperationOffsets(snapshot.operations, event.omittedContentRanges) : snapshot.operations;
+  const operations = cancelled && Number.isFinite(snapshot.compactionStartedAt)
+    ? recordMessageOperation(snapshot, { id: snapshot.compactionId || message.id + '-context-compaction',
+      name: 'context_compaction', status: 'cancelled', title: '上下文压缩已停止', detail: '原聊天和已有摘要已保留。', endedAt: event.finishedAt })
+    : complete ? rebaseOperationOffsets(snapshot.operations, event.omittedContentRanges) : snapshot.operations;
   return { ...snapshot, pending: false, approval: null, inputQuestion: null, phase: '',
+    compactionId: undefined, compactionProgress: undefined, compactionStage: undefined,
     reasoningSummaries: snapshot.reasoningSummaries?.filter(item => item.status === 'completed'),
     operations: operations?.map(operation => operation.status === 'running' ? { ...operation,
       status: cancelled ? 'cancelled' : 'interrupted', ...(event.finishedAt ? { endedAt: event.finishedAt } : {}) } : operation),

@@ -1,0 +1,4 @@
+interface:
+  default_prompt: "请使用 $runtime-diagnostics，调查真实程序的崩溃、卡顿和异常状态，给出时间线、脱敏证据、已确认原因和待验证假设。"
+  short_description: "对齐程序版本、真实操作和日志时间线，找出首次状态分歧"
+  display_name: "实际运行诊断"

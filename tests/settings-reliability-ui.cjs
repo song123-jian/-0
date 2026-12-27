@@ -398,7 +398,7 @@ async function checkThemeContrast(executable, output) {
     const subjects = [
       ['外观', '.settings-row:has([aria-label="独立明暗主题"]) .settings-row-copy p'],
       ['浏览器', '.reference-settings > p'], ['模型与连接', '.settings-detail-heading p'],
-      ['存储空间', '.storage-device p'], ['Git', '.integration-instructions > p'],
+      ['设备存储', '.storage-device p'], ['Git', '.integration-instructions > p'],
     ];
     const evidence=[];
     for (const [name, update, width] of [

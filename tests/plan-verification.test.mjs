@@ -95,7 +95,7 @@ test('each generated artifact requires a matching post-write readback', async ()
 test('delegated writes are included and prior delegated checks do not cover later writes', async () => {
   const checkAt = new Date(Date.now() - 120_000).toISOString();
   const writeAt = new Date(Date.now() - 60_000).toISOString();
-  const { result, executed } = await exercise([final, command(0), '子任务文件已实际验证'], [], [
+  const { result, executed } = await exercise([final, command(0, 'node verify.cjs child.cjs'), '子任务文件已实际验证'], [], [
     { id: 'child:write', name: 'subagent.write_file', status: 'running', path: 'child.cjs' },
     { id: 'child:write', name: 'subagent.write_file', status: 'succeeded', path: 'child.cjs', endedAt: writeAt },
   ]);

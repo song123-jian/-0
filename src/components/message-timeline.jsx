@@ -80,7 +80,7 @@ export function MessageTimeline({ conversationId, messages, positions, children,
     },
     revealFollowUp(id) {
       const element = scroll.current;
-      if (!element) return;
+      if (!element || !following.current) return;
       const target = element.querySelector(`[data-message-id="${CSS.escape(id)}"], [data-queue-id="${CSS.escape(id)}"]`);
       if (!target) return;
       const viewport = element.getBoundingClientRect();

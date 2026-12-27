@@ -1,0 +1,4 @@
+interface:
+  display_name: "A5 票据打印软件维护"
+  short_description: "维护票据打印程序的金额统计、列表移除、界面布局和候选版本交付"
+  default_prompt: "使用 $a5-ticket-app-maintenance 维护我指定的 A5 票据打印软件，保留原件并验证受影响流程，不自动提交真实打印或覆盖正式版。"

@@ -1,83 +1,78 @@
+param([string]$OutputDirectory = $PSScriptRoot)
 $ErrorActionPreference = 'Stop'
 Add-Type -AssemblyName System.Drawing
-
-function New-ScodexIconBitmap([int]$size) {
-    $bitmap = [Drawing.Bitmap]::new($size, $size, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
+[IO.Directory]::CreateDirectory($OutputDirectory) | Out-Null
+function New-ScodexIconBitmap([int]$Size) {
+    $bitmap = [Drawing.Bitmap]::new($Size, $Size, [Drawing.Imaging.PixelFormat]::Format32bppArgb)
     $graphics = [Drawing.Graphics]::FromImage($bitmap)
     $graphics.SmoothingMode = [Drawing.Drawing2D.SmoothingMode]::AntiAlias
     $graphics.PixelOffsetMode = [Drawing.Drawing2D.PixelOffsetMode]::HighQuality
     $graphics.Clear([Drawing.Color]::Transparent)
-    $graphics.ScaleTransform($size / 256.0, $size / 256.0)
-    $background = [Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml('#2D303B'))
-    $orbit = [Drawing.Pen]::new([Drawing.ColorTranslator]::FromHtml('#D2E1E2'), 7)
-    $orbit.StartCap = $orbit.EndCap = [Drawing.Drawing2D.LineCap]::Round
-    $node = [Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml('#D2E1E2'))
+    $graphics.ScaleTransform($Size / 256.0, $Size / 256.0)
+    $tile = [Drawing.Drawing2D.GraphicsPath]::new()
+    $tile.AddArc(12, 12, 104, 104, 180, 90)
+    $tile.AddArc(140, 12, 104, 104, 270, 90)
+    $tile.AddArc(140, 140, 104, 104, 0, 90)
+    $tile.AddArc(12, 140, 104, 104, 90, 90)
+    $tile.CloseFigure()
+    $background = [Drawing.Drawing2D.LinearGradientBrush]::new([Drawing.PointF]::new(28, 20), [Drawing.PointF]::new(226, 242), [Drawing.ColorTranslator]::FromHtml('#20464B'), [Drawing.ColorTranslator]::FromHtml('#0E1B2B'))
+    $edge = [Drawing.Pen]::new([Drawing.Color]::FromArgb(28, 255, 255, 255), 2)
+    $letter = [Drawing.Drawing2D.GraphicsPath]::new()
+    $letter.AddLine(163, 76, 112, 76)
+    $letter.AddBezier(112, 76, 91, 76, 78, 89, 78, 106)
+    $letter.AddBezier(78, 106, 78, 122, 90, 132, 109, 132)
+    $letter.AddLine(109, 132, 145, 132)
+    $letter.AddBezier(145, 132, 165, 132, 177, 144, 177, 161)
+    $letter.AddBezier(177, 161, 177, 178, 163, 190, 143, 190)
+    $letter.AddLine(143, 190, 84, 190)
+    $ink = [Drawing.Drawing2D.LinearGradientBrush]::new([Drawing.PointF]::new(88, 74), [Drawing.PointF]::new(174, 192), [Drawing.ColorTranslator]::FromHtml('#E2FFF4'), [Drawing.ColorTranslator]::FromHtml('#66DDB8'))
+    $stroke = [Drawing.Pen]::new($ink, 19)
+    $stroke.StartCap = $stroke.EndCap = [Drawing.Drawing2D.LineCap]::Round
+    $stroke.LineJoin = [Drawing.Drawing2D.LineJoin]::Round
+    $spark = [Drawing.SolidBrush]::new([Drawing.ColorTranslator]::FromHtml('#F5D298'))
+    [Drawing.PointF[]]$points = @([Drawing.PointF]::new(191, 45), [Drawing.PointF]::new(196, 59), [Drawing.PointF]::new(210, 64), [Drawing.PointF]::new(196, 69), [Drawing.PointF]::new(191, 83), [Drawing.PointF]::new(186, 69), [Drawing.PointF]::new(172, 64), [Drawing.PointF]::new(186, 59))
     try {
-        $graphics.FillEllipse($background, 8, 8, 240, 240)
-        foreach ($angle in @(-24, 54, 122)) {
-            $state = $graphics.Save()
-            $graphics.TranslateTransform(128, 128)
-            $graphics.RotateTransform($angle)
-            $graphics.DrawEllipse($orbit, -92, -48, 184, 96)
-            $graphics.Restore($state)
-        }
-        $graphics.FillEllipse($node, 122, 118, 12, 12)
-        foreach ($point in @(@(119, 31), @(63, 166), @(185, 161))) {
-            $graphics.FillEllipse($background, $point[0] - 12, $point[1] - 12, 24, 24)
-            $graphics.DrawEllipse($orbit, $point[0] - 9, $point[1] - 9, 18, 18)
-        }
+        $graphics.FillPath($background, $tile)
+        $graphics.DrawPath($edge, $tile)
+        $graphics.DrawPath($stroke, $letter)
+        $graphics.FillPolygon($spark, $points)
         return ,$bitmap
-    } catch {
-        $bitmap.Dispose()
-        throw
-    } finally {
-        $graphics.Dispose(); $background.Dispose(); $orbit.Dispose(); $node.Dispose()
-    }
+    } catch { $bitmap.Dispose(); throw }
+    finally { $graphics.Dispose(); $tile.Dispose(); $background.Dispose(); $edge.Dispose(); $letter.Dispose(); $ink.Dispose(); $stroke.Dispose(); $spark.Dispose() }
 }
-
 $png = New-ScodexIconBitmap 512
-try { $png.Save((Join-Path $PSScriptRoot 'icon.png'), [Drawing.Imaging.ImageFormat]::Png) }
+try { $png.Save((Join-Path $OutputDirectory 'icon.png'), [Drawing.Imaging.ImageFormat]::Png) }
 finally { $png.Dispose() }
-
 $sizes = @(16, 20, 24, 32, 40, 48, 64, 128, 256)
 $frames = [Collections.Generic.List[object]]::new()
 foreach ($size in $sizes) {
     $bitmap = New-ScodexIconBitmap $size
     $memory = [IO.MemoryStream]::new()
-    try {
-        $bitmap.Save($memory, [Drawing.Imaging.ImageFormat]::Png)
-        $frames.Add([pscustomobject]@{ Size = $size; Bytes = $memory.ToArray() })
-    } finally { $memory.Dispose(); $bitmap.Dispose() }
+    try { $bitmap.Save($memory, [Drawing.Imaging.ImageFormat]::Png); $frames.Add([pscustomobject]@{ Size = $size; Bytes = $memory.ToArray() }) }
+    finally { $memory.Dispose(); $bitmap.Dispose() }
 }
-$stream = [IO.File]::Create((Join-Path $PSScriptRoot 'icon.ico'))
-$writer = [IO.BinaryWriter]::new($stream)
+$writer = [IO.BinaryWriter]::new([IO.File]::Create((Join-Path $OutputDirectory 'icon.ico')))
 try {
     $writer.Write([uint16]0); $writer.Write([uint16]1); $writer.Write([uint16]$frames.Count)
     $offset = 6 + 16 * $frames.Count
     foreach ($frame in $frames) {
         $dimension = if ($frame.Size -eq 256) { 0 } else { $frame.Size }
-        $writer.Write([byte]$dimension); $writer.Write([byte]$dimension)
-        $writer.Write([byte]0); $writer.Write([byte]0)
-        $writer.Write([uint16]1); $writer.Write([uint16]32)
-        $writer.Write([uint32]$frame.Bytes.Length); $writer.Write([uint32]$offset)
+        $writer.Write([byte]$dimension); $writer.Write([byte]$dimension); $writer.Write([byte]0); $writer.Write([byte]0)
+        $writer.Write([uint16]1); $writer.Write([uint16]32); $writer.Write([uint32]$frame.Bytes.Length); $writer.Write([uint32]$offset)
         $offset += $frame.Bytes.Length
     }
     foreach ($frame in $frames) { $writer.Write([byte[]]$frame.Bytes) }
 } finally { $writer.Dispose() }
-
 $svg = @"
 <svg xmlns="http://www.w3.org/2000/svg" width="256" height="256" viewBox="0 0 256 256">
-  <circle cx="128" cy="128" r="120" fill="#2D303B"/>
-  <g fill="none" stroke="#D2E1E2" stroke-width="7" stroke-linecap="round">
-    <ellipse cx="128" cy="128" rx="92" ry="48" transform="rotate(-24 128 128)"/>
-    <ellipse cx="128" cy="128" rx="92" ry="48" transform="rotate(54 128 128)"/>
-    <ellipse cx="128" cy="128" rx="92" ry="48" transform="rotate(122 128 128)"/>
-    <circle cx="119" cy="31" r="9" fill="#2D303B"/>
-    <circle cx="63" cy="166" r="9" fill="#2D303B"/>
-    <circle cx="185" cy="161" r="9" fill="#2D303B"/>
-  </g>
-  <circle cx="128" cy="124" r="6" fill="#D2E1E2"/>
+  <defs>
+    <linearGradient id="tile" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#20464B"/><stop offset="1" stop-color="#0E1B2B"/></linearGradient>
+    <linearGradient id="ink" x1="0" y1="0" x2="1" y2="1"><stop stop-color="#E2FFF4"/><stop offset="1" stop-color="#66DDB8"/></linearGradient>
+  </defs>
+  <rect x="12" y="12" width="232" height="232" rx="52" fill="url(#tile)" stroke="#FFFFFF" stroke-opacity=".11" stroke-width="2"/>
+  <path d="M163 76H112C91 76 78 89 78 106S90 132 109 132H145C165 132 177 144 177 161S163 190 143 190H84" fill="none" stroke="url(#ink)" stroke-width="19" stroke-linecap="round" stroke-linejoin="round"/>
+  <path d="M191 45L196 59L210 64L196 69L191 83L186 69L172 64L186 59Z" fill="#F5D298"/>
 </svg>
 "@
-[IO.File]::WriteAllText((Join-Path $PSScriptRoot 'icon.svg'), $svg + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
-Write-Output ('Created orbital app icon: PNG 512px; ICO sizes ' + ($sizes -join ', '))
+[IO.File]::WriteAllText((Join-Path $OutputDirectory 'icon.svg'), $svg + [Environment]::NewLine, [Text.UTF8Encoding]::new($false))
+Write-Output ('Created Scodex S icon with PNG 512px and ICO sizes ' + ($sizes -join ', '))

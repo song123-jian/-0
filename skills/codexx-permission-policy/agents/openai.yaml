@@ -1,0 +1,4 @@
+interface:
+  display_name: "Codexx 权限策略验证"
+  short_description: "核对回复模式与文件、命令、网页、MCP 的权限边界及实际副作用"
+  default_prompt: "使用 $codexx-permission-policy，核对指定 Codexx 项目的模式、目标、权限和工具组合，用受控输入验证门禁、拒绝反馈与实际副作用。"

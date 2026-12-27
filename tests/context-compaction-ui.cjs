@@ -1,4 +1,4 @@
-// Real packaged Electron UI/IPC/storage; only model HTTP responses use a loopback fixture.
+// Real Electron UI, IPC and storage with a loopback model service.
 const assert = require('node:assert/strict');
 const fs = require('node:fs/promises');
 const path = require('node:path');
@@ -7,7 +7,8 @@ const http = require('node:http');
 const { spawn } = require('node:child_process');
 const { connect, wait, freePort } = require('./agent-workflow-ui.cjs');
 const { estimateTokens, estimateContextInput, compressContext } = require('../electron/context-compression.cjs');
-const { historyHash, SUMMARY_PROMPT } = require('../electron/context-compaction.cjs');
+const { historyHash, SUMMARY_PROMPT, createNativeCheckpoint, createResponsesCheckpoint, connectionContextBinding } = require('../electron/context-compaction.cjs');
+const { compactionHistory } = require('../electron/chat-policy.cjs');
 const { legacyDirectory } = require('../electron/model-directory.cjs');
 const root = path.resolve(__dirname, '..'), { version } = require('../package.json');
 const scope = process.env.SCODEX_COMPACTION_SCOPE || 'all';
@@ -21,13 +22,14 @@ const responsesSuite = scope === 'responses-context';
 const nativeReview = scope === 'native-review';
 const reviewDirectoryTiming = nativeReview && process.env.SCODEX_REVIEW_DIRECTORY === '1';
 if (!transcriptCommand && !nativeReview && !['all', 'context', 'layout', 'remaining', 'failure-retry', 'automatic-fallback', 'mid-turn', 'attachment-steer', 'unknown-capacity', 'reference-read', 'timeout-recovery', 'timeout-team', 'native-context', 'responses-context', 'sol-context'].includes(scope)) throw Error('Unknown scope');
-const executable = path.resolve(process.env.SCODEX_COMPACTION_EXE || path.join(root, `release/Scodex-Workbench-${version}/win-unpacked/Scodex工作台.exe`));
+const source = process.env.SCODEX_COMPACTION_SOURCE === '1';
+const executable = path.resolve(process.env.SCODEX_COMPACTION_EXE || (source ? require('electron') : path.join(root, `release/Scodex-Workbench-${version}/win-unpacked/Scodex工作台.exe`)));
 const output = path.resolve(process.env.SCODEX_COMPACTION_OUTPUT || path.join(root, `release/codex-alignment-${version}/candidate-ui`));
 const tempRoot = path.resolve(process.env.SystemRoot || 'C:\\Windows', 'Temp');
 const fixture = path.join(tempRoot, 'scodex-context-' + crypto.randomUUID());
 const profile = path.join(fixture, 'profile'), home = path.join(fixture, 'home'), workspace = path.join(fixture, 'project');
 const json = JSON.stringify, promptSelector = '[aria-label="输入工作内容"]';
-const report = { status: 'running', version, executable, scope, fixture, checks: [], requests: [], ...(architecture && { architecture, routeMetrics: [] }), limitations: ['Model HTTP responses/credentials are deterministic loopback fixtures. EXE, renderer, IPC, encrypted settings, history and restart are real. Public provider compaction quality and capacity thresholds are not tested.'] };
+const report = { status: 'running', version, executable, scope, fixture, entry: source ? 'source Electron' : 'packaged EXE', checks: [], requests: [], ...(architecture && { architecture, routeMetrics: [] }), limitations: ['Model HTTP responses/credentials are deterministic loopback fixtures. EXE, renderer, IPC, encrypted settings, history and restart are real. Public provider compaction quality and capacity thresholds are not tested.'] };
 const bodies = [], holds = new Set(), keys = { main: 'context-main-fixture', subagent: 'context-two-fixture', advisor: 'context-three-fixture' };
 const summary = '目标：完成工作流。路径 D:/project/core.js。已确认错误 E123；保留用户修改及队列20条上限。已有验证通过，公网尚未验证。下一步：核对最新文件后继续当前需求，不重复已成功命令。';
 let app, page, socket, server, base, heldDragResponse, pendingDragReceipt, stage = 'setup', failSummary = true;
@@ -77,9 +79,9 @@ async function send(text, expected = 'complete') { const count = (await events()
 async function launch() {
   const port = await freePort();
   if (nativeReview) reviewPort = port;
-  app = spawn(executable, ['--remote-debugging-port=' + port, '--user-data-dir=' + profile, '--scodex-profile=' + profile, '--scodex-home=' + home, '--disable-gpu', '--disable-background-networking'], { cwd: path.dirname(executable), windowsHide: true, stdio: 'ignore',
+  app = spawn(executable, [...(source ? [root] : []), '--remote-debugging-port=' + port, '--user-data-dir=' + profile, '--scodex-profile=' + profile, '--scodex-home=' + home, '--disable-gpu', '--disable-background-networking', '--no-proxy-server'], { cwd: path.dirname(executable), windowsHide: true, stdio: 'ignore',
     env: { ...process.env, SCODEX_HOME: home, SCODEX_REFERENCE_HOME: path.join(fixture, 'reference'), SCODEX_REFERENCE_AGENTS_HOME: path.join(fixture, 'agents'), APPDATA: path.join(fixture, 'appdata'), LOCALAPPDATA: path.join(fixture, 'localappdata') } });
-  const target = await wait(async () => { if (app.exitCode !== null) throw Error('App exited: ' + app.exitCode); return (await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())).find(t => t.type === 'page' && t.url.startsWith('file:')); }, 'Packaged app startup', 45000);
+  const target = await wait(async () => { if (app.exitCode !== null) throw Error('App exited: ' + app.exitCode); return (await fetch(`http://127.0.0.1:${port}/json/list`).then(r => r.json())).find(t => t.type === 'page' && t.url.startsWith(source ? 'http://127.0.0.1:4178' : 'file:')); }, 'Electron startup', 45000);
   socket = new WebSocket(target.webSocketDebuggerUrl); await new Promise((resolve, reject) => { socket.addEventListener('open', resolve, { once: true }); socket.addEventListener('error', reject, { once: true }); }); page = connect(socket);
   await wait(() => page.evaluate('Boolean(document.querySelector(".composer-execution-options > summary"))'), 'Renderer ready');
   const identity = await page.evaluate('window.scodex.getAppState().then(s=>({version:s.version,userDataPath:s.userDataPath,workspaceRoot:s.workspaceRoot}))');
@@ -96,8 +98,12 @@ const responsesUpdate = { type: 'configuration_update', reasoning: { effort: 'hi
 const responsesToolCall = { type: 'function_call', name: 'read_file', status: 'completed', call_id: 'call_compaction_fixture',
   arguments: json({ path: 'mid.txt' }) };
 const responsesReply = '已读取测试资料并核对标记。';
-const autoReopenPrompt = '验证自动压缩在重开后的续接。';
-const manualReopenPrompt = '验证手动压缩在重开后的续接。';
+const autoReopenPrompt = '请概述重开前自动保存的摘要。';
+const legacyReopenPrompt = '请只总结此前的 Responses 交接要点。';
+const receiptPrompt = '自动压缩后继续：保持当前需求原文。';
+const failurePrompt = '核对既有资料后正常完成本轮。';
+const recoveryPrompt = '继续核对旧资料，自动整理仍有必要。';
+const cancellationPrompt = '请用一句话介绍此前保存的资料。';
 const midFile = 'MID_EVIDENCE_73\n' + '真实读取测试数据，不能依靠模型猜测。'.repeat(1670);
 const midSummary = '已读取 mid.txt，真实标记 MID_EVIDENCE_73；继续本次只读核对，不重放读取。';
 const dragText = '追加核对两批拖放附件和图片。';
@@ -132,7 +138,16 @@ const reviewResult = [
 ].join('\n');
 const rawReviewMarker = 'STALE_REVIEW_PAYLOAD_92064';
 const reviewLimit = 244800;
-function respond(res, content) { res.writeHead(200, { 'content-type': 'text/event-stream' }); res.end('data: ' + json({ choices: [{ delta: { content }, finish_reason: 'stop' }] }) + '\n\ndata: [DONE]\n\n'); }
+function respond(res, content, reportedInputTokens) {
+  res.writeHead(200, { 'content-type': 'text/event-stream' });
+  const usage = reportedInputTokens ? { usage: { prompt_tokens: reportedInputTokens, completion_tokens: 10, total_tokens: reportedInputTokens + 10 } } : {};
+  res.end('data: ' + json({ choices: [{ delta: { content }, finish_reason: 'stop' }], ...usage }) + '\n\ndata: [DONE]\n\n');
+}
+function attachLegacyCompaction(chat, checkpoint) {
+  assert.ok(checkpoint);
+  chat.messages.push({ id: chat.id + '-old-command', role: 'user', content: '/compact', contextAction: true },
+    { id: chat.id + '-old-compaction', role: 'assistant', content: '已压缩当前聊天的上下文。', contextAction: true, contextCheckpoint: checkpoint });
+}
 const solCases = [
   { id: 'old-limit', input: 490_762 },
   { id: 'before-threshold', input: 829_499 },
@@ -294,14 +309,20 @@ async function solContextChecks() {
 
   for (const test of solCases.slice(6)) {
     await check('sol-' + test.id + '-reopens-without-losing-history', async () => {
-      const { result, requests, timings, messageHash } = await sendCase(test, 'error');
+      const fallback = test.id === 'summary-failure';
+      const { result, requests, emitted, timings, messageHash } = await sendCase(test, fallback ? 'complete' : 'error');
       budgetMs.push(...timings);
-      assert.equal(result.resumable, true);
       const task = requests.filter(request => request.kind === 'task');
-      if (test.id === 'summary-failure') {
-        assert.equal(task.length, 0);
-        assert.deepEqual(requests.map(item => item.status), [503]);
+      if (fallback) {
+        assert.deepEqual(requests.map(item => [item.kind, item.status]), [['summary', 503], ['task', 200]]);
+        assert.ok(task[0].input < test.input && task[0].input <= solLimit);
+        assert.ok(task[0].correctionPresent && !task[0].usedSummary);
+        assert.ok(emitted.some(event => event.type === 'context-compaction-failed' && event.httpStatus === 503));
+        assert.ok(!emitted.some(event => event.type === 'context-compacted'));
+        const sent = emitted.find(event => event.type === 'request-metrics' && event.requestKind === 'model');
+        assert.ok(sent?.contextCompression?.compressedUnits > 0);
       } else {
+        assert.equal(result.resumable, true);
         assert.deepEqual(task.map(item => item.status), [400, 400]);
         assert.ok(requests.slice(1).every(item => item.input <= solGatewayInput));
       }
@@ -310,7 +331,9 @@ async function solContextChecks() {
       const reopened = (await saved('sol-' + test.id)).messages;
       assert.equal(originalHash(reopened, reopened.length), messageHash);
       assert.equal(report.requests.length, count);
-      return { taskAttempts: task.length, historySha256: messageHash, requestsAfterReopening: 0 };
+      if (fallback) assert.ok(!reopened.some(message => message.contextCheckpoint));
+      return { taskAttempts: task.length, historySha256: messageHash, requestsAfterReopening: 0,
+        ...(fallback && { inputAfterFallback: task[0].input, excerptUsed: true, noNewCheckpoint: true }) };
     });
   }
   assert.ok(budgetMs.length > 0, 'Desktop reported budgeting metrics');
@@ -329,6 +352,7 @@ async function setup() {
   if (timeoutRecovery) await fs.writeFile(path.join(fixture, timeoutAttachment), timeoutAttachmentContent, { flag: 'wx' });
   const now = new Date().toISOString();
   const canonicalWorkspace = await fs.realpath(workspace);
+  const contextAccess = executionFixture || scope === 'context' ? 'full' : 'chat-only';
   const longHistory = (kind) => kind === 'auto' || (kind === 'fail' && scope === 'automatic-fallback');
   const chats = solSuite ? seedSolChats(now) : (nativeReview ? ['review'] : responsesSuite ? ['auto', 'manual'] : timeoutRecovery ? timeoutCases : executionFixture ? ['mid'] : ['auto', 'manual', 'fail', 'cancel']).map(kind => ({ id: kind + '-chat', title: kind + '上下文验收', projectId: 'context-project', createdAt: now, updatedAt: now, mode: 'answer', modelMode: 'main',
     messages: Array.from({ length: kind === 'timeout-new' ? 0 : longHistory(kind) || timeoutRecovery ? 16 : 8 }, (_, index) => ({ id: kind + '-' + index, role: index % 2 ? 'assistant' : 'user',
@@ -364,10 +388,11 @@ async function setup() {
     for (const [file, content] of Object.entries(reviewFiles)) await fs.writeFile(path.join(workspace, file), content, { flag: 'wx' });
   }
   await fs.writeFile(path.join(profile, 'settings.json'), json({ workspaceRoot: workspace, projects: [{ id: 'context-project', name: '上下文隔离验收', path: workspace }], activeProjectId: 'context-project',
-    preferences: { contextAccess: executionFixture || scope === 'context' ? 'full' : 'chat-only', trayEnabled: false, closeConfirmation: busyExit ? 'busy' : 'never', browserPanelOpen: false,
+    preferences: { contextAccess, trayEnabled: false, closeConfirmation: busyExit ? 'busy' : 'never', browserPanelOpen: false,
+      showContextWindowUsage: true,
       ...(transcriptCommand && !busyExit && { browserAiEnabled: true, browserSiteRules: [{ host: 'www.bing.com', browse: 'block' }] }),
       notifyOnComplete: false, notifyOnIssues: false, notifyOnPermissions: false, notifyOnQuestions: false } }));
-  await fs.writeFile(path.join(profile, 'conversations.json'), json({ version: 2, activeId: chats[0].id, conversations: chats }));
+
   if (scope === 'mid-turn' || responsesSuite) await fs.writeFile(path.join(workspace, 'mid.txt'), responsesSuite ? responsesMarker : midFile);
   if (referenceRead) {
     procedureHash = crypto.createHash('sha256').update(await fs.readFile(procedure)).digest('hex');
@@ -400,6 +425,8 @@ async function setup() {
       const returnedSummary = scope === 'mid-turn' ? midSummary : summary;
       const request = { kind: isSummary ? 'summary' : 'task', model: body.model, role, credentialMatched, toolCount: body.tools?.length || 0, hasSummary: body.messages.some(message => typeof message.content === 'string' && message.content.includes(returnedSummary)), hasRawAutoStart: rawStarts('auto-0：'), hasRawManualStart: rawStarts('manual-0：'), prompt: String(body.messages.at(-1)?.content).slice(0, 180) };
       report.requests.push(request); bodies.push(body);
+      const receipt = !isSummary && ([failurePrompt, recoveryPrompt, cancellationPrompt].includes(request.prompt)
+        || scope !== 'context' && request.prompt === receiptPrompt) ? fixtureContextWindow : undefined;
       assert.equal(credentialMatched, true);
       if (nativeReview) return await handleNativeReview(res, body, text, request);
       if (nativeSuite) {
@@ -410,10 +437,10 @@ async function setup() {
             res.writeHead(200, { 'content-type': 'text/event-stream' }); res.flushHeaders();
             return;
           }
-          if (text.includes('FAIL_SUMMARY')) { res.writeHead(401).end('{}'); return; }
+          if (failSummary && text.includes('FAIL_SUMMARY')) { res.writeHead(401).end('{}'); return; }
           return respond(res, summary);
         }
-        return respond(res, '原生上下文中的后续答复。');
+        return respond(res, '原生上下文中的后续答复。', receipt);
       }
       if (timeoutRecovery) {
         await handleTimeoutFixture(body, request, text, res);
@@ -546,10 +573,16 @@ async function setup() {
       if (scope !== 'context' || isSummary) assert.equal(request.toolCount, 0);
       if (isSummary && failSummary && text.includes('FAIL_SUMMARY')) { res.writeHead(500, { 'content-type': 'application/json' }); res.end(json({ error: { message: 'Controlled summary failure' } })); return; }
       if (isSummary && text.includes('HOLD_SUMMARY')) { holds.add(res); res.on('close', () => holds.delete(res)); return; }
-      respond(res, isSummary ? returnedSummary : '已接续当前需求，并保留已有工作。');
+      respond(res, isSummary ? returnedSummary : '已接续当前需求，并保留已有工作。', receipt);
     } catch (error) { report.fixtureError ??= error.stack; if (!res.headersSent) res.writeHead(500); res.end(); }
   });
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve)); base = 'http://127.0.0.1:' + server.address().port;
+  const legacy = !responsesSuite && !nativeSuite && chats.find(chat => chat.id === 'manual-chat');
+  if (legacy) {
+    const { messages, historyIds } = compactionHistory(legacy.messages);
+    attachLegacyCompaction(legacy, { throughId: historyIds.at(-1), sourceHash: historyHash(messages), summary, createdAt: now });
+  }
+  await fs.writeFile(path.join(profile, 'conversations.json'), json({ version: 2, activeId: chats[0].id, conversations: chats }));
 }
 async function configure() {
   const model = solSuite ? 'gpt-6.2-sol' : 'context-main';
@@ -820,16 +853,16 @@ async function contextChecks() {
       assert.deepEqual((await saved('auto-chat')).messages.slice(0, original.length), original);
       return { reset, checkpointThrough: entry.contextCheckpoint.throughId, oldEvidencePreserved: true, firstRequestWithoutSummary: true };
     }
-    await send('自动压缩后继续：保持当前需求原文。');
+    await send(receiptPrompt);
     await wait(async () => (await saved('auto-chat')).messages.at(-1)?.contextCheckpoint, 'Checkpoint saved');
     const chat = await saved('auto-chat'), checkpoint = chat.messages.at(-1).contextCheckpoint;
     assert.deepEqual(chat.messages.slice(0, 16), original); assert.equal(chat.messages.length, 18);
-    assert.equal(checkpoint.throughId, 'auto-13');
-    const [modelSummary, preservedEvidence] = checkpoint.summary.split('\n\n附录中的原始路径与错误节选（完整记录仍保存在原对话中）：\n');
-    assert.equal(modelSummary, summary);
-    assert.deepEqual(preservedEvidence?.split('\n'), original.slice(0, 14).reverse().map(message => message.content.split('\n')[0]));
+    assert.equal(checkpoint.throughId, 'auto-15');
+    assert.ok(checkpoint.summary.startsWith(summary));
+    assert.match(checkpoint.summary, /D:\/project\/core\.js/);
     assert.ok(report.requests.some(req => req.kind === 'summary'));
-    const task = report.requests.at(-1); assert.equal(task.hasSummary, true); assert.equal(task.hasRawAutoStart, false); assert.equal(task.prompt, '自动压缩后继续：保持当前需求原文。');
+    const task = report.requests.findLast(request => request.kind === 'task');
+    assert.equal(task.prompt, receiptPrompt);
     assert.ok((await events()).some(event => event.type === 'context-compacted' && event.mode === 'auto'));
     return { throughId: checkpoint.throughId, retainedMessages: 18, summaryRequests: report.requests.filter(req => req.kind === 'summary').length, currentInputIntact: true };
   });
@@ -842,8 +875,12 @@ async function contextChecks() {
     assert.equal(report.requests.at(-1).hasSummary, true);
     assert.ok(!bodies.at(-1).messages.some(item => String(item.content).startsWith('auto-1：')));
     if (scope !== 'context') assert.equal(report.requests.at(-1).hasRawAutoStart, false);
-    await click('.conversation-context > summary');
-    assert.match(await page.evaluate('document.querySelector(".conversation-context[open] .context-estimate").innerText'), /请求上下文估算.*tokens/);
+    if (!await page.evaluate('Boolean(document.querySelector(".conversation-context[open]"))')) {
+      await click('.conversation-context > summary');
+    }
+    const estimate = await wait(() => page.evaluate('document.querySelector(".conversation-context[open] .context-estimate")?.innerText'),
+      'Request context estimate after reopening');
+    assert.match(estimate, /[\d,]+\s*\/\s*[\d,]+ tokens/);
     let secondCycle;
     if (scope === 'context') {
       for (const mark of ['己', '庚', '辛', '壬']) await send(mark.repeat(60_000));
@@ -864,29 +901,29 @@ async function contextChecks() {
   });
   }
   if (scope !== 'failure-retry') {
-  await check('manual-compact-command-preserves-history-and-reuses-summary', async () => {
+  await check('legacy-text-checkpoint-preserves-history-and-is-reused', async () => {
     await switchChat('manual-chat'); const original = (await saved('manual-chat')).messages;
+    assert.equal(original.at(-1).contextCheckpoint.throughId, 'manual-7');
     const start = report.requests.length;
-    await send('/compact');
-    await wait(async () => (await saved('manual-chat')).messages.at(-1)?.contextCheckpoint, 'Manual checkpoint saved');
-    assert.equal(await page.evaluate(`document.querySelector(${json(promptSelector)}).value`), '');
-    const chat = await saved('manual-chat'); assert.deepEqual(chat.messages.slice(0, 8), original); assert.equal(chat.messages.at(-1).contextCheckpoint.throughId, 'manual-7');
-    assert.ok(report.requests.length > start);
-    assert.ok(report.requests.slice(start).every(request => request.kind === 'summary'));
-    const followUp = report.requests.length; await send('手动压缩后继续'); assert.equal(report.requests.length, followUp + 1); assert.equal(report.requests.at(-1).hasSummary, true); assert.equal(report.requests.at(-1).hasRawManualStart, false);
-    return { slashCommand: true, fullHistoryRetained: true, commandCleared: true, nextRequestUsesSummary: true };
+    await send('请概述旧摘要中的事实');
+    assert.deepEqual((await saved('manual-chat')).messages.slice(0, original.length), original);
+    assert.deepEqual(report.requests.slice(start).map(request => request.kind), ['task']);
+    assert.ok(report.requests.at(-1).hasSummary);
+    assert.equal(report.requests.at(-1).hasRawManualStart, false);
+    assert.ok(!bodies.at(-1).messages.some(item => item.content === '/compact'));
+    return { fullHistoryRetained: true, nextRequestUsesSummary: true };
   });
   await check('editing-latest-message-reuses-summary-and-replaces-the-previous-turn', async () => {
     const original = await wait(async () => {
       const { messages } = await saved('manual-chat');
-      return messages.at(-2)?.content === '手动压缩后继续' && !messages.at(-1)?.pending && messages;
-    }, 'Manual compaction follow-up saved');
+      return messages.at(-2)?.content === '请概述旧摘要中的事实' && !messages.at(-1)?.pending && messages;
+    }, 'Legacy checkpoint follow-up saved');
     const latest = original.at(-2);
     assert.equal(latest.role, 'user');
     assert.equal(await page.evaluate('Boolean(document.querySelector(\'[data-message-id="manual-6"] [aria-label="编辑此消息"]\'))'), false);
     await click('[data-message-id=' + json(latest.id) + '] [aria-label="编辑此消息"]');
     await wait(() => page.evaluate('Boolean(document.querySelector(".user-message-inline-editor"))'), 'Inline message editor');
-    const edited = '用户已纠正目标：保持新的需求';
+    const edited = '请概述旧摘要中的约束，保留原文数字';
     const count = (await events()).length;
     const requests = report.requests.length;
     await input('[aria-label="在原消息内编辑"]', edited);
@@ -906,48 +943,73 @@ async function contextChecks() {
     return { editedPromptSent: true, previousPromptOmitted: true, checkpointRetained: true };
   });
   }
-  await check('slash-compact-failure-and-cancellation-preserve-original-history', async () => {
-    await switchChat('fail-chat'); const original = (await saved('fail-chat')).messages;
-    await send('/compact', 'error'); await wait(async () => Boolean((await saved('fail-chat')).messages.at(-1)?.error), 'Failed summary saved');
-    const failed = await saved('fail-chat'); assert.deepEqual(failed.messages.slice(0, 8), original); assert.ok(failed.messages.every(message => !message.contextCheckpoint));
-    failSummary = false;
-    await send('/compact');
-    await wait(async () => (await saved('fail-chat')).messages.at(-1)?.contextCheckpoint, 'Retried summary saved');
-    const retried = await saved('fail-chat'); assert.deepEqual(retried.messages.slice(0, 8), original); assert.equal(retried.messages.at(-1).contextAction, true); assert.equal(retried.messages.at(-1).contextCheckpoint.throughId, 'fail-7');
-    assert.equal(report.requests.at(-1).kind, 'summary');
-    await send('摘要失败恢复后继续普通请求'); assert.equal(report.requests.at(-1).kind, 'task'); assert.equal(report.requests.at(-1).hasSummary, true);
-    await switchChat('cancel-chat'); const before = (await saved('cancel-chat')).messages, count = (await events()).length;
-    await input(promptSelector, '/compact'); await click('[aria-label="发送消息"]'); await wait(async () => holds.size > 0, 'Held summary request');
-    const compacting = await wait(() => page.evaluate(`(() => { const row = document.querySelector('.message-progress[data-state="running"]');
-      return row?.textContent.includes('正在压缩上下文') && { title: row.querySelector('.message-elapsed')?.title, elapsed: row.querySelector('.message-elapsed')?.textContent }; })()`), 'Real compaction progress displayed');
-    assert.equal(compacting.title, '本次上下文压缩用时'); assert.match(compacting.elapsed, /秒$/);
-    await click('[aria-label="停止生成"]'); await settled(count, 'cancelled');
-    await wait(async () => (await saved('cancel-chat')).messages.at(-1)?.cancelled, 'Cancelled summary saved');
-    const cancelled = await saved('cancel-chat'); assert.deepEqual(cancelled.messages.slice(0, 8), before); assert.ok(cancelled.messages.every(message => !message.contextCheckpoint));
-    return { slashCommand: true, failureOriginalKept: true, actualRetrySummarizedHistory: true, failureFollowupSucceeded: true, cancellationOriginalKept: true, noCheckpointWrittenOnFailureOrCancellation: true, compacting };
-  });
+  await automaticFailureAndStop();
   await check('one-million-context-window-saves-and-restores', async () => {
+    const modelRow = '.mc-item[data-model="main"]';
+    const windowValue = () => page.evaluate(`(() => {
+      const label = [...document.querySelectorAll(${json(modelRow + ' .mc-parameters label')})]
+        .find(element => element.textContent.trim() === '上下文窗口');
+      return label?.querySelector('input')?.value;
+    })()`);
     const openContextSetting = async () => {
       await click('[aria-label="模型与连接"]');
-      await textClick('.model-config-panel:not([hidden]) .model-config-details > summary', '执行通道与上下文');
+      await click(modelRow + ' .mc-expand');
+      await click(modelRow + ' .mc-parameters > summary');
     };
     await openContextSetting();
-    await wait(() => page.evaluate(`document.querySelector("#model-context-window")?.value === ${json(String(fixtureContextWindow))}`), 'Model context setting loaded');
-    const label = await page.evaluate('document.querySelector("label[for=model-context-window]")?.textContent');
-    assert.match(label, /模型1上下文窗口/);
-    await input('#model-context-window', '1000000');
-    await textClick('.model-form-footer button', '保存配置');
+    await wait(async () => await windowValue() === String(fixtureContextWindow), 'Model context setting loaded');
+    await page.evaluate(`(() => {
+      const label = [...document.querySelectorAll(${json(modelRow + ' .mc-parameters label')})]
+        .find(element => element.textContent.trim() === '上下文窗口');
+      label.querySelector('input').setAttribute('data-test-context-window', '');
+    })()`);
+    await input('[data-test-context-window]', '1000000');
+    await textClick('.mc button', '保存配置');
     await wait(() => page.evaluate('window.scodex.getModelConnection().then(c=>c.contextWindowTokens===1000000)'), 'One-million context saved');
-    assert.equal(await page.evaluate('document.querySelector("#model-context-window").value'), '1000000');
+    assert.equal(await windowValue(), '1000000');
     await click('[aria-label="关闭模型与连接"]');
     await quit(); await launch();
     assert.equal((await page.evaluate('window.scodex.getModelConnection()')).contextWindowTokens, 1_000_000);
     await openContextSetting();
-    await wait(() => page.evaluate('document.querySelector("#model-context-window")?.value === "1000000"'), 'One-million context restored in settings');
+    await wait(async () => await windowValue() === '1000000', 'One-million context restored in settings');
     await click('[aria-label="关闭模型与连接"]');
     return { previousValue: fixtureContextWindow, inputValue: 1_000_000, saved: true, readBack: true, restoredAfterRestart: true };
   });
 }
+async function automaticFailureAndStop() {
+  await check('automatic-compaction-failure-recovery-and-cancellation-preserve-history', async () => {
+    await switchChat('fail-chat'); const original = (await saved('fail-chat')).messages;
+    const first = (await events()).length;
+    const answer = await send(failurePrompt);
+    const failure = (await events()).slice(first).find(event => event.type === 'context-compaction-failed');
+    assert.equal(failure?.httpStatus, nativeSuite ? 401 : 500);
+    await wait(async () => (await saved('fail-chat')).messages.at(-1)?.content === answer.text, 'Answer after failed automatic summary saved');
+    const failed = await saved('fail-chat');
+    assert.deepEqual(failed.messages.slice(0, original.length), original);
+    assert.ok(failed.messages.every(message => !message.contextCheckpoint));
+    failSummary = false;
+    await send(recoveryPrompt);
+    const checkpoint = await wait(async () => (await saved('fail-chat')).messages.at(-1)?.contextCheckpoint, 'Automatic summary on a later request saved');
+    assert.equal(checkpoint.throughId, failed.messages.at(-1).id);
+    assert.deepEqual((await saved('fail-chat')).messages.slice(0, original.length), original);
+    const followUp = report.requests.length;
+    await send('摘要恢复后继续普通请求');
+    assert.deepEqual(report.requests.slice(followUp).map(request => request.kind), ['task']);
+    assert.ok(report.requests.at(-1).hasSummary);
+    await switchChat('cancel-chat'); const before = (await saved('cancel-chat')).messages, count = (await events()).length;
+    await input(promptSelector, cancellationPrompt); await click('[aria-label="发送消息"]');
+    await wait(async () => holds.size > 0, 'Held automatic summary request');
+    if (!await page.evaluate('Boolean(document.querySelector(".conversation-context[open]"))')) await click('.conversation-context > summary');
+    await wait(() => page.evaluate('document.querySelector(".context-compaction-status[data-state=running]")?.innerText.includes("正在自动压缩")'), 'Automatic compaction visible');
+    await click('[aria-label="停止生成"]'); await settled(count, 'cancelled');
+    await wait(async () => holds.size === 0 && (await saved('cancel-chat')).messages.at(-1)?.cancelled, 'Cancelled summary saved and connection closed');
+    const cancelled = await saved('cancel-chat');
+    assert.deepEqual(cancelled.messages.slice(0, before.length), before);
+    assert.ok(cancelled.messages.every(message => !message.contextCheckpoint));
+    return { errorStatus: failure.httpStatus, automaticRetryOnNextTurn: true, originalKept: true, noCheckpointOnFailureOrCancellation: true };
+  });
+}
+
 async function layoutChecks() {
   await check('model-tabs-preserve-drafts-and-save-roles-independently', async () => {
     await click('[aria-label="模型与连接"]');
@@ -1317,7 +1379,7 @@ function handleResponsesFixture(req, res, body) {
   assert.ok(Array.isArray(body.input));
   bodies.push(body);
   const step = bodies.length;
-  report.requests.push({ kind: req.url.endsWith('/compact') ? 'manual' : 'responses',
+  report.requests.push({ kind: req.url.endsWith('/compact') ? 'automatic-compaction' : 'responses',
     route: req.url, streaming: body.stream === true, threshold: body.context_management?.[0]?.compact_threshold,
     replayTypes: body.input.map(item => item.type || item.role) });
   if (step === 1) {
@@ -1328,15 +1390,6 @@ function handleResponsesFixture(req, res, body) {
     res.end(json({ output: [autoWindowItem, responsesUpdate] }));
     return;
   }
-  if (step === 4) {
-    assert.equal(req.url, '/v1/responses/compact');
-    assert.ok(body.input[0]?.content.startsWith('manual-0：'));
-    assert.ok(!body.input.some(item => item.role === 'system'));
-    res.writeHead(200, { 'content-type': 'application/json' });
-    res.end(json({ output: [{ type: 'message', ...body.input[0] }, manualWindowItem] }));
-    return;
-  }
-
   assert.equal(req.url, '/v1/responses');
   assert.equal(body.stream, true);
   assert.equal(body.store, false);
@@ -1357,14 +1410,15 @@ function handleResponsesFixture(req, res, body) {
     assert.equal(body.input[callIndex + 1].type, 'function_call_output');
     assert.equal(body.input[callIndex + 1].call_id, responsesToolCall.call_id);
     assert.match(body.input[callIndex + 1].output, new RegExp(responsesMarker));
-  } else if (step === 5) {
+  } else if (step === 4) {
     assert.equal(body.input[0].type, 'message');
     assert.ok(body.input[0].content.startsWith('manual-0：'));
     assert.deepEqual(body.input[1], manualWindowItem);
     assert.ok(!body.input.some(item => typeof item.content === 'string' && item.content.startsWith('manual-7：')));
-    assert.ok(body.input.some(item => item.content === manualReopenPrompt));
+    assert.ok(body.input.some(item => item.content === legacyReopenPrompt));
+    assert.ok(!body.input.some(item => item.content === '/compact'));
   } else {
-    assert.equal(step, 6);
+    assert.equal(step, 5);
     assert.deepEqual(body.input.slice(0, 2), [autoWindowItem, responsesUpdate]);
     assert.ok(!body.input.some(item => typeof item.content === 'string' && item.content.startsWith('auto-0：')));
     assert.ok(body.input.some(item => item.content === responsesReply || String(item.content).startsWith(responsesReply)));
@@ -1378,6 +1432,7 @@ function handleResponsesFixture(req, res, body) {
 }
 
 async function responsesContextChecks() {
+  let automaticCheckpoint;
   await check('responses-auto-compaction-continues-with-real-tool-output', async () => {
     await switchChat('auto-chat');
     const original = (await saved('auto-chat')).messages;
@@ -1387,6 +1442,7 @@ async function responsesContextChecks() {
       return !entry.pending && entry.content === responsesReply && entry.contextCheckpoint && entry;
     }, 'Automatic Responses checkpoint persisted');
     assert.equal(answer.contextCheckpoint.engine, 'responses');
+    automaticCheckpoint = answer.contextCheckpoint;
     assert.deepEqual(answer.contextCheckpoint.window, [autoWindowItem, responsesUpdate]);
     assert.equal(answer.operations.filter(item => item.name === 'read_file' && item.status === 'succeeded').length, 1);
     assert.ok(answer.operations.some(item => item.name === 'context_compaction' && item.detail.includes('加密压缩项')));
@@ -1394,66 +1450,67 @@ async function responsesContextChecks() {
     assert.deepEqual((await saved('auto-chat')).messages.slice(0, original.length), original);
     return { originalMessages: original.length, requests: bodies.length, reads: 1, checkpointRetained: true };
   });
-  await check('responses-manual-and-auto-checkpoints-reused-after-restart', async () => {
-    await switchChat('manual-chat');
-    const original = (await saved('manual-chat')).messages;
-    await send('/compact');
-    const checkpoint = await wait(async () => (await saved('manual-chat')).messages.at(-1)?.contextCheckpoint, 'Manual Responses checkpoint persisted');
-    assert.equal(checkpoint.engine, 'responses');
-    assert.equal(checkpoint.throughId, original.at(-1).id);
-    assert.equal(checkpoint.window[0].content, original[0].content);
-    assert.deepEqual(checkpoint.window[1], manualWindowItem);
-    await quit(); await launch();
-    await switchChat('manual-chat');
-    assert.equal((await send(manualReopenPrompt)).text, responsesReply);
+  await check('responses-legacy-and-automatic-checkpoints-reused-after-restart', async () => {
+    await quit();
+    const file = path.join(profile, 'conversations.json');
+    const library = JSON.parse(await fs.readFile(file, 'utf8'));
+    const legacy = library.conversations.find(chat => chat.id === 'manual-chat');
+    const { messages, historyIds } = compactionHistory(legacy.messages);
+    // Seed the removed command's historical records without sending a request.
+    const checkpoint = createResponsesCheckpoint(messages, historyIds, { scope: automaticCheckpoint.scope, binding: automaticCheckpoint.binding,
+      window: [{ type: 'message', ...messages[0] }, manualWindowItem] });
+    attachLegacyCompaction(legacy, checkpoint);
+    await fs.writeFile(file, json(library));
+    const original = legacy.messages;
+    await launch(); await switchChat('manual-chat');
+    assert.equal((await send(legacyReopenPrompt)).text, responsesReply);
     assert.deepEqual((await saved('manual-chat')).messages.slice(0, original.length), original);
     await switchChat('auto-chat');
     assert.equal((await send(autoReopenPrompt)).text, responsesReply);
-    assert.equal(bodies.length, 6);
-    return { originalMessages: original.length, requests: bodies.length, manualWindowReused: true, automaticWindowReused: true };
+    assert.equal(bodies.length, 5);
+    return { originalMessages: original.length, requests: bodies.length, legacyWindowReused: true, automaticWindowReused: true };
   });
 }
 
 async function nativeContextChecks() {
-  await check('native slash compact preserves full chat and restores Codex replacement after restart', async () => {
-    await switchChat('manual-chat');
-    const original = (await saved('manual-chat')).messages;
-    await send('/compact');
-    const checkpoint = await wait(async () => (await saved('manual-chat')).messages.at(-1)?.contextCheckpoint, 'Native checkpoint saved');
+  await check('legacy-codex-checkpoint-is-reused-after-restart', async () => {
+    const config = await page.evaluate('window.scodex.getModelConnection()');
+    const service = config.directory?.services.find(item => item.id === config.directory.bindings.main);
+    const connection = { serviceId: service?.id || 'legacy-main', endpoint: config.baseUrl + '/chat/completions',
+      model: config.model, apiProtocol: config.apiProtocol || 'chat', toolProtocol: config.toolProtocol,
+      proxyUrl: service?.proxyUrl || undefined };
+    if (service) {
+      const revision = config.serviceRevisions?.[service.id];
+      assert.ok(revision, "Configured fixture credential has a revision");
+      connection.accountBinding = historyHash([service.id, service.baseUrl, service.proxyUrl || '', revision, connection.apiProtocol]);
+    } else {
+      connection.accountBinding = historyHash([connection.serviceId, connection.endpoint, connection.apiProtocol, keys.main]);
+    }
+    const checkpointScope = historyHash(['context-project', await fs.realpath(workspace), 'chat-only', connectionContextBinding(connection)]);
+    await quit();
+    const file = path.join(profile, 'conversations.json');
+    const library = JSON.parse(await fs.readFile(file, 'utf8'));
+    const legacy = library.conversations.find(chat => chat.id === 'manual-chat');
+    const { messages, historyIds } = compactionHistory(legacy.messages);
+    const checkpoint = createNativeCheckpoint(messages, historyIds, {
+      scope: checkpointScope, summary, messages: [{ role: 'user', content: summary }],
+    });
     assert.equal(checkpoint.engine, 'codex');
     assert.equal(checkpoint.throughId, 'manual-7');
-    assert.ok(checkpoint.summary.includes(summary));
-    assert.deepEqual((await saved('manual-chat')).messages.slice(0, original.length), original);
-    assert.deepEqual(report.requests.map(request => request.kind), ['summary']);
-    await quit(); await launch(); await switchChat('manual-chat');
-    assert.equal(report.requests.length, 1);
-    await send('验证重启后的原生压缩上下文');
-    assert.deepEqual(report.requests.map(request => request.kind), ['summary', 'task']);
+    attachLegacyCompaction(legacy, checkpoint);
+    const original = legacy.messages;
+    await fs.writeFile(file, json(library));
+    await launch(); await switchChat('manual-chat');
+    assert.equal(report.requests.length, 0);
+    await send('请只总结此前交接的要点。');
+    assert.deepEqual(report.requests.map(request => request.kind), ['task']);
     assert.ok(report.requests.at(-1).hasSummary);
-    assert.ok(!report.requests.at(-1).hasRawManualStart, 'Covered history stays in local chat, and the summary is reused');
-    assert.ok(!bodies.at(-1).messages.some(msg => String(msg.content).startsWith('manual-7：')), 'Covered assistant history is not resent');
+    assert.ok(!report.requests.at(-1).hasRawManualStart, 'Covered history stays in local chat');
+    assert.ok(!bodies.at(-1).messages.some(msg => msg.content === '/compact' || String(msg.content).startsWith('manual-7：')));
     assert.deepEqual((await saved('manual-chat')).messages.slice(0, original.length), original);
-    return { native: true, completeChatRetained: true, restartReusesCodexReplacement: true };
+    return { completeChatRetained: true, restartReusesCodexReplacement: true };
   });
-  await check('native compact failure and stop do not overwrite the chat or create a checkpoint', async () => {
-    for (const id of ['fail-chat', 'cancel-chat']) {
-      await switchChat(id); const before = (await saved(id)).messages;
-      if (id === 'fail-chat') {
-        const outcome = await send('/compact', 'error');
-        assert.match(outcome.message, /HTTP 401/);
-      } else {
-        const count = (await events()).length;
-        await input(promptSelector, '/compact'); await click('[aria-label="发送消息"]');
-        await wait(() => Promise.resolve(holds.size > 0), 'Native summary stream held');
-        await wait(() => page.evaluate('document.querySelector(".message-progress")?.textContent.includes("正在压缩上下文")'), 'Native compaction visible');
-        await click('[aria-label="停止生成"]'); await settled(count, 'cancelled');
-      }
-      const chat = await saved(id);
-      assert.deepEqual(chat.messages.slice(0, before.length), before);
-      assert.ok(!chat.messages.some(message => message.contextCheckpoint));
-    }
-    return { modelErrorPreservesChat: true, cancellationPreservesChat: true, noReplacementOnFailure: true };
-  });
+  await automaticFailureAndStop();
 }
 
 async function handleNativeReview(res, body, text, request) {
@@ -1619,7 +1676,7 @@ async function nativeReviewChecks() {
 
 async function main() {
   try {
-    await setup(); await check('packaged-exe-and-isolated-profile', launch); await configure();
+    await setup(); await check('electron-and-isolated-profile', launch); await configure();
     if (solSuite) await solContextChecks();
     else if (responsesSuite) await responsesContextChecks();
     else if (nativeSuite) await nativeContextChecks();

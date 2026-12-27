@@ -17,6 +17,13 @@ function browserDom(operation, args) {
     return ['password', 'file', 'hidden'].includes(type) || /password|one-time-code|cc-/.test(autocomplete) ||
       /password|passwd|secret|token|api[-_ ]?key|密码|密钥|验证码|信用卡/i.test(name);
   };
+  if (operation === 'privacy' || args.privateGuard) {
+    const challenge = /(?:^|\/)(?:sign[-_]?in|log[-_]?in|sign[-_]?up|oauth|mfa|sso|authorize|verify|challenge)(?:[-_/]|$)/i.test(location.pathname);
+    const credentialFields = [...document.querySelectorAll('input,textarea,[contenteditable]')]
+      .some(element => element.type !== 'file' && element.type !== 'hidden' && visible(element) && sensitive(element));
+    const restricted = challenge || credentialFields;
+    if (operation === 'privacy' || restricted) return { restricted };
+  }
   const safeHref = (element) => {
     try { const url = new URL(element.href || '', location.href); return ['http:', 'https:'].includes(url.protocol) && !url.username && !url.password ? url.href.slice(0, 2048) : ''; } catch { return ''; }
   };
@@ -30,6 +37,7 @@ function browserDom(operation, args) {
     return { tag: element.tagName.toLowerCase(), role: element.getAttribute('role') || '', type: element.type || '',
       name: nameOf(element), href: element.tagName === 'A' ? safeHref(element) : '',
       disabled: Boolean(element.disabled || element.getAttribute('aria-disabled') === 'true'), readOnly: Boolean(element.readOnly),
+      editable: Boolean(element.isContentEditable || element.tagName === 'TEXTAREA' || element.tagName === 'INPUT'),
       bounds: { x: Math.round(box.x), y: Math.round(box.y), width: Math.round(box.width), height: Math.round(box.height) } };
   };
   const fingerprint = (element) => JSON.stringify({ ...describe(element), id: element.id, form: element.form?.action || '', target: element.getAttribute('target') || '', text: clip(element.innerText, 500), value: sensitive(element) ? '' : clip(element.value, 1000), scrollX, scrollY, width: innerWidth, height: innerHeight });
@@ -70,7 +78,14 @@ function browserDom(operation, args) {
     if (element instanceof HTMLInputElement || element instanceof HTMLTextAreaElement) {
       const prototype = element instanceof HTMLInputElement ? HTMLInputElement.prototype : HTMLTextAreaElement.prototype;
       Object.getOwnPropertyDescriptor(prototype, 'value').set.call(element, args.text);
-    } else if (element.isContentEditable) element.textContent = args.text;
+    } else if (element.isContentEditable) {
+      element.focus({ preventScroll: true });
+      const selection = getSelection(); const range = document.createRange();
+      range.selectNodeContents(element); selection.removeAllRanges(); selection.addRange(range);
+      if (!document.execCommand('insertText', false, args.text)) throw new Error('编辑器未接受文本，请继续使用当前编辑器的键盘操作。');
+      globalThis.__scodexBrowserSnapshot = null;
+      return { target: info, dispatched: true };
+    }
     else throw new Error('目标不是可编辑文本字段。');
     element.dispatchEvent(new InputEvent('input', { bubbles: true, inputType: 'insertText', data: args.text }));
     element.dispatchEvent(new Event('change', { bubbles: true }));
@@ -80,7 +95,7 @@ function browserDom(operation, args) {
   return { target: info, dispatched: true };
 }
 function domScript(operation, args) {
-  if (!['snapshot', 'inspect', 'click', 'fill', 'focus', 'scroll'].includes(operation)) throw new Error('未知的浏览器 DOM 操作。');
+  if (!['privacy', 'snapshot', 'inspect', 'click', 'fill', 'focus', 'scroll'].includes(operation)) throw new Error('未知的浏览器 DOM 操作。');
   return '(() => { try { return (' + browserDom.toString() + ')(' + JSON.stringify(operation) + ',' + JSON.stringify(args) + '); } catch (error) { return { __scodexBrowserError: String(error?.message || error).slice(0, 500) }; } })()';
 }
 module.exports = { WORLD_ID, domScript };

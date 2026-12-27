@@ -1,0 +1,4 @@
+interface:
+  display_name: "依赖升级与回退"
+  short_description: "比较指定依赖的版本和调用差异，制定兼容改造、验证及回退顺序"
+  default_prompt: "请使用 $dependency-upgrade-plan，评估指定版本升级、兼容改造和回滚顺序，给出版本矩阵、变更清单、验证和回退步骤。"

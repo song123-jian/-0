@@ -16,6 +16,47 @@ test('daily task schedules in the selected timezone and validates once-only date
   assert.throws(() => normalizeTaskInput({ prompt: 'report', frequency: 'once', date: '2026-10-22', time: '09:00', timezone: 'Asia/Shanghai' }, null, new Date('2026-10-23T00:00:00.000Z')), /晚于当前时间/);
 });
 
+test('skips missing local times and rejects a one-off that cannot occur', () => {
+  const base = { prompt: 'report', time: '02:30', timezone: 'America/Los_Angeles' };
+  const beforeGap = '2026-03-08T08:30:00.000Z';
+  const once = { ...base, frequency: 'once', date: '2026-03-08' };
+  assert.equal(nextScheduledAt(once, beforeGap), null);
+  assert.throws(() => normalizeTaskInput(once, null, new Date(beforeGap)), /不存在/);
+  assert.throws(() => normalizeTaskInput({ ...once, date: '2026-02-30' }, null, new Date('2026-02-01')), /不存在/);
+  assert.equal(nextScheduledAt({ ...base, frequency: 'daily' }, beforeGap), '2026-03-09T09:30:00.000Z');
+  assert.equal(nextScheduledAt({ ...base, frequency: 'weekly', weekday: 0 }, beforeGap), '2026-03-15T09:30:00.000Z');
+  assert.equal(nextScheduledAt({ ...base, frequency: 'monthly', monthDay: 8 }, beforeGap), '2026-04-08T09:30:00.000Z');
+});
+
+test('uses only the first occurrence when clocks repeat a local time', () => {
+  const task = { frequency: 'daily', time: '01:30', timezone: 'America/Los_Angeles' };
+  assert.equal(nextScheduledAt(task, '2026-11-01T08:00:00.000Z'), '2026-11-01T08:30:00.000Z');
+  assert.equal(nextScheduledAt(task, '2026-11-01T08:30:00.000Z'), '2026-11-02T09:30:00.000Z');
+  assert.equal(nextScheduledAt({ ...task, frequency: 'once', date: '2026-11-01' }, '2026-11-01T08:45:00.000Z'), null);
+});
+
+test('loading an old DST schedule recalculates the wrong pending time without executing it', async () => {
+  const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-schedule-dst-'));
+  const file = path.join(directory, 'tasks.json');
+  const base = { prompt: 'report', timezone: 'America/Los_Angeles', time: '02:30', enabled: true,
+    nextRunAt: '2026-03-08T09:30:00.000Z' };
+  try {
+    await fs.writeFile(file, JSON.stringify({ version: 1, tasks: [
+      { ...base, id: 'once', frequency: 'once', date: '2026-03-08' },
+      { ...base, id: 'daily', frequency: 'daily' },
+      { ...base, id: 'valid-overdue', frequency: 'daily', time: '01:30' },
+    ] }));
+    const runs = [];
+    const now = new Date('2026-03-08T10:00:00.000Z');
+    const service = createScheduledTaskService(file, async task => runs.push(task.id), { now: () => now });
+    const state = await service.tick(now);
+    assert.deepEqual(runs, ['valid-overdue']);
+    assert.equal(state.tasks.find(task => task.id === 'once').enabled, false);
+    assert.equal(state.tasks.find(task => task.id === 'daily').nextRunAt, '2026-03-09T09:30:00.000Z');
+    assert.equal(JSON.parse(await fs.readFile(file, 'utf8')).runs.length, 1);
+  } finally { await fs.rm(directory, { recursive: true, force: true }); }
+});
+
 test('overlapping ticks and manual execution do not duplicate a due task', async () => {
   const directory = await fs.mkdtemp(path.join(os.tmpdir(), 'scodex-tick-lock-'));
   let release;

@@ -1,0 +1,4 @@
+interface:
+  default_prompt: "请使用 $dashboard-review，评审看板的指标定义、筛选联动与阅读顺序，按决策影响列位置、问题、依据、最小改动和验收动作。"
+  short_description: "核对看板口径、筛选联动和阅读顺序，定位会误导判断的显示问题"
+  display_name: "经营看板审查"

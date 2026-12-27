@@ -1,0 +1,4 @@
+interface:
+  display_name: "错误消息与调用栈解释"
+  short_description: "沿原始报错和调用栈定位首个失败条件，解释含义与最小核实动作"
+  default_prompt: "请使用 $error-message-explainer，根据完整报错和直接上下文解释失败原因，给出通俗解释、对应文件或符号、下一项验证及判断依据。"

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
 import { chatSearchPattern } from '../src/lib/chat-search.js';
-import { recentTaskRows, recentTaskState } from '../src/lib/recent-tasks.js';
+import { recentTaskRows, recentTaskState, taskOverviewStats } from '../src/lib/recent-tasks.js';
 
 const chat = (id, fields = {}) => ({ id, title: id, messages: [], updatedAt: '2026-12-07T10:00:00Z', ...fields });
 const answer = (fields = {}) => ({ id: 'answer', role: 'assistant', content: '已完成', ...fields });
@@ -22,9 +22,9 @@ test('live state belongs to the matching request and gives pending decisions pri
 test('settled, interrupted, queued, and draft chats do not depend on a live request', () => {
   const status = (messages, fields = {}) => recentTaskState(chat('a', { messages, ...fields }));
   assert.deepEqual(status([answer({ error: '故障' })]), { id: 'attention', label: '处理失败' });
-  assert.deepEqual(status([answer({ cancelled: true })]), { id: 'attention', label: '已停止' });
-  assert.deepEqual(status([answer({ resumable: true }), answer({ contextAction: true })]), { id: 'attention', label: '等待继续' });
-  assert.deepEqual(status([answer({ pending: true })]), { id: 'attention', label: '等待继续' });
+  assert.deepEqual(status([answer({ cancelled: true })]), { id: 'recoverable', label: '已停止，可继续' });
+  assert.deepEqual(status([answer({ resumable: true }), answer({ contextAction: true })]), { id: 'recoverable', label: '等待继续' });
+  assert.deepEqual(status([answer({ pending: true })]), { id: 'recoverable', label: '等待继续' });
   assert.deepEqual(status([answer()], { queuedMessages: queued }), { id: 'queued', label: '排队中' });
   assert.deepEqual(status([answer()], { queuedMessages: queued, queuePaused: true }), { id: 'attention', label: '队列已暂停' });
   assert.deepEqual(status([answer()]), { id: 'replied', label: '已回复' });
@@ -70,4 +70,40 @@ test('status and search compose while results and archive controls retain their 
   assert.deepEqual(ids(archived), ['archived-b']);
   assert.equal(archived[0].status, null);
   assert.equal(archived[0].hasResult, false);
+});
+
+test('task overview groups local, team-linked, and scheduled states without counting archived chats', () => {
+  const conversations = [
+    chat('running', { messages: [answer({ id: 'live', pending: true })] }),
+    chat('attention', { messages: [answer({ error: '失败' })] }),
+    chat('resume', { teamTask: { taskId: 'team-task' }, messages: [answer({ cancelled: true })] }),
+    chat('archived', { archivedAt: '2026-12-07', messages: [answer({ error: '归档错误' })] }),
+  ];
+  const summary = taskOverviewStats({
+    conversations,
+    requests: [{ conversationId: 'running', requestId: 'live' }],
+    scheduledState: {
+      tasks: [
+        { enabled: true, nextRunAt: '2026-12-27T09:00:00.000Z' },
+        { enabled: false, nextRunAt: '2026-12-26T09:00:00.000Z' },
+      ],
+      runs: [{ status: 'running' }, { status: 'failed' }, { status: 'succeeded' }],
+    },
+  });
+  assert.deepEqual(summary, {
+    local: { running: 1, attention: 1, recoverable: 1, queued: 0 },
+    team: { linked: 1, running: 0, attention: 0, recoverable: 1, queued: 0 },
+    scheduled: { enabled: 1, running: 1, failed: 1, nextRunAt: '2026-12-27T09:00:00.000Z' },
+  });
+});
+
+test('imported backup chats do not advertise local task-result files', () => {
+  const imported = chat('imported', { backupImported: true, messages: [answer({
+    operations: [{ name: 'write_file', status: 'succeeded', path: 'old-project/report.md' }],
+  })] });
+  const [row] = recentTaskRows([imported], {
+    projects: [], activeProjectId: '', requests: [], archived: false, scope: 'all', state: 'all', pattern: null,
+  });
+  assert.equal(row.status.id, 'replied');
+  assert.equal(row.hasResult, false);
 });

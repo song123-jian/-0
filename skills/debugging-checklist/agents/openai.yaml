@@ -1,0 +1,4 @@
+interface:
+  display_name: "证据化排障清单"
+  short_description: "按证据和成本安排排查顺序，为每个可能原因设计可区分的检查"
+  default_prompt: "请使用 $debugging-checklist，为已出现的故障安排下一项高区分度检查，输出优先级、检查对象、判据和停止条件。"

@@ -71,6 +71,54 @@ test('nested override disclosure blocks effects and repeats only when effective 
 });
 
 
+test('path rules are disclosed before matching writes and stay out of unrelated targets', async t => {
+  const { root } = await fixture(t);
+  await fs.mkdir(path.join(root, '.scodex/rules'), { recursive: true });
+  await fs.mkdir(path.join(root, 'src'));
+  await fs.mkdir(path.join(root, 'docs'));
+  await fs.writeFile(path.join(root, 'AGENTS.md'), 'ROOT');
+  await fs.writeFile(path.join(root, 'src/AGENTS.override.md'), 'DIRECTORY');
+  await fs.writeFile(path.join(root, 'src/AGENTS.md'), 'SHADOWED');
+  const rule = path.join(root, '.scodex/rules/source.md');
+  await fs.writeFile(rule, '---\npaths: ["src/**/*.js"]\nexclude: ["src/generated/**"]\n---\nMATCHING');
+  const context = await createInstructionContext({ workspaceRoot: root });
+  assert.doesNotMatch(context.content, /MATCHING/);
+  const inspect = await context.inspectPath('src/new.js');
+  assert.deepEqual(inspect.applied.map(row => row.scope), ['project', 'path', 'directory']);
+  assert.equal(inspect.applied[1].matched, 'src/**/*.js');
+  assert.ok(inspect.skipped.some(row => row.reason === 'shadowed' && row.path.endsWith('AGENTS.md')));
+  assert.equal((await context.inspectPath('src/generated/new.js')).skipped.find(row => row.scope === 'path')?.reason, 'excluded');
+  assert.equal((await context.inspectPath('docs/new.js')).skipped.find(row => row.scope === 'path')?.reason, 'unmatched');
+  await assert.rejects(context.inspectPath('../outside.js'), /项目相对路径/);
+  assert.doesNotMatch(JSON.stringify(inspect), /MATCHING|SHADOWED/);
+
+  const tools = createAgentTools({ workspaceRoot: root, instructionsPreloaded: context.entries, pathRulesFor: context.pathRulesFor });
+  const write = target => tools.execute('write_file', { path: target, content: 'written', expected_hash: 'new' });
+  assert.equal((await write('docs/notes.js')).ok, true);
+  const first = await write('src/new.js');
+  assert.equal(first.requires_instruction_review, true);
+  assert.deepEqual(first.instructions.map(row => row.content), ['MATCHING', 'DIRECTORY']);
+  assert.equal(first.instructions[0].matched, 'src/**/*.js');
+  await assert.rejects(fs.stat(path.join(root, 'src/new.js')), { code: 'ENOENT' });
+  assert.equal((await write('src/new.js')).ok, true);
+  await fs.writeFile(rule, '---\npaths: ["src/**/*.js"]\n---\nREPLACED');
+  await assert.rejects(context.assertCurrent(), /AGENTS\.md.*已变化/);
+  await assert.rejects(write('src/other.js'), /AGENTS\.md.*已变化/);
+});
+
+test('invalid patterns and linked rule directories cannot grant path instructions', async t => {
+  const { root, global } = await fixture(t);
+  const ruleDir = path.join(root, '.scodex/rules');
+  await fs.mkdir(ruleDir, { recursive: true });
+  const invalid = path.join(ruleDir, 'bad.md');
+  await fs.writeFile(invalid, '---\npaths: ["../**"]\n---\nDO NOT LOAD');
+  await assert.rejects(createInstructionContext({ workspaceRoot: root }), /路径规则.*相对路径/);
+  await fs.unlink(invalid);
+  await fs.rmdir(ruleDir);
+  await fs.symlink(global, ruleDir, process.platform === 'win32' ? 'junction' : 'dir');
+  await assert.rejects(createInstructionContext({ workspaceRoot: root }), /路径规则.*链接/);
+});
+
 test('instruction context reports whether rules actually entered the context', async t => {
   const { root: workspaceRoot, global: scodexRoot } = await fixture(t);
   assert.equal((await createInstructionContext({ workspaceRoot, scodexRoot })).ruleStatus, 'empty');
@@ -125,15 +173,62 @@ test('explicit personal rule source is read-only, lowest priority, and changes i
   await assert.rejects(context.assertCurrent(), /生效 AGENTS\.md 已变化.*已暂停/);
 });
 
-test('a Scodex home that equals the workspace is classified as the project rule source', async t => {
+test('a Scodex home remains personal when it equals the workspace, while a workspace-only root stays project-scoped', async t => {
   const f = await fixture(t);
-  await fs.writeFile(path.join(f.root, 'AGENTS.md'), 'PROJECT-ROOT');
-  const context = await createInstructionContext({ workspaceRoot: f.root, scodexRoot: f.root });
-  assert.deepEqual(context.entries.map(entry => entry.scope), ['project']);
-  assert.equal(context.registry.describe()[0].scopeLabel, '当前项目规则');
-  assert.match(context.fingerprint, /^[a-f0-9]{64}$/);
+  await fs.writeFile(path.join(f.root, 'AGENTS.md'), 'ROOT-RULE');
+  const project = await createInstructionContext({ workspaceRoot: f.root });
+  assert.deepEqual(project.entries.map(entry => entry.scope), ['project']);
+  assert.equal(project.registry.describe()[0].scopeLabel, '当前项目规则');
+  const personal = await createInstructionContext({ workspaceRoot: f.root, scodexRoot: f.root });
+  assert.deepEqual(personal.entries.map(entry => entry.scope), ['personal']);
+  assert.equal(personal.registry.describe()[0].scopeLabel, 'Scodex 个人规则');
+  assert.equal(personal.content.split('ROOT-RULE').length - 1, 1);
+  assert.match(personal.fingerprint, /^[a-f0-9]{64}$/);
 });
 
+test('an explicitly selected personal file keeps personal scope when it is also the workspace rule file', async t => {
+  const f = await fixture(t);
+  const selected = path.join(f.root, 'AGENTS.md');
+  await fs.writeFile(selected, 'SELECTED-PERSONAL-RULE');
+  await fs.writeFile(path.join(f.global, 'AGENTS.md'), 'SCODEX-PERSONAL-RULE');
+  const context = await createInstructionContext({ workspaceRoot: f.root, scodexRoot: f.global,
+    personalRulesFile: selected, getPersonalRulesFile: () => selected });
+  assert.deepEqual(context.entries.map(entry => entry.scope), ['codex-personal', 'personal']);
+  const rows = context.registry.describe();
+  assert.equal(rows[0].path, selected);
+  assert.equal(rows[0].scopeLabel, 'Codex 个人规则');
+  assert.equal(context.content.split('SELECTED-PERSONAL-RULE').length - 1, 1);
+  assert.ok(context.content.indexOf('SELECTED-PERSONAL-RULE') < context.content.indexOf('SCODEX-PERSONAL-RULE'));
+  await context.assertCurrent();
+});
+
+test('a personal rule that shares the project root stays protected without blocking project rule disclosure', async t => {
+  const f = await fixture(t), personal = path.join(f.root, 'AGENTS.md');
+  await fs.mkdir(path.join(f.root, 'app'), { recursive: true });
+  await fs.mkdir(path.join(f.root, '.scodex', 'rules'), { recursive: true });
+  await fs.writeFile(personal, 'PERSONAL-ROOT');
+  await fs.writeFile(path.join(f.root, 'app', 'AGENTS.override.md'), 'DIRECTORY-RULE');
+  const rule = path.join(f.root, '.scodex', 'rules', 'app.md');
+  await fs.writeFile(rule, "---\npaths: ['app/**/*.txt']\n---\nPATH-RULE");
+  const context = await createInstructionContext({ workspaceRoot: f.root, scodexRoot: f.global,
+    personalRulesFile: personal, getPersonalRulesFile: () => personal });
+  const tools = createAgentTools({ workspaceRoot: f.root, instructionsPreloaded: context.entries,
+    pathRulesFor: context.pathRulesFor, protectedPaths: [personal] });
+  const write = (target, toolBatch) => tools.execute('write_file',
+    { path: target, content: 'written', expected_hash: 'new' }, { toolBatch });
+  const first = await write('app/first.txt', 'batch-1');
+  assert.equal(first.requires_instruction_review, true);
+  assert.deepEqual(first.instructions.map(item => item.path), ['.scodex/rules/app.md', 'app/AGENTS.override.md']);
+  assert.equal(first.instructions.some(item => item.path === 'AGENTS.md'), false);
+  const sibling = await write('app/sibling.txt', 'batch-1');
+  assert.equal(sibling.requires_instruction_review, true);
+  assert.deepEqual(sibling.instructions.map(item => item.path), ['.scodex/rules/app.md', 'app/AGENTS.override.md']);
+  await assert.rejects(fs.stat(path.join(f.root, 'app', 'first.txt')), { code: 'ENOENT' });
+  const confirmed = await write('app/first.txt', 'batch-2');
+  assert.equal(confirmed.ok, true);
+  await assert.rejects(tools.execute('read_file', { path: 'AGENTS.md' }), /受保护目录/);
+  await context.assertCurrent();
+});
 test('identical rule bodies load once at their last scope while every source stays guarded', async t => {
   const f = await fixture(t);
   const personal = path.join(f.base, 'AGENTS.md');

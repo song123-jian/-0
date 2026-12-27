@@ -1,0 +1,4 @@
+interface:
+  display_name: "合同 PDF 定点修改与校验"
+  short_description: "去除独立试用水印、统一合同单价，并核对金额、版式与印章保留情况"
+  default_prompt: "使用 $pdf-contract-editor 按本轮要求修改指定合同 PDF 的水印或单价，保留原件并校验金额、版式和印章。"

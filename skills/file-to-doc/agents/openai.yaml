@@ -1,0 +1,6 @@
+interface:
+  display_name: "批量转 Word 97–2003"
+  short_description: "把指定文件或 Windows 文件夹转换为真实可打开的 DOC"
+  default_prompt: "请使用 $file-to-doc，把指定文件或 Windows 文件夹转换为真实可打开的 DOC，重开每个输出并抽查中文、表格与页序，汇总成功、跳过和失败。"
+policy:
+  allow_implicit_invocation: true

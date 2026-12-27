@@ -1,0 +1,4 @@
+interface:
+  display_name: "表格清洗与对账"
+  short_description: "按业务键清洗、去重和合并表格，核对行数、金额与冲突记录"
+  default_prompt: "请使用 $table-cleaning，去重、拆分、合并或规范化已有记录并保留来源，给出清洗结果、变化统计和冲突行。"

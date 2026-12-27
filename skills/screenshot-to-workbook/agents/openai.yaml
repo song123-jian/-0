@@ -1,0 +1,4 @@
+interface:
+  display_name: "截图整理到 Excel"
+  short_description: "从业务截图提取、清洗并验证 Excel 工作簿"
+  default_prompt: "Use $screenshot-to-workbook to extract structured records from these screenshots into the supplied Excel template and verify the result."

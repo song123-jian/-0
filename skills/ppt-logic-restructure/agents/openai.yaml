@@ -1,0 +1,4 @@
+interface:
+  display_name: "汇报逻辑与页序"
+  short_description: "围绕听众决策重排论点和证据，交付新旧页码映射与待补材料"
+  default_prompt: "请使用 $ppt-logic-restructure，重排演示文稿的论点、证据、过渡与决策请求，给出新大纲、页码映射和待补证据。"

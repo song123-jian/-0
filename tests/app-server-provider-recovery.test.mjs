@@ -96,6 +96,7 @@ test('provider bridge shares five retries across 429 and confirmed pre-send fail
     retryLimit: 5,
     reconnectInitialDelaySec: 1,
     reconnectMaxDelaySec: 8,
+    random: () => 0.5,
     sleep: async ms => delays.push(ms),
   });
 
@@ -126,6 +127,74 @@ test('provider bridge shares five retries across 429 and confirmed pre-send fail
   assert.deepEqual(delays, [3000, 2000, 4000, 8000, 8000]);
   assert.equal(recovery.snapshot().retryIndex, 5);
   assert.equal(recovery.available(), false);
+});
+
+test('provider bridge reports long retry waits without sleeping or requesting again', async () => {
+  for (const native of [false, true]) for (const streamed of [false, true]) {
+    let calls = 0;
+    const events = [];
+    const recovery = createModelRecovery({ reconnectMaxDelaySec: 3, sleep: async () => assert.fail('must not enter backoff') });
+    await withProviderBridge({ signal: new AbortController().signal, recovery, events,
+      bridgeOptions: { ...(native && { native: { identify: () => null } }) },
+      fetchImpl: async () => {
+        calls++;
+        return streamed
+          ? new Response('data: {"error":{"code":"server_is_overloaded"}}\n\n', {
+            headers: { 'content-type': 'text/event-stream', 'retry-after': '3600' },
+          })
+          : rateLimitResponse('3600');
+      },
+    }, async bridge => {
+      const response = await postResponsesRequest(bridge);
+      await response.text();
+      assert.match(bridge.providerError()?.message || '', /超过最大重连等待/);
+      assert.equal(bridge.providerError()?.resumable, true);
+    });
+    assert.equal(calls, 1);
+    assert.equal(recovery.snapshot().retryIndex, 0);
+    const attempts = events.filter(event => event.type === 'request-metrics');
+    assert.equal(attempts.length, 1);
+    assert.equal(attempts[0].recoveryStopReason, 'wait-limit');
+    assert.equal(attempts[0].retryAfter, 3600);
+  }
+});
+
+function streamedServiceFailure(error, partialText = '') {
+  const draft = partialText ? 'data: ' + JSON.stringify({ choices: [{ delta: { content: partialText }, finish_reason: null }] }) + '\n\n' : '';
+  return new Response(draft + 'data: ' + JSON.stringify({ error }) + '\n\n', { headers: { 'content-type': 'text/event-stream' } });
+}
+
+test('bridge recovers a typed stream rejection and does not replay ambiguous or already-started responses', async () => {
+  const cases = [
+    { code: 'server_is_overloaded', retry: true },
+    { message: 'Upstream service temporarily unavailable', retry: false, stop: 'retry-unsafe' },
+    { code: 'server_is_overloaded', partial: 'received draft', retry: false, stop: 'retry-unsafe' },
+    { code: 'insufficient_quota', retry: false, stop: 'non-retryable' },
+  ];
+  for (const native of [false, true]) for (const scenario of cases) {
+    const events = [], drafts = [];
+    let calls = 0;
+    const recovery = createModelRecovery({ sleep: async () => {} });
+    await withProviderBridge({ signal: new AbortController().signal, recovery, connectionOptions: { retryLimit: 9 }, events,
+      bridgeOptions: { ...(native && { native: { identify: () => null } }), onDraftDelta: text => drafts.push(text) },
+      fetchImpl: async () => ++calls === 1 ? streamedServiceFailure({ code: scenario.code, message: scenario.message }, scenario.partial) : completionResponse(),
+    }, async bridge => {
+      const response = await postResponsesRequest(bridge);
+      const body = await response.text();
+      assert.equal(response.status, 200);
+      if (scenario.retry) assert.match(body, /fixture complete/);
+      else {
+        assert.doesNotMatch(body, /fixture complete|Upstream service temporarily unavailable/);
+        assert.ok(bridge.providerError());
+      }
+    });
+    assert.equal(calls, scenario.retry ? 2 : 1);
+    assert.equal(recovery.snapshot().retriesStarted, Number(scenario.retry));
+    const metrics = events.filter(event => event.type === 'request-metrics');
+    assert.equal(metrics[0].serviceErrorCode, scenario.code);
+    assert.equal(metrics[0].recoveryStopReason, scenario.stop);
+    if (scenario.partial) assert.deepEqual(drafts, [scenario.partial]);
+  }
 });
 
 test('provider bridge does not replay a result-unknown ECONNRESET', { timeout: 10_000 }, async () => {
@@ -214,7 +283,7 @@ function brokenSse(draft, { stall = false } = {}) {
 for (const native of [false, true]) {
   test(`provider ${native ? 'native CLI' : 'regular'} mode replaces failed draft and commits exactly one complete response`, { timeout: 10_000 }, async () => {
     const events = [], drafts = [], requests = [], delays = [], checkpoints = [];
-    const recovery = createModelRecovery({ retryLimit: 5, sleep: async ms => delays.push(ms) });
+    const recovery = createModelRecovery({ retryLimit: 5, random: () => 0.5, sleep: async ms => delays.push(ms) });
     await withProviderBridge({ signal: new AbortController().signal, recovery, events,
       bridgeOptions: { ...(native && { native: { identify: () => null } }),
         onDraftDelta: text => drafts.push(text), onDraftDiscard: () => drafts.push(null), onContext: ctx => checkpoints.push(ctx) },

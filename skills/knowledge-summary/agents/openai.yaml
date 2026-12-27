@@ -1,0 +1,4 @@
+interface:
+  default_prompt: "请使用 $knowledge-summary，将长文或多份材料压缩为可追溯的结论与行动，给出摘要和关键来源，明确缺页、扫描不清或未覆盖章节。"
+  short_description: "从材料提炼结论、限制条件和行动项，保留原文定位与矛盾证据"
+  display_name: "材料归纳与摘要"

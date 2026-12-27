@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict';
+import crypto from 'node:crypto';
 import test from 'node:test';
 import fs from 'node:fs/promises';
 import os from 'node:os';
@@ -68,6 +69,75 @@ test('failed then successful verification uses actual final evidence', async t =
   assert.equal((await finish(root, ops)).checks.commands, 1);
   assert.equal((await finish(root, ops.slice(0, 2))).status, 'pending');
 });
+test('command verification reports retain individual results without attributing unrelated outputs', async t => {
+  const root = await fixture(t);
+  await fs.writeFile(path.join(root, 'app.cjs'), 'module.exports = 1;');
+  const output = report => '验收程序输出\r\n' + JSON.stringify({ entry: 'another-app.exe', version: '1.2.3', ...report }, null, 2);
+  const failed = operation('run_command', '.', 2, { detail: 'node --test tests/app.test.mjs', exitCode: 0,
+    output: output({ status: 'passed', checks: { exit: true, restart: false } }) });
+  const passed = operation('run_command', '.', 3, { detail: 'pwsh -File run-validation.ps1', exitCode: 0,
+    output: output({ sha256: 'a'.repeat(64), checks: 5, exit_code: 0 }) });
+  const replayed = { ...passed, id: 'replayed', replayed: true };
+  const ignored = operation('run_command', '.', 4, { detail: 'pwsh -File unrelated.ps1', exitCode: 0, output: '{"status":"passed"}' });
+  const result = await finish(root, [operation('write_file', 'app.cjs', 1), failed, passed, replayed, ignored]);
+  assert.deepEqual(result.checks.reports, { passed: 1, failed: 1, passedChecks: 5 });
+  assert.equal(result.checks.commands, 0);
+  assert.equal(result.checks.ui, false);
+  assert.deepEqual(result.checks.missing, ['app.cjs']);
+  assert.notEqual(result.status, 'ready');
+});
+
+test('a structured verification report is bound to the current file hash and reports recovery', async t => {
+  const root = await fixture(t);
+  const target = path.join(root, 'app.cjs');
+  await fs.writeFile(target, 'module.exports = 2;');
+  const hash = crypto.createHash('sha256').update(await fs.readFile(target)).digest('hex');
+  const jsonReport = (status, checks, version = '1.2.0', sha256 = hash) => JSON.stringify({ entry: 'app.cjs', version, status, sha256, checks });
+  const write = operation('write_file', 'app.cjs', 1, { hash });
+  const failed = operation('run_command', '.', 2, { detail: 'node --test tests/app.test.mjs', exitCode: 0,
+    output: jsonReport('failed', { load: true, restart: false }) });
+  const passed = operation('run_command', '.', 3, { detail: 'node --test tests/app.test.mjs', exitCode: 0,
+    output: jsonReport('passed', { load: true, restart: true }) });
+  const recovered = await finish(root, [write, failed, passed]);
+  assert.equal(recovered.status, 'ready');
+  assert.deepEqual(recovered.checks.missing, []);
+  assert.deepEqual(recovered.checks.reports, { passed: 1, failed: 0, passedChecks: 2, recovered: 1 });
+
+  const mismatch = { ...passed, id: 'wrong-hash', output: jsonReport('passed', { load: true, restart: true }, '1.2.0', 'b'.repeat(64)) };
+  const unverified = await finish(root, [write, mismatch]);
+  assert.deepEqual(unverified.checks.missing, ['app.cjs']);
+  assert.notEqual(unverified.status, 'ready');
+});
+
+test('a newer passing report supersedes a historical failure for the same entry and checks', async t => {
+  const root = await fixture(t);
+  const target = path.join(root, 'app.cjs');
+  await fs.writeFile(target, 'module.exports = 3;');
+  const hash = crypto.createHash('sha256').update(await fs.readFile(target)).digest('hex');
+  const report = (version, status, checks, sha256) => JSON.stringify({ entry: 'app.cjs', version, status, sha256, checks });
+  const operations = [operation('write_file', 'app.cjs', 1, { hash }),
+    operation('run_command', '.', 2, { detail: 'node --test tests/app.test.mjs', exitCode: 0,
+      output: report('1.2.0', 'failed', { startup: false }, 'a'.repeat(64)) }),
+    operation('run_command', '.', 3, { detail: 'node --test tests/app.test.mjs', exitCode: 0,
+      output: report('1.3.0', 'passed', { startup: true }, hash) })];
+  const result = await finish(root, operations);
+  assert.equal(result.status, 'ready');
+  assert.deepEqual(result.checks.reports, { passed: 1, failed: 0, passedChecks: 1, superseded: 1 });
+});
+
+test('a verification command cannot cover unrelated or later file versions', async t => {
+  const root = await fixture(t);
+  await fs.writeFile(path.join(root, 'app.cjs'), 'module.exports = 1;');
+  await fs.writeFile(path.join(root, 'worker.cjs'), 'module.exports = 2;');
+  const writes = [operation('write_file', 'app.cjs', 1), operation('write_file', 'worker.cjs', 2)];
+  const unrelated = operation('run_command', '.', 3, { detail: 'node --test tests/unrelated.test.mjs', exitCode: 0 });
+  const result = await finish(root, [...writes, unrelated]);
+  assert.deepEqual(result.checks.missing, ['app.cjs', 'worker.cjs']);
+  const workerTest = operation('run_command', '.', 4, { detail: 'node --test tests/worker.test.mjs', exitCode: 0 });
+  const workerOnly = await finish(root, [...writes, unrelated, workerTest]);
+  assert.deepEqual(workerOnly.checks.missing, ['app.cjs']);
+  assert.equal(workerOnly.checks.verifiedWrites, 1);
+});
 test('UI changes require functional verification and a screenshot alone is insufficient', async t => {
   const root = await fixture(t);
   await fs.writeFile(path.join(root, 'app.jsx'), 'export default () => null;');
@@ -101,6 +171,37 @@ test('outside paths and internal temporary results are checked before listing', 
   const ops = [operation('write_file', 'tmp/temporary.md', 1), operation('read_file', 'tmp/temporary.md', 2)];
   assert.equal((await finish(root, ops, { text: '已完成' })).artifacts.length, 0);
   assert.notEqual((await finish(root, [operation('write_file', '../outside.md', 1)])).status, 'ready');
+});
+
+test('temporary build and virtual-environment files are classified separately and do not become missing validations', async t => {
+  const root = await fixture(t);
+  const relative = '.build/optimization-p0/toolchain/venv/Lib/site-packages/pip/entry_points.txt';
+  const target = path.join(root, relative);
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await fs.writeFile(target, 'generated');
+  const result = await finish(root, [operation('write_file', relative, 1)], {
+    fileChanges: { files: [{ path: relative, kind: 'added', lastWriteAt: 1001 }] },
+  });
+  assert.equal(result.checks.fileSummary.temporary, 1);
+  assert.equal(result.checks.writes, 0);
+  assert.equal(result.checks.verifiedWrites, 0);
+  assert.deepEqual(result.checks.missing, []);
+  assert.equal(result.issues.includes('写入后验证尚未完成，请查看缺少验证的文件。'), false);
+});
+
+test('an explicitly linked deliverable remains verifiable when it is stored under a temporary build directory', async t => {
+  const root = await fixture(t);
+  const relative = '.build/exports/final-report.md';
+  const target = path.join(root, relative);
+  await fs.mkdir(path.dirname(target), { recursive: true });
+  await fs.writeFile(target, '# Final report\n');
+  const result = await finish(root, [operation('write_file', relative, 1), operation('read_file', relative, 2)],
+    { text: '[交付](.build/exports/final-report.md)' });
+  assert.equal(result.status, 'ready');
+  assert.equal(result.checks.writes, 1);
+  assert.equal(result.checks.verifiedWrites, 1);
+  assert.equal(result.checks.fileSummary.temporary, 1);
+  assert.deepEqual(result.artifacts.map(file => file.path), [relative]);
 });
 
 test('an execution command is recognized without pretending its exit code verifies the result', async t => {

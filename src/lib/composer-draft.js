@@ -10,3 +10,12 @@ function unsentComposerDraft(chat) {
 export function libraryWithComposerDraft(library, chat) {
   return library && { ...library, composerDraft: unsentComposerDraft(chat) };
 }
+
+// Keep project drafts transient while their composer materials remain in memory.
+export function switchWorkspaceDraft(drafts, current, projectId, hasMaterials = false) {
+  if (current && (current.draft?.trim() || current.goal?.trim() || current.teamTask || hasMaterials)) drafts.set(current.projectId || '', current);
+  const key = projectId || '';
+  const next = drafts.get(key) || null;
+  drafts.delete(key);
+  return next;
+}
